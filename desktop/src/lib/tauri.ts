@@ -20,6 +20,10 @@ import type {
   SubtitleFormat,
   SubtitleTrack,
   SyncSummary,
+  UpdateAsset,
+  UpdateCheckResult,
+  UpdateInstallOutcome,
+  UpdateProgressEvent,
   WatchlistItem,
   WatchProgress,
 } from "../types/models";
@@ -156,6 +160,7 @@ export const api = {
     resumePositionMs: number;
     subtitles: SubtitleTrack[];
     subtitleAppearance: SubtitleAppearance;
+    topInsetLogical?: number;
   }) => invoke<void>("mpv_load", params),
   mpvSetPaused: (paused: boolean) => invoke<void>("mpv_set_paused", { paused }),
   mpvSeek: (positionMs: number) => invoke<void>("mpv_seek", { positionMs }),
@@ -166,6 +171,8 @@ export const api = {
   mpvAddSubtitle: (url: string, headers: Record<string, string>) =>
     invoke<void>("mpv_add_subtitle", { url, headers }),
   mpvStop: () => invoke<void>("mpv_stop"),
+  mpvSetViewport: (topInsetLogical: number) =>
+    invoke<void>("mpv_set_viewport", { topInsetLogical }),
   mpvGetState: () => invoke<MpvPlaybackState>("mpv_get_state"),
   onMpvState: (handler: (state: MpvPlaybackState) => void): Promise<UnlistenFn> =>
     listen<MpvPlaybackState>("mpv-state", (event) => handler(event.payload)),
@@ -181,4 +188,28 @@ export const api = {
     invoke<SyncSummary>("sync_with_tv", { deviceId }),
   sendSourceUrlToTv: (host: string, port: number, url: string) =>
     invoke<string>("send_source_url_to_tv", { host, port, url }),
+
+  // Auto-Updater & LAN TV APK Relay
+  checkForUpdates: () => invoke<UpdateCheckResult>("check_for_updates"),
+  downloadAndInstallUpdate: (asset: UpdateAsset, targetVersion: string) =>
+    invoke<UpdateInstallOutcome>("download_and_install_update", {
+      asset,
+      targetVersion,
+    }),
+  pushUpdateToTv: (
+    deviceId: string,
+    androidAsset: UpdateAsset,
+    targetVersion: string
+  ) =>
+    invoke<string>("push_update_to_tv", {
+      deviceId,
+      androidAsset,
+      targetVersion,
+    }),
+  onUpdateProgress: (
+    handler: (event: UpdateProgressEvent) => void
+  ): Promise<UnlistenFn> =>
+    listen<UpdateProgressEvent>("app-update-progress", (event) =>
+      handler(event.payload)
+    ),
 };

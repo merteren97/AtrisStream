@@ -222,3 +222,39 @@ export interface PlayerSession {
   resumePositionMs: number;
   episodes?: Episode[];
 }
+
+export interface UpdateAsset {
+  fileName: string;
+  url: string;
+  sha256: string;
+  size: number;
+  versionCode?: number | null;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  tag: string;
+  updateAvailable: boolean;
+  publishedAt: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  desktopAsset?: UpdateAsset | null;
+  androidTvAsset?: UpdateAsset | null;
+  source: string;
+}
+
+export interface UpdateProgressEvent {
+  stage: string;
+  downloadedBytes: number;
+  totalBytes?: number | null;
+  percent?: number | null;
+  message: string;
+}
+
+export interface UpdateInstallOutcome {
+  installerLaunched: boolean;
+  filePath: string;
+  sha256Verified: boolean;
+  message: string;
+}

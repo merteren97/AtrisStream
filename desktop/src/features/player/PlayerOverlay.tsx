@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Hls from "hls.js";
 import {
@@ -25,6 +26,9 @@ import type {
   StreamSource,
   SubtitleTrack,
 } from "../../types/models";
+
+const isTauriEnv = () =>
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 interface PlayerOverlayProps {
   session: PlayerSession;
@@ -54,7 +58,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const [hudVisible, setHudVisible] = useState(true);
   const [drawer, setDrawer] = useState<"servers" | "subtitles" | null>(null);
   const [fallbackDismissed, setFallbackDismissed] = useState(false);
+  const [libmpvRuntimeFailed, setLibmpvRuntimeFailed] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const isFullscreenRef = useRef(isFullscreen);
+  isFullscreenRef.current = isFullscreen;
 
   // Playback state (unified for both engines)
   const [paused, setPaused] = useState(false);
@@ -84,12 +91,69 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   });
 
   const useLibmpv =
-    prefs.playerEngine === "libmpv" && Boolean(capabilities?.libmpvAvailable);
+    prefs.playerEngine === "libmpv" &&
+    Boolean(capabilities?.libmpvAvailable) &&
+    !libmpvRuntimeFailed;
   const showFallbackBanner =
     prefs.playerEngine === "libmpv" &&
-    capabilities !== undefined &&
-    !capabilities.libmpvAvailable &&
+    ((capabilities !== undefined && !capabilities.libmpvAvailable) ||
+      libmpvRuntimeFailed) &&
     !fallbackDismissed;
+
+  // Toggle html.mpv-active so WebView2 reveals the underlying native video surface
+  useEffect(() => {
+    if (useLibmpv) {
+      document.documentElement.classList.add("mpv-active");
+    } else {
+      document.documentElement.classList.remove("mpv-active");
+    }
+    return () => {
+      document.documentElement.classList.remove("mpv-active");
+    };
+  }, [useLibmpv]);
+
+  // Sync fullscreen state with Tauri window / DOM fullscreen
+  useEffect(() => {
+    const syncFs = async () => {
+      const domFs = document.fullscreenElement != null;
+      if (!isTauriEnv()) {
+        setIsFullscreen(domFs);
+        return;
+      }
+      try {
+        const winFs = await getCurrentWindow().isFullscreen();
+        setIsFullscreen(domFs || winFs);
+      } catch {
+        setIsFullscreen(domFs);
+      }
+    };
+
+    void syncFs();
+    document.addEventListener("fullscreenchange", syncFs);
+
+    let unlistenResize: (() => void) | undefined;
+    if (isTauriEnv()) {
+      getCurrentWindow()
+        .onResized(() => {
+          void syncFs();
+        })
+        .then((fn) => {
+          unlistenResize = fn;
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      document.removeEventListener("fullscreenchange", syncFs);
+      unlistenResize?.();
+    };
+  }, []);
+
+  // Keep native mpv host viewport aligned with TitleBar (36px windowed, 0px fullscreen)
+  useEffect(() => {
+    if (!useLibmpv) return;
+    void api.mpvSetViewport(isFullscreen ? 0 : 36).catch(() => {});
+  }, [useLibmpv, isFullscreen]);
 
   const {
     data: streamResult,
@@ -207,6 +271,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     if (document.fullscreenElement) {
       await document.exitFullscreen().catch(() => {});
     }
+    if (isTauriEnv() && isFullscreenRef.current) {
+      await getCurrentWindow().setFullscreen(false).catch(() => {});
+    }
     closePlayer();
   }, [closePlayer, persistProgress, useLibmpv]);
 
@@ -318,9 +385,14 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           resumePositionMs: session.resumePositionMs,
           subtitles: allSubtitlesRef.current,
           subtitleAppearance: prefs.subtitleAppearance,
+          topInsetLogical: isFullscreenRef.current ? 0 : 36,
         });
       } catch (err) {
-        if (!cancelled) setErrorMsg(String(err));
+        if (!cancelled) {
+          console.warn("libmpv load failed, falling back to WebView player:", err);
+          setLibmpvRuntimeFailed(true);
+          setErrorMsg(null);
+        }
       }
     })();
 
@@ -466,7 +538,18 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     [useLibmpv]
   );
 
-  const toggleFullscreen = useCallback(() => {
+  const toggleFullscreen = useCallback(async () => {
+    if (isTauriEnv()) {
+      try {
+        const win = getCurrentWindow();
+        const next = !(await win.isFullscreen());
+        await win.setFullscreen(next);
+        setIsFullscreen(next);
+        return;
+      } catch {
+        // fall through to DOM fullscreen
+      }
+    }
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen().catch(() => {});
       setIsFullscreen(true);
@@ -576,15 +659,25 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   return (
     <div
       onMouseMove={bumpHud}
-      className={`fixed inset-0 z-50 flex flex-col justify-between ${
-        useLibmpv ? "bg-black/40" : "bg-black"
-      }`}
+      className={`fixed inset-x-0 bottom-0 z-50 flex flex-col justify-between ${
+        isFullscreen ? "top-0" : "top-9"
+      } ${useLibmpv ? "bg-transparent" : "bg-black"}`}
     >
+      {/* Interactive transparent stage for embedded libmpv */}
+      {useLibmpv && (
+        <div
+          onClick={togglePlay}
+          onDoubleClick={() => void toggleFullscreen()}
+          className="absolute inset-0 z-0"
+        />
+      )}
+
       {/* WebView <video> element */}
       {!useLibmpv && (
         <video
           ref={videoRef}
           onClick={togglePlay}
+          onDoubleClick={() => void toggleFullscreen()}
           onPlay={() => setPaused(false)}
           onPause={() => setPaused(true)}
           onWaiting={() => setBuffering(true)}

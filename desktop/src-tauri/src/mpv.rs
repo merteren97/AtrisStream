@@ -1,3 +1,4 @@
+use crate::mpv_embed::MpvEmbedHost;
 use atris_core::{SubtitleAppearance, SubtitleTrack};
 use libloading::Library;
 use serde::{Deserialize, Serialize};
@@ -12,11 +13,14 @@ use std::{
     },
     thread::{self, JoinHandle},
 };
-use tauri::{AppHandle, Emitter};
+use tauri::{Emitter, Manager, WebviewWindow};
 
+const MPV_FORMAT_STRING: c_int = 1;
 const MPV_FORMAT_FLAG: c_int = 3;
 const MPV_FORMAT_INT64: c_int = 4;
 const MPV_FORMAT_DOUBLE: c_int = 5;
+const MPV_FORMAT_NODE: c_int = 6;
+const MPV_FORMAT_NODE_ARRAY: c_int = 7;
 
 const MPV_EVENT_NONE: c_int = 0;
 const MPV_EVENT_SHUTDOWN: c_int = 1;
@@ -51,6 +55,28 @@ struct MpvEventProperty {
 struct MpvEventEndFile {
     reason: c_int,
     error: c_int,
+}
+
+#[repr(C)]
+union MpvNodeValue {
+    string: *mut c_char,
+    flag: c_int,
+    int64: i64,
+    double: c_double,
+    list: *mut MpvNodeList,
+}
+
+#[repr(C)]
+struct MpvNode {
+    u: MpvNodeValue,
+    format: c_int,
+}
+
+#[repr(C)]
+struct MpvNodeList {
+    num: c_int,
+    values: *mut MpvNode,
+    keys: *mut *mut c_char,
 }
 
 #[derive(Clone, Copy)]
@@ -171,6 +197,49 @@ impl MpvApi {
         Ok(())
     }
 
+    fn set_option_string_list(
+        &self,
+        ctx: *mut MpvHandle,
+        name: &str,
+        items: &[String],
+    ) -> Result<(), String> {
+        let c_name = CString::new(name).map_err(|e| e.to_string())?;
+        let c_items: Vec<CString> = items
+            .iter()
+            .map(|item| CString::new(item.as_str()).map_err(|e| e.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut nodes: Vec<MpvNode> = c_items
+            .iter()
+            .map(|c| MpvNode {
+                u: MpvNodeValue {
+                    string: c.as_ptr() as *mut c_char,
+                },
+                format: MPV_FORMAT_STRING,
+            })
+            .collect();
+        let mut list = MpvNodeList {
+            num: nodes.len() as c_int,
+            values: nodes.as_mut_ptr(),
+            keys: ptr::null_mut(),
+        };
+        let mut root = MpvNode {
+            u: MpvNodeValue { list: &mut list },
+            format: MPV_FORMAT_NODE_ARRAY,
+        };
+        let rc = unsafe {
+            (self.mpv_set_option)(
+                ctx,
+                c_name.as_ptr(),
+                MPV_FORMAT_NODE,
+                (&mut root as *mut MpvNode).cast::<c_void>(),
+            )
+        };
+        if rc < 0 {
+            return Err(format!("mpv_set_option({name}) failed with {rc}"));
+        }
+        Ok(())
+    }
+
     fn set_property_str(&self, ctx: *mut MpvHandle, name: &str, value: &str) -> Result<(), String> {
         let c_name = CString::new(name).map_err(|e| e.to_string())?;
         let c_val = CString::new(value).map_err(|e| e.to_string())?;
@@ -246,6 +315,7 @@ impl Default for MpvPlaybackState {
 struct ActiveSession {
     api: Arc<MpvApi>,
     handle: MpvHandlePtr,
+    embed_host: MpvEmbedHost,
     stop_flag: Arc<AtomicBool>,
     event_thread: Option<JoinHandle<()>>,
 }
@@ -290,8 +360,8 @@ impl MpvController {
     #[allow(clippy::too_many_arguments)]
     pub fn load(
         &self,
-        app_handle: AppHandle,
-        window_wid: Option<i64>,
+        window: WebviewWindow,
+        top_inset_logical: f64,
         url: String,
         headers: HashMap<String, String>,
         resume_position_ms: Option<i64>,
@@ -309,36 +379,25 @@ impl MpvController {
         })?;
         let api = Arc::new(api);
 
+        let embed_host = MpvEmbedHost::attach(&window, top_inset_logical)?;
+        let wid = embed_host.wid();
+        let app_handle = window.app_handle().clone();
+
         let ctx = unsafe { (api.mpv_create)() };
         if ctx.is_null() {
+            embed_host.detach();
             return Err("mpv_create() returned null".to_string());
         }
 
         let init_res = (|| -> Result<(), String> {
-            api.set_option_str(
-                ctx,
-                "hwdec",
-                if hardware_decoding { "auto-safe" } else { "no" },
-            )?;
-            api.set_option_str(ctx, "demuxer-max-bytes", "64MiB")?;
-            api.set_option_str(ctx, "cache", "yes")?;
-            api.set_option_str(ctx, "keep-open", "no")?;
-            api.set_option_str(ctx, "osc", "yes")?;
-            api.set_option_str(ctx, "input-default-bindings", "yes")?;
-            api.set_option_str(ctx, "input-vo-keyboard", "yes")?;
-
-            if let Some(wid) = window_wid {
-                let _ = api.set_option_i64(ctx, "wid", wid);
-            } else {
-                let _ = api.set_option_str(ctx, "force-window", "yes");
+            for (opt_name, opt_val) in build_embed_options(hardware_decoding) {
+                api.set_option_str(ctx, opt_name, opt_val)?;
             }
+            api.set_option_i64(ctx, "wid", wid)?;
 
-            if !headers.is_empty() {
-                let header_list: Vec<String> = headers
-                    .iter()
-                    .map(|(k, v)| format!("{k}: {v}"))
-                    .collect();
-                let _ = api.set_option_str(ctx, "http-header-fields", &header_list.join(","));
+            let formatted_headers = format_http_headers(&headers);
+            if !formatted_headers.is_empty() {
+                let _ = api.set_option_string_list(ctx, "http-header-fields", &formatted_headers);
             }
 
             if let Some(pos_ms) = resume_position_ms.filter(|&ms| ms > 0) {
@@ -371,20 +430,12 @@ impl MpvController {
             api.observe_property(ctx, "volume", MPV_FORMAT_DOUBLE);
             api.observe_property(ctx, "speed", MPV_FORMAT_DOUBLE);
 
-            api.command(ctx, &["loadfile", &url, "replace"])?;
-
-            for sub in &subtitles {
-                let _ = api.command(
-                    ctx,
-                    &["sub-add", &sub.url, "auto", &sub.label, &sub.language],
-                );
-            }
-
             Ok(())
         })();
 
         if let Err(err) = init_res {
             unsafe { (api.mpv_terminate_destroy)(ctx) };
+            embed_host.detach();
             return Err(err);
         }
 
@@ -408,6 +459,7 @@ impl MpvController {
         let thread_api = api.clone();
         let thread_state = self.state.clone();
         let handle_ptr = MpvHandlePtr(ctx);
+        let mut pending_subtitles = subtitles;
 
         let join_handle = thread::spawn(move || {
             let handle_ptr = handle_ptr;
@@ -428,6 +480,12 @@ impl MpvController {
                         break;
                     }
                     MPV_EVENT_FILE_LOADED => {
+                        for sub in pending_subtitles.drain(..) {
+                            let _ = thread_api.command(
+                                ctx_ptr,
+                                &["sub-add", &sub.url, "auto", &sub.label, &sub.language],
+                            );
+                        }
                         if let Ok(mut st) = thread_state.lock() {
                             st.active = true;
                             st.buffering = false;
@@ -508,15 +566,50 @@ impl MpvController {
             }
         });
 
-        let mut guard = self.session.lock().map_err(|_| "Session lock poisoned")?;
-        *guard = Some(ActiveSession {
-            api,
-            handle: handle_ptr,
-            stop_flag,
-            event_thread: Some(join_handle),
-        });
+        // Register ActiveSession BEFORE loadfile so stop()/resize_viewport() work during slow loads
+        {
+            let mut guard = self.session.lock().map_err(|_| "Session lock poisoned")?;
+            *guard = Some(ActiveSession {
+                api: api.clone(),
+                handle: handle_ptr,
+                embed_host,
+                stop_flag,
+                event_thread: Some(join_handle),
+            });
+        }
+
+        if let Err(err) = api.command(ctx, &["loadfile", &url, "replace"]) {
+            let _ = self.stop();
+            return Err(err);
+        }
 
         Ok(())
+    }
+
+    pub fn resize_viewport(&self, top_inset_logical: f64, scale_factor: Option<f64>) {
+        let host = self
+            .session
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|s| s.embed_host.clone()));
+        if let Some(host) = host {
+            host.set_viewport(top_inset_logical, scale_factor);
+        }
+    }
+
+    pub fn on_window_resized(&self) {
+        self.on_window_updated(None);
+    }
+
+    pub fn on_window_updated(&self, scale_factor: Option<f64>) {
+        let host = self
+            .session
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|s| s.embed_host.clone()));
+        if let Some(host) = host {
+            host.on_window_updated(scale_factor);
+        }
     }
 
     pub fn set_paused(&self, paused: bool) -> Result<(), String> {
@@ -569,7 +662,7 @@ impl MpvController {
         };
 
         if let Some(ref mut sess) = sess_opt {
-            sess.stop_flag.store(true, Ordering::Relaxed);
+            sess.stop_flag.store(true, Ordering::Release);
             let _ = sess.api.command(sess.handle.0, &["quit"]);
             if let Some(jh) = sess.event_thread.take() {
                 let _ = jh.join();
@@ -577,6 +670,7 @@ impl MpvController {
             unsafe {
                 (sess.api.mpv_terminate_destroy)(sess.handle.0);
             }
+            sess.embed_host.detach();
         }
 
         if let Ok(mut st) = self.state.lock() {
@@ -628,6 +722,9 @@ fn candidate_lib_paths() -> Vec<String> {
             }
         }
     }
+    #[cfg(all(debug_assertions, target_os = "windows"))]
+    paths.push(concat!(env!("CARGO_MANIFEST_DIR"), "/lib/libmpv-2.dll").to_string());
+
     for name in names {
         paths.push(name.to_string());
     }
@@ -658,7 +755,98 @@ fn platform_install_hint() -> &'static str {
     }
 }
 
+fn build_embed_options(hardware_decoding: bool) -> Vec<(&'static str, &'static str)> {
+    let mut opts = vec![
+        ("hwdec", if hardware_decoding { "auto-safe" } else { "no" }),
+        ("demuxer-max-bytes", "64MiB"),
+        ("cache", "yes"),
+        ("keep-open", "no"),
+        ("osc", "no"),
+        ("osd-bar", "no"),
+        ("border", "no"),
+        ("window-dragging", "no"),
+        ("input-default-bindings", "no"),
+        ("input-vo-keyboard", "no"),
+        ("cursor-autohide", "no"),
+        ("force-window", "no"),
+        ("background-color", "#0B0E14"),
+    ];
+    #[cfg(target_os = "windows")]
+    opts.push(("vo", "gpu"));
+    opts
+}
+
+fn format_http_headers(headers: &HashMap<String, String>) -> Vec<String> {
+    let mut pairs: Vec<(&String, &String)> = headers.iter().collect();
+    pairs.sort_by(|a, b| a.0.cmp(b.0));
+    pairs
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let clean_k = k.replace(['\r', '\n'], "").trim().to_string();
+            let clean_v = v.replace(['\r', '\n'], "").trim().to_string();
+            if clean_k.is_empty() {
+                None
+            } else {
+                Some(format!("{clean_k}: {clean_v}"))
+            }
+        })
+        .collect()
+}
+
 fn argb_to_mpv_hex(argb: i64) -> String {
     let val = argb as u32;
     format!("#{val:08X}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embed_options_disable_standalone_ui_and_force_window() {
+        let opts = build_embed_options(true);
+        assert!(opts.contains(&("hwdec", "auto-safe")));
+        assert!(opts.contains(&("osc", "no")));
+        assert!(opts.contains(&("osd-bar", "no")));
+        assert!(opts.contains(&("border", "no")));
+        assert!(opts.contains(&("window-dragging", "no")));
+        assert!(opts.contains(&("input-default-bindings", "no")));
+        assert!(opts.contains(&("input-vo-keyboard", "no")));
+        assert!(opts.contains(&("cursor-autohide", "no")));
+        assert!(opts.contains(&("force-window", "no")));
+        assert!(opts.contains(&("background-color", "#0B0E14")));
+
+        let sw_opts = build_embed_options(false);
+        assert!(sw_opts.contains(&("hwdec", "no")));
+    }
+
+    #[test]
+    fn format_http_headers_strips_newlines_and_sorts() {
+        let mut headers = HashMap::new();
+        headers.insert("User-Agent".to_string(), "Atris\r\nStream".to_string());
+        headers.insert("Referer".to_string(), "https://example.com".to_string());
+        let formatted = format_http_headers(&headers);
+        assert_eq!(
+            formatted,
+            vec![
+                "Referer: https://example.com".to_string(),
+                "User-Agent: AtrisStream".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn argb_to_mpv_hex_formats_correctly() {
+        assert_eq!(argb_to_mpv_hex(0xFFFFFFFFu32 as i64), "#FFFFFFFF");
+        assert_eq!(argb_to_mpv_hex(0x80000000u32 as i64), "#80000000");
+    }
+
+    #[test]
+    fn controller_stop_when_idle_succeeds() {
+        let ctrl = MpvController::new();
+        assert!(!ctrl.get_state().active);
+        assert!(ctrl.stop().is_ok());
+        ctrl.resize_viewport(36.0, Some(1.0));
+        ctrl.on_window_resized();
+    }
 }

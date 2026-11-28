@@ -1,22 +1,52 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { useQuery } from "@tanstack/react-query";
 import {
   BellRing,
   CheckCircle2,
   Cpu,
+  Download,
   Globe,
   Info,
   Layers,
+  Loader2,
+  RefreshCw,
+  Send,
+  Sparkles,
   Subtitles,
   Tv,
+  XCircle,
 } from "lucide-react";
 import { usePreferences } from "../hooks/usePreferences";
+import { useUpdaterStore } from "../hooks/useUpdater";
 import { api } from "../lib/tauri";
 import type { AppPreferences, MediaType, PlayerEngine } from "../types/models";
 
 export function SettingsPage() {
   const { prefs, t, savePreferences } = usePreferences();
   const [savedToast, setSavedToast] = useState(false);
+  const [appVersion, setAppVersion] = useState<string>("0.1.0");
+
+  const {
+    status: updateStatus,
+    updateInfo,
+    error: updateError,
+    autoCheckUpdates,
+    tvPushStatus,
+    setAutoCheckUpdates,
+    checkForUpdates,
+    installUpdate,
+    pushToTv,
+    openModal,
+  } = useUpdaterStore();
+
+  useEffect(() => {
+    getVersion()
+      .then((v) => setAppVersion(v))
+      .catch(() => {
+        // fallback when running outside Tauri
+      });
+  }, []);
 
   const { data: capabilities } = useQuery({
     queryKey: ["playerCapabilities"],
@@ -26,6 +56,11 @@ export function SettingsPage() {
   const { data: sources = [] } = useQuery({
     queryKey: ["sources"],
     queryFn: api.getSources,
+  });
+
+  const { data: pairedDevices = [] } = useQuery({
+    queryKey: ["pairedDevices"],
+    queryFn: api.getPairedDevices,
   });
 
   const enabledSources = sources.filter((s) => s.enabled);
@@ -377,6 +412,182 @@ export function SettingsPage() {
               }`}
             />
           </button>
+        </div>
+      </section>
+
+      {/* Software Updates & LAN TV Relay */}
+      <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Sparkles className="h-5 w-5 text-[#38BDF8]" />
+            <div>
+              <h2 className="text-base font-semibold text-[#F8FAFC]">
+                {t.updates.title}
+              </h2>
+              <p className="text-xs text-[#94A3B8]">
+                {t.updates.currentVersion}:{" "}
+                <span className="font-semibold text-[#F8FAFC]">
+                  v{updateInfo?.currentVersion || appVersion}
+                </span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {updateStatus === "up_to_date" && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-400">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {t.updates.upToDate}
+              </span>
+            )}
+            {updateInfo?.updateAvailable && (
+              <span className="rounded-full bg-[#38BDF8]/15 px-3 py-1 text-xs font-semibold text-[#38BDF8]">
+                v{updateInfo.latestVersion} · {t.updates.availableBadge}
+              </span>
+            )}
+            <button
+              onClick={() => void checkForUpdates(true)}
+              disabled={updateStatus === "checking"}
+              className="inline-flex items-center gap-2 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-3.5 py-2 text-xs font-semibold text-[#38BDF8] transition-colors hover:bg-[#38BDF8]/20 disabled:opacity-50"
+            >
+              {updateStatus === "checking" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {updateStatus === "checking"
+                  ? t.updates.checking
+                  : t.updates.checkBtn}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Auto-check toggle */}
+        <div className="flex items-center justify-between border-t border-[#283347] pt-4">
+          <div>
+            <p className="text-sm font-medium text-[#F8FAFC]">
+              {t.updates.autoCheck}
+            </p>
+            <p className="text-xs text-[#94A3B8]">{t.updates.autoCheckDesc}</p>
+          </div>
+          <button
+            onClick={() => setAutoCheckUpdates(!autoCheckUpdates)}
+            className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
+              autoCheckUpdates ? "bg-[#38BDF8]" : "bg-[#283347]"
+            }`}
+          >
+            <span
+              className={`block h-5 w-5 rounded-full bg-white transition-transform ${
+                autoCheckUpdates ? "translate-x-5" : "translate-x-0"
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* Inline update callout */}
+        {updateInfo?.updateAvailable && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#38BDF8]/30 bg-[#38BDF8]/10 p-3.5">
+            <div className="space-y-0.5">
+              <p className="text-sm font-semibold text-[#F8FAFC]">
+                {t.updates.availableTitle}: v{updateInfo.latestVersion}
+              </p>
+              {updateInfo.releaseNotes && (
+                <p className="line-clamp-2 text-xs text-[#CBD5E1]">
+                  {updateInfo.releaseNotes}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={openModal}
+                className="rounded-xl border border-[#283347] bg-[#1C2331] px-3 py-1.5 text-xs font-medium text-[#F8FAFC] hover:border-[#38BDF8]/50"
+              >
+                {t.updates.releaseNotes}
+              </button>
+              <button
+                onClick={() => void installUpdate()}
+                disabled={!updateInfo.desktopAsset}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#38BDF8] px-3.5 py-1.5 text-xs font-semibold text-[#0B0E14] disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>{t.updates.installBtn}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {updateError && (
+          <div className="flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
+            <XCircle className="h-4 w-4 shrink-0 text-rose-400" />
+            <span>{updateError}</span>
+          </div>
+        )}
+
+        {/* LAN TV APK Update Relay */}
+        <div className="space-y-3 border-t border-[#283347] pt-4">
+          <div>
+            <h3 className="text-sm font-semibold text-[#F8FAFC]">
+              {t.updates.tvPushTitle}
+            </h3>
+            <p className="text-xs text-[#94A3B8]">{t.updates.tvPushDesc}</p>
+          </div>
+
+          {pairedDevices.length === 0 ? (
+            <p className="text-xs text-[#94A3B8]">{t.updates.noPairedTvs}</p>
+          ) : (
+            <div className="space-y-2">
+              {pairedDevices.map((dev) => {
+                const push = tvPushStatus[dev.id];
+                const isPushing = push?.state === "pushing";
+                return (
+                  <div
+                    key={dev.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2.5"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-[#F8FAFC]">
+                        {dev.name}
+                      </p>
+                      <p className="text-xs text-[#94A3B8]">
+                        {dev.host}:{dev.port}
+                      </p>
+                      {push?.state === "success" && (
+                        <p className="mt-0.5 text-xs text-emerald-400">
+                          {push.message || t.updates.tvPushSuccess}
+                        </p>
+                      )}
+                      {push?.state === "error" && (
+                        <p className="mt-0.5 text-xs text-rose-400">
+                          {push.message}
+                        </p>
+                      )}
+                    </div>
+
+                    {updateInfo?.androidTvAsset && (
+                      <button
+                        onClick={() => void pushToTv(dev.id)}
+                        disabled={isPushing}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#818CF8]/40 bg-[#818CF8]/15 px-3 py-1.5 text-xs font-semibold text-[#C7D2FE] hover:bg-[#818CF8]/25 disabled:opacity-50"
+                      >
+                        {isPushing ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Send className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {isPushing
+                            ? t.updates.pushingToTv
+                            : `${t.updates.pushToTvBtn} (v${updateInfo.latestVersion})`}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </section>
 

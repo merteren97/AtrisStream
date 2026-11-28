@@ -268,3 +268,101 @@ jobs:
           if [ ${#FILES[@]} -gt 0 ]; then
             gh release upload "${{ needs.prepare-release.outputs.tag }}" "${FILES[@]}" --clobber
           fi
+
+  publish-manifest:
+    needs: [prepare-release, build-android, build-desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: collected-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt and update-manifest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          VERSION_CODE: ${{ github.run_number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd collected-assets
+          sha256sum * > ../SHA256SUMS.txt
+
+          RELEASE_NOTES=$(gh release view "$TAG" -R "$REPO" --json body -q '.body // ""' || echo "")
+          export RELEASE_NOTES
+          export PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          python3 - <<'PY' > ../update-manifest.json
+          import hashlib
+          import json
+          import os
+          import urllib.parse
+
+          tag = os.environ["TAG"]
+          version = os.environ["VERSION"]
+          version_code = int(os.environ["VERSION_CODE"])
+          repo = os.environ["REPO"]
+          release_notes = os.environ.get("RELEASE_NOTES", "")
+          published_at = os.environ["PUBLISHED_AT"]
+          release_url = f"https://github.com/{repo}/releases/tag/{tag}"
+
+          def asset_entry(filename, include_version_code=False):
+              with open(filename, "rb") as f:
+                  sha = hashlib.sha256(f.read()).hexdigest()
+              size = os.path.getsize(filename)
+              url = f"https://github.com/{repo}/releases/download/{tag}/{urllib.parse.quote(filename)}"
+              entry = {
+                  "fileName": filename,
+                  "url": url,
+                  "sha256": sha,
+                  "size": size,
+              }
+              if include_version_code:
+                  entry["versionCode"] = version_code
+              return entry
+
+          assets = {}
+          for fname in sorted(os.listdir(".")):
+              if not os.path.isfile(fname):
+                  continue
+              lower = fname.lower()
+              if lower.endswith(".apk"):
+                  assets["androidTv"] = asset_entry(fname, include_version_code=True)
+              elif lower.endswith(".exe"):
+                  assets["windowsX64Nsis"] = asset_entry(fname)
+              elif lower.endswith(".msi"):
+                  assets["windowsX64Msi"] = asset_entry(fname)
+              elif lower.endswith(".dmg"):
+                  if "aarch64" in lower or "arm64" in lower:
+                      assets["macosArm64"] = asset_entry(fname)
+                  else:
+                      assets["macosX64"] = asset_entry(fname)
+              elif lower.endswith(".appimage"):
+                  assets["linuxX64AppImage"] = asset_entry(fname)
+              elif lower.endswith(".deb"):
+                  assets["linuxX64Deb"] = asset_entry(fname)
+
+          manifest = {
+              "schemaVersion": 1,
+              "version": version,
+              "tag": tag,
+              "publishedAt": published_at,
+              "releaseNotes": release_notes,
+              "releaseUrl": release_url,
+              "assets": assets,
+          }
+          print(json.dumps(manifest, indent=2, ensure_ascii=False))
+          PY
+
+      - name: Upload update-manifest.json and SHA256SUMS.txt to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ needs.prepare-release.outputs.tag }}" \
+            -R "${{ github.repository }}" \
+            update-manifest.json \
+            SHA256SUMS.txt \
+            --clobber

@@ -259,3 +259,58 @@ pub async fn send_source_url_to_tv(host: &str, port: u16, url: &str) -> Result<S
         text
     })
 }
+
+pub async fn push_apk_update_to_tv(
+    device: &PairedDevice,
+    apk_path: &std::path::Path,
+    version: &str,
+    sha256: &str,
+) -> Result<String, String> {
+    let apk_bytes = tokio::fs::read(apk_path)
+        .await
+        .map_err(|e| format!("Failed to read APK file {}: {e}", apk_path.display()))?;
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
+
+    let url = format!("http://{}:{}/api/v1/update/apk", device.host, device.port);
+    let mut req = client
+        .post(&url)
+        .header("X-Atris-Token", &device.token)
+        .header("X-Atris-Version", version.trim())
+        .header("Content-Type", "application/vnd.android.package-archive");
+
+    if !sha256.trim().is_empty() {
+        req = req.header("X-Atris-Sha256", sha256.trim());
+    }
+
+    let resp = req
+        .body(apk_bytes)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to send APK update to TV ({}): {e}", device.name))?;
+
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        if let Ok(err_body) = serde_json::from_str::<ApiErrorResponse>(&text) {
+            if let Some(msg) = err_body.error {
+                return Err(msg);
+            }
+        }
+        return Err(if text.trim().is_empty() {
+            format!("TV rejected APK update with HTTP {status}")
+        } else {
+            text
+        });
+    }
+
+    Ok(if text.trim().is_empty() {
+        format!("APK v{version} sent to {}", device.name)
+    } else {
+        text
+    })
+}

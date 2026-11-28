@@ -11,13 +11,19 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.atrishub.atrisstream.R
@@ -37,6 +44,7 @@ import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.ui.theme.AtrisColors
 import com.atrishub.atrisstream.ui.theme.TvFilterChip
 import com.atrishub.atrisstream.ui.theme.TvFocusButton
+import com.atrishub.atrisstream.update.UpdateUiState
 
 private val qualityOptions = listOf("Auto", "2160p", "1080p", "720p", "480p")
 private val subtitleLangOptions = listOf("tr", "en", "off")
@@ -66,6 +74,8 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
     val primaryTvSourceId by viewModel.primaryTvSourceId.collectAsState()
     val primaryAnimeSourceId by viewModel.primaryAnimeSourceId.collectAsState()
     val trackSeriesNewEpisodes by viewModel.trackSeriesNewEpisodes.collectAsState()
+    val updateState by viewModel.updateState.collectAsState()
+    val autoCheckUpdates by viewModel.autoCheckUpdates.collectAsState()
 
     val movieSources = enabledSources.filter { MediaType.MOVIE in it.supportedTypes }
     val tvSources = enabledSources.filter { MediaType.TV in it.supportedTypes }
@@ -314,13 +324,166 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
             }
         }
 
+        // App Updates
+        item(key = "app_updates") {
+            SettingsCard(title = stringResource(R.string.update_section_title)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = stringResource(R.string.update_current_version, viewModel.currentVersion),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = AtrisColors.AccentCyan
+                    )
+
+                    Text(
+                        text = stringResource(R.string.update_auto_check),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = AtrisColors.TextSecondary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvFilterChip(
+                            label = stringResource(R.string.settings_toggle_on),
+                            selected = autoCheckUpdates,
+                            onClick = { viewModel.setAutoCheckUpdates(true) }
+                        )
+                        TvFilterChip(
+                            label = stringResource(R.string.settings_toggle_off),
+                            selected = !autoCheckUpdates,
+                            onClick = { viewModel.setAutoCheckUpdates(false) }
+                        )
+                    }
+
+                    TvFocusButton(
+                        text = stringResource(R.string.update_check_now),
+                        icon = Icons.Default.Refresh,
+                        isPrimary = updateState is UpdateUiState.Idle ||
+                            updateState is UpdateUiState.UpToDate ||
+                            updateState is UpdateUiState.Error,
+                        enabled = updateState !is UpdateUiState.Checking &&
+                            updateState !is UpdateUiState.Downloading &&
+                            updateState !is UpdateUiState.Verifying,
+                        onClick = { viewModel.checkForUpdates() }
+                    )
+
+                    when (val st = updateState) {
+                        is UpdateUiState.Idle -> Unit
+                        is UpdateUiState.Checking -> {
+                            Text(
+                                text = stringResource(R.string.update_checking),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AtrisColors.TextSecondary
+                            )
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(4.dp),
+                                color = AtrisColors.AccentCyan,
+                                trackColor = AtrisColors.CardBorder
+                            )
+                        }
+                        is UpdateUiState.UpToDate -> {
+                            Text(
+                                text = stringResource(R.string.update_up_to_date, st.currentVersion),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AtrisColors.Success
+                            )
+                        }
+                        is UpdateUiState.Available -> {
+                            Text(
+                                text = stringResource(R.string.update_available_title, st.release.version),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = AtrisColors.AccentCyan
+                            )
+                            if (st.release.releaseNotes.isNotBlank()) {
+                                Text(
+                                    text = st.release.releaseNotes,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            TvFocusButton(
+                                text = stringResource(R.string.update_download_install),
+                                icon = Icons.Default.Download,
+                                isPrimary = true,
+                                onClick = { viewModel.downloadUpdate(st.release) }
+                            )
+                        }
+                        is UpdateUiState.Downloading -> {
+                            val pct = (st.progress * 100).toInt().coerceIn(0, 100)
+                            Text(
+                                text = stringResource(R.string.update_downloading, pct),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AtrisColors.AccentCyan
+                            )
+                            LinearProgressIndicator(
+                                progress = { st.progress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(6.dp),
+                                color = AtrisColors.AccentCyan,
+                                trackColor = AtrisColors.CardBorder
+                            )
+                        }
+                        is UpdateUiState.Verifying -> {
+                            Text(
+                                text = stringResource(R.string.update_verifying),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AtrisColors.AccentCyan
+                            )
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(4.dp),
+                                color = AtrisColors.AccentCyan,
+                                trackColor = AtrisColors.CardBorder
+                            )
+                        }
+                        is UpdateUiState.ReadyToInstall -> {
+                            Text(
+                                text = stringResource(R.string.update_ready_to_install, st.release.version),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AtrisColors.Success
+                            )
+                            TvFocusButton(
+                                text = stringResource(R.string.update_install_now),
+                                icon = Icons.Default.InstallMobile,
+                                isPrimary = true,
+                                onClick = { viewModel.installApk(context, st.apkFile, st.release) }
+                            )
+                        }
+                        is UpdateUiState.PermissionRequired -> {
+                            Text(
+                                text = stringResource(R.string.update_permission_required),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AtrisColors.Warning
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                TvFocusButton(
+                                    text = stringResource(R.string.update_allow_unknown_apps),
+                                    icon = Icons.Default.Security,
+                                    isPrimary = true,
+                                    onClick = { viewModel.openUnknownSourcesSettings(context) }
+                                )
+                                TvFocusButton(
+                                    text = stringResource(R.string.update_retry_install),
+                                    icon = Icons.Default.InstallMobile,
+                                    onClick = { viewModel.installApk(context, st.apkFile, st.release) }
+                                )
+                            }
+                        }
+                        is UpdateUiState.Error -> {
+                            Text(
+                                text = stringResource(R.string.update_error, st.message),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AtrisColors.Error
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // About AtrisStream & atrishub.com promotional card
         item(key = "about") {
             val siteUrl = stringResource(R.string.about_url)
             SettingsCard(title = stringResource(R.string.about_title)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = stringResource(R.string.about_version),
+                        text = stringResource(R.string.about_version, viewModel.currentVersion),
                         style = MaterialTheme.typography.titleMedium,
                         color = AtrisColors.AccentCyan
                     )

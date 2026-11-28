@@ -136,8 +136,30 @@
     <string name="settings_toggle_on">Açık</string>
     <string name="settings_toggle_off">Kapalı</string>
     <string name="about_title">AtrisStream Hakkında</string>
-    <string name="about_version">Sürüm 1.0.0 • Açık Kaynak (MIT Lisansı)</string>
+    <string name="about_version">Sürüm %1$s • Açık Kaynak (MIT Lisansı)</string>
     <string name="about_description">AtrisStream, dinamik çoklu kaynak desteğine sahip topluluk odaklı bir Android TV ve Google TV medya oynatıcısıdır. GitHub üzerinden katkıda bulunabilirsiniz.</string>
     <string name="about_visit_site">AtrisHub\'ı Ziyaret Et</string>
     <string name="about_url">https://atrishub.com</string>
+
+    <!-- App Updates -->
+    <string name="update_section_title">Uygulama Güncellemeleri</string>
+    <string name="update_current_version">Mevcut sürüm: v%1$s</string>
+    <string name="update_auto_check">Açılışta otomatik kontrol et</string>
+    <string name="update_check_now">Güncellemeleri Kontrol Et</string>
+    <string name="update_checking">Güncellemeler kontrol ediliyor…</string>
+    <string name="update_up_to_date">Uygulama güncel (v%1$s).</string>
+    <string name="update_available_title">Yeni Güncelleme: v%1$s</string>
+    <string name="update_lan_ready_title">LAN Güncellemesi Alındı: v%1$s</string>
+    <string name="update_lan_ready_desc">AtrisStream Desktop yerel ağ üzerinden bir APK güncellemesi gönderdi.</string>
+    <string name="update_download_install">İndir ve Kur</string>
+    <string name="update_install_now">Şimdi Kur</string>
+    <string name="update_downloading">Güncelleme indiriliyor… %%%1$d</string>
+    <string name="update_verifying">SHA-256 doğrulaması yapılıyor…</string>
+    <string name="update_ready_to_install">v%1$s güncellemesi kuruluma hazır.</string>
+    <string name="update_permission_required">Lütfen Android TV ayarlarından AtrisStream için bilinmeyen uygulama kurma iznini açın, ardından Kurulumu Tekrar Dene\'ye basın.</string>
+    <string name="update_allow_unknown_apps">Bilinmeyen Uygulamalara İzin Ver</string>
+    <string name="update_retry_install">Kurulumu Tekrar Dene</string>
+    <string name="update_skip_version">Bu Sürümü Atla</string>
+    <string name="update_later">Daha Sonra</string>
+    <string name="update_error">Güncelleme hatası: %1$s</string>
 </resources>

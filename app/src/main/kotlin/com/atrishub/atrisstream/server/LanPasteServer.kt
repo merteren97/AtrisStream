@@ -2,6 +2,7 @@ package com.atrishub.atrisstream.server
 
 import android.content.Context
 import android.os.Build
+import com.atrishub.atrisstream.BuildConfig
 import com.atrishub.atrisstream.core.database.AtrisDatabase
 import com.atrishub.atrisstream.core.database.repository.AtrisRepository
 import com.atrishub.atrisstream.core.model.InstalledSource
@@ -9,6 +10,7 @@ import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.core.model.WatchProgress
 import com.atrishub.atrisstream.core.model.WatchlistItem
 import com.atrishub.atrisstream.core.sourceengine.SourceManager
+import com.atrishub.atrisstream.update.AppUpdateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,12 +27,15 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -47,7 +52,15 @@ data class LanInfoResponse(
     val app: String,
     val version: String,
     val deviceName: String,
-    val protocol: Int
+    val protocol: Int,
+    val versionCode: Int = 1
+)
+
+@Serializable
+data class LanApkReadyResponse(
+    val status: String,
+    val version: String,
+    val bytes: Long
 )
 
 @Serializable
@@ -182,11 +195,12 @@ object LanSyncMerger {
  *    (`GET /api/v1/info`, `POST /api/v1/pair`, `POST /api/v1/sync`).
  */
 class LanPasteServer(
-    private val sourceManager: SourceManager,
+    private val sourceManager: SourceManager? = null,
     private val repository: AtrisRepository? = null,
     private val database: AtrisDatabase? = null,
     context: Context? = null,
-    private val port: Int = DEFAULT_PORT
+    private val port: Int = DEFAULT_PORT,
+    private val appUpdateManager: AppUpdateManager? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverSocket: ServerSocket? = null
@@ -223,15 +237,16 @@ class LanPasteServer(
             try {
                 val socket = ServerSocket(port)
                 serverSocket = socket
+                val boundPort = socket.localPort
                 val ip = getLocalIpAddress() ?: "127.0.0.1"
-                _serverUrl.value = "http://$ip:$port"
+                _serverUrl.value = "http://$ip:$boundPort"
                 _isRunning.value = true
                 _lastStatusMessage.value = null
-                nsdAdvertiser?.register(port)
+                nsdAdvertiser?.register(boundPort)
 
                 while (isActive && !socket.isClosed) {
                     val client = runCatching { socket.accept() }.getOrNull() ?: break
-                    runCatching { client.soTimeout = 10_000 }
+                    runCatching { client.soTimeout = 30_000 }
                     launch { handleClient(client) }
                 }
             } catch (e: Exception) {
@@ -287,6 +302,11 @@ class LanPasteServer(
                     }
                 }
 
+                if (method == "POST" && path == "/api/v1/update/apk") {
+                    handleApkUpload(client, headers, input)
+                    return@withContext
+                }
+
                 val contentLength = (headers["content-length"]?.toIntOrNull() ?: 0)
                     .coerceIn(0, MAX_BODY_BYTES)
                 val body = if (contentLength > 0) {
@@ -314,7 +334,8 @@ class LanPasteServer(
                             app = "AtrisStream",
                             version = APP_VERSION,
                             deviceName = getDeviceName(),
-                            protocol = SYNC_PROTOCOL_VERSION
+                            protocol = SYNC_PROTOCOL_VERSION,
+                            versionCode = BuildConfig.VERSION_CODE
                         )
                         writeJsonResponse(client, 200, "OK", json.encodeToString(info))
                     }
@@ -344,7 +365,8 @@ class LanPasteServer(
             )
             return
         }
-        val result = sourceManager.addSourceFromUrl(submittedUrl.trim())
+        val result = sourceManager?.addSourceFromUrl(submittedUrl.trim())
+            ?: Result.failure(IllegalStateException("SourceManager unavailable"))
         result.fold(
             onSuccess = { added ->
                 val msg = "Added ${added.size} source(s) from $submittedUrl"
@@ -455,6 +477,143 @@ class LanPasteServer(
         writeJsonResponse(client, 200, "OK", json.encodeToString(responsePayload))
     }
 
+    private fun handleApkUpload(
+        client: Socket,
+        headers: Map<String, String>,
+        input: BufferedInputStream
+    ) {
+        val token = headers["x-atris-token"]
+        if (token.isNullOrBlank() || token !in authorizedTokens) {
+            writeJsonResponse(
+                client,
+                401,
+                "Unauthorized",
+                json.encodeToString(LanErrorResponse("Unauthorized"))
+            )
+            return
+        }
+
+        val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
+        if (contentLength <= 0L) {
+            writeJsonResponse(
+                client,
+                400,
+                "Bad Request",
+                json.encodeToString(LanErrorResponse("Missing or invalid Content-Length"))
+            )
+            return
+        }
+        if (contentLength > MAX_APK_BYTES) {
+            writeJsonResponse(
+                client,
+                413,
+                "Payload Too Large",
+                json.encodeToString(LanErrorResponse("APK exceeds maximum size"))
+            )
+            return
+        }
+
+        val updatesDir = appUpdateManager?.updatesDir
+            ?: appContext?.cacheDir?.let { File(it, "updates") }
+            ?: File(System.getProperty("java.io.tmpdir"), "atris_updates")
+        updatesDir.mkdirs()
+
+        val rawVersion = headers["x-atris-version"]?.trim().orEmpty()
+        val displayVersion = rawVersion.ifBlank { "lan" }
+        val safeVersion = AppUpdateManager.sanitizeFileName(displayVersion)
+        val expectedSha = headers["x-atris-sha256"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val releaseNotes = headers["x-atris-release-notes"]?.let { encoded ->
+            runCatching { URLDecoder.decode(encoded, "UTF-8") }.getOrDefault(encoded)
+        }
+
+        val partFile = File(updatesDir, "AtrisStream-lan-$safeVersion.apk.part")
+        val finalFile = File(updatesDir, "AtrisStream-lan-$safeVersion.apk")
+        if (partFile.exists()) partFile.delete()
+
+        val digest = MessageDigest.getInstance("SHA-256")
+        var totalRead = 0L
+        val buffer = ByteArray(16 * 1024)
+
+        try {
+            FileOutputStream(partFile).use { output ->
+                while (totalRead < contentLength) {
+                    val toRead = minOf(buffer.size.toLong(), contentLength - totalRead).toInt()
+                    val read = input.read(buffer, 0, toRead)
+                    if (read == -1) break
+                    output.write(buffer, 0, read)
+                    digest.update(buffer, 0, read)
+                    totalRead += read
+                }
+                output.flush()
+            }
+        } catch (e: Exception) {
+            partFile.delete()
+            writeJsonResponse(
+                client,
+                500,
+                "Internal Server Error",
+                json.encodeToString(LanErrorResponse("Failed to store APK: ${e.message ?: "I/O error"}"))
+            )
+            return
+        }
+
+        if (totalRead != contentLength) {
+            partFile.delete()
+            writeJsonResponse(
+                client,
+                400,
+                "Bad Request",
+                json.encodeToString(LanErrorResponse("Incomplete APK upload ($totalRead/$contentLength bytes)"))
+            )
+            return
+        }
+
+        val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+        if (!AppUpdateManager.isSha256Match(expectedSha, actualSha)) {
+            partFile.delete()
+            writeJsonResponse(
+                client,
+                400,
+                "Bad Request",
+                json.encodeToString(LanErrorResponse("SHA-256 mismatch"))
+            )
+            return
+        }
+
+        if (finalFile.exists()) finalFile.delete()
+        if (!partFile.renameTo(finalFile)) {
+            partFile.copyTo(finalFile, overwrite = true)
+            partFile.delete()
+        }
+
+        appUpdateManager?.onLanApkReceived(
+            apkFile = finalFile,
+            version = displayVersion,
+            releaseNotes = releaseNotes,
+            sha256 = expectedSha ?: actualSha
+        )
+        _lastStatusMessage.value = "Received APK update ($displayVersion, $totalRead bytes)"
+
+        writeJsonResponse(
+            client,
+            200,
+            "OK",
+            json.encodeToString(
+                LanApkReadyResponse(
+                    status = "ready",
+                    version = displayVersion,
+                    bytes = totalRead
+                )
+            )
+        )
+    }
+
+    internal fun addAuthorizedTokenForTest(token: String) {
+        authorizedTokens.add(token)
+    }
+
+    internal fun boundPortForTest(): Int = serverSocket?.localPort ?: port
+
     private suspend fun readAllWatchProgress(): List<WatchProgress> =
         repository?.getAllWatchProgress().orEmpty()
 
@@ -475,6 +634,9 @@ class LanPasteServer(
                     bytes.size
                 }
                 return String(bytes, 0, len, StandardCharsets.UTF_8)
+            }
+            if (out.size() >= MAX_HEADER_LINE_BYTES) {
+                return null
             }
             out.write(b)
         }
@@ -594,8 +756,10 @@ class LanPasteServer(
     companion object {
         const val DEFAULT_PORT = 8787
         const val SYNC_PROTOCOL_VERSION = 1
-        const val APP_VERSION = "0.1.0"
+        val APP_VERSION: String get() = BuildConfig.VERSION_NAME
         private const val MAX_BODY_BYTES = 4 * 1024 * 1024
+        private const val MAX_APK_BYTES = 200L * 1024 * 1024
+        private const val MAX_HEADER_LINE_BYTES = 8 * 1024
         private const val PREFS_NAME = "atris_lan_sync"
         private const val KEY_AUTHORIZED_TOKENS = "authorized_tokens"
     }

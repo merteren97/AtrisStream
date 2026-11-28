@@ -1,6 +1,9 @@
 mod commands;
 mod mpv;
+mod mpv_embed;
 mod state;
+mod updater;
+mod webview_hardening;
 
 use atris_proxy::StreamProxyServer;
 use atris_sources::SourceManager;
@@ -47,14 +50,29 @@ pub fn run() {
                 mpv,
             });
 
+            if let Some(main_window) = app.get_webview_window("main") {
+                webview_hardening::configure_native_webview(&main_window);
+            }
+
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::Destroyed = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::Resized(_) | WindowEvent::Moved(_) | WindowEvent::Focused(_) => {
+                if let Some(state) = window.try_state::<AppState>() {
+                    state.mpv.on_window_updated(window.scale_factor().ok());
+                }
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(state) = window.try_state::<AppState>() {
+                    state.mpv.on_window_updated(Some(*scale_factor));
+                }
+            }
+            WindowEvent::Destroyed => {
                 if let Some(state) = window.try_state::<AppState>() {
                     let _ = state.mpv.stop();
                 }
             }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_sources,
@@ -85,6 +103,7 @@ pub fn run() {
             commands::register_proxy_stream,
             commands::register_proxy_subtitle,
             commands::mpv_load,
+            commands::mpv_set_viewport,
             commands::mpv_set_paused,
             commands::mpv_seek,
             commands::mpv_set_volume,
@@ -99,6 +118,9 @@ pub fn run() {
             commands::remove_paired_device,
             commands::sync_with_tv,
             commands::send_source_url_to_tv,
+            commands::check_for_updates,
+            commands::download_and_install_update,
+            commands::push_update_to_tv,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AtrisStream Desktop");

@@ -2,13 +2,48 @@ package com.atrishub.atrisstream.ui
 
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.InstallMobile
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.atrishub.atrisstream.R
+import com.atrishub.atrisstream.ui.theme.TvFocusButton
+import com.atrishub.atrisstream.update.AppUpdateManager
+import com.atrishub.atrisstream.update.UpdateUiState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -44,6 +79,15 @@ fun AtrisApp(container: AppContainer) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val isPlayerRoute = currentRoute?.startsWith("player/") == true
+    val updateState by container.updateManager.state.collectAsState()
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(container.updateManager) {
+        delay(4_000L)
+        if (container.updateManager.autoCheckUpdates.value) {
+            container.updateManager.checkForUpdates(manual = false)
+        }
+    }
 
     Row(
         modifier = Modifier
@@ -184,7 +228,8 @@ fun AtrisApp(container: AppContainer) {
                     val vm: SettingsViewModel = viewModel(
                         factory = SettingsViewModel.Factory(
                             container.preferencesRepository,
-                            container.sourceManager
+                            container.sourceManager,
+                            container.updateManager
                         )
                     )
                     SettingsScreen(viewModel = vm)
@@ -273,6 +318,200 @@ fun AtrisApp(container: AppContainer) {
                         onBack = { navController.popBackStack() }
                     )
                 }
+            }
+        }
+    }
+
+    val shouldShowUpdateDialog = when (val st = updateState) {
+        is UpdateUiState.Available -> !isPlayerRoute && currentRoute != Screen.Settings.route
+        is UpdateUiState.Downloading,
+        is UpdateUiState.Verifying,
+        is UpdateUiState.PermissionRequired -> !isPlayerRoute && currentRoute != Screen.Settings.route
+        is UpdateUiState.ReadyToInstall -> st.fromLan || (!isPlayerRoute && currentRoute != Screen.Settings.route)
+        else -> false
+    }
+
+    if (shouldShowUpdateDialog) {
+        UpdatePromptDialog(
+            state = updateState,
+            updateManager = container.updateManager,
+            onDownload = { release ->
+                scope.launch { container.updateManager.downloadAndVerify(release) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun UpdatePromptDialog(
+    state: UpdateUiState,
+    updateManager: AppUpdateManager,
+    onDownload: (com.atrishub.atrisstream.update.UpdateReleaseInfo) -> Unit
+) {
+    val context = LocalContext.current
+    val primaryFocus = remember { FocusRequester() }
+    val canDismiss = state !is UpdateUiState.Downloading && state !is UpdateUiState.Verifying
+
+    LaunchedEffect(state::class) {
+        runCatching { primaryFocus.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = {
+            if (canDismiss) updateManager.dismissPrompt()
+        },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(horizontal = 32.dp)
+                .widthIn(min = 520.dp, max = 640.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(AtrisColors.Surface)
+                .border(1.5.dp, AtrisColors.AccentCyan.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            when (state) {
+                is UpdateUiState.Available -> {
+                    Text(
+                        text = stringResource(R.string.update_available_title, state.release.version),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = AtrisColors.AccentCyan
+                    )
+                    if (state.release.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = state.release.releaseNotes,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 6,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
+                    ) {
+                        TvFocusButton(
+                            text = stringResource(R.string.update_skip_version),
+                            onClick = { updateManager.skipVersion(state.release.version) }
+                        )
+                        TvFocusButton(
+                            text = stringResource(R.string.update_later),
+                            onClick = { updateManager.dismissPrompt() }
+                        )
+                        TvFocusButton(
+                            text = stringResource(R.string.update_download_install),
+                            icon = Icons.Default.Download,
+                            isPrimary = true,
+                            modifier = Modifier.focusRequester(primaryFocus),
+                            onClick = { onDownload(state.release) }
+                        )
+                    }
+                }
+                is UpdateUiState.Downloading -> {
+                    val pct = (state.progress * 100).toInt().coerceIn(0, 100)
+                    Text(
+                        text = stringResource(R.string.update_downloading, pct),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = AtrisColors.AccentCyan
+                    )
+                    LinearProgressIndicator(
+                        progress = { state.progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(6.dp),
+                        color = AtrisColors.AccentCyan,
+                        trackColor = AtrisColors.CardBorder
+                    )
+                }
+                is UpdateUiState.Verifying -> {
+                    Text(
+                        text = stringResource(R.string.update_verifying),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = AtrisColors.AccentCyan
+                    )
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(4.dp),
+                        color = AtrisColors.AccentCyan,
+                        trackColor = AtrisColors.CardBorder
+                    )
+                }
+                is UpdateUiState.ReadyToInstall -> {
+                    Text(
+                        text = if (state.fromLan) {
+                            stringResource(R.string.update_lan_ready_title, state.release.version)
+                        } else {
+                            stringResource(R.string.update_ready_to_install, state.release.version)
+                        },
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = AtrisColors.Success
+                    )
+                    if (state.fromLan) {
+                        Text(
+                            text = stringResource(R.string.update_lan_ready_desc),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                    if (state.release.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = state.release.releaseNotes,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
+                    ) {
+                        TvFocusButton(
+                            text = stringResource(R.string.update_later),
+                            onClick = { updateManager.dismissPrompt() }
+                        )
+                        TvFocusButton(
+                            text = stringResource(R.string.update_install_now),
+                            icon = Icons.Default.InstallMobile,
+                            isPrimary = true,
+                            modifier = Modifier.focusRequester(primaryFocus),
+                            onClick = { updateManager.installApk(context, state.apkFile, state.release) }
+                        )
+                    }
+                }
+                is UpdateUiState.PermissionRequired -> {
+                    Text(
+                        text = stringResource(R.string.update_allow_unknown_apps),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = AtrisColors.Warning
+                    )
+                    Text(
+                        text = stringResource(R.string.update_permission_required),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
+                    ) {
+                        TvFocusButton(
+                            text = stringResource(R.string.update_later),
+                            onClick = { updateManager.dismissPrompt() }
+                        )
+                        TvFocusButton(
+                            text = stringResource(R.string.update_retry_install),
+                            icon = Icons.Default.InstallMobile,
+                            onClick = { updateManager.installApk(context, state.apkFile, state.release) }
+                        )
+                        TvFocusButton(
+                            text = stringResource(R.string.update_allow_unknown_apps),
+                            icon = Icons.Default.Security,
+                            isPrimary = true,
+                            modifier = Modifier.focusRequester(primaryFocus),
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(updateManager.createUnknownSourcesIntent(context))
+                                }
+                            }
+                        )
+                    }
+                }
+                else -> Unit
             }
         }
     }

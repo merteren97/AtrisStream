@@ -11,6 +11,7 @@ import com.atrishub.atrisstream.core.database.repository.AtrisRepository
 import com.atrishub.atrisstream.core.network.AtrisNetworkClient
 import com.atrishub.atrisstream.core.sourceengine.SourceManager
 import com.atrishub.atrisstream.server.LanPasteServer
+import com.atrishub.atrisstream.update.AppUpdateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,10 +57,16 @@ class AppContainer(context: Context) {
         .crossfade(false)
         .build()
 
+    val updateManager: AppUpdateManager = AppUpdateManager(
+        context = appContext,
+        okHttpClient = networkClient.baseClient
+    )
+
     val lanPasteServer: LanPasteServer = LanPasteServer(
         sourceManager = sourceManager,
         repository = repository,
         database = database,
-        context = appContext
+        context = appContext,
+        appUpdateManager = updateManager
     )
 }

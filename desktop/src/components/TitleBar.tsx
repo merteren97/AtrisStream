@@ -1,23 +1,43 @@
 import { useEffect, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Clapperboard, Copy, Minus, Square, X } from "lucide-react";
+import { ArrowUpCircle, Clapperboard, Copy, Minus, Square, X } from "lucide-react";
 
 const isTauriEnv = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-export function TitleBar() {
+export interface TitleBarProps {
+  hasUpdate?: boolean;
+  updateVersion?: string;
+  onOpenUpdateModal?: () => void;
+}
+
+export function TitleBar({
+  hasUpdate = false,
+  updateVersion,
+  onOpenUpdateModal,
+}: TitleBarProps) {
+  const [appVersion, setAppVersion] = useState<string>(
+    () =>
+      (import.meta as unknown as { env?: { VITE_APP_VERSION?: string } }).env
+        ?.VITE_APP_VERSION ?? "0.1.2"
+  );
   const [isMaximized, setIsMaximized] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(
     () => typeof document !== "undefined" && document.fullscreenElement != null
   );
 
   useEffect(() => {
-    const syncFullscreen = async () => {
+    if (!isTauriEnv()) return;
+
+    getVersion()
+      .then((ver) => {
+        if (ver) setAppVersion(ver);
+      })
+      .catch(() => {});
+
+    const syncWindowState = async () => {
       const domFs = document.fullscreenElement != null;
-      if (!isTauriEnv()) {
-        setIsFullscreen(domFs);
-        return;
-      }
       try {
         const win = getCurrentWindow();
         const [winFs, max] = await Promise.all([
@@ -31,27 +51,36 @@ export function TitleBar() {
       }
     };
 
-    void syncFullscreen();
+    void syncWindowState();
 
-    document.addEventListener("fullscreenchange", syncFullscreen);
-    window.addEventListener("resize", syncFullscreen);
+    document.addEventListener("fullscreenchange", syncWindowState);
+    window.addEventListener("resize", syncWindowState);
 
     let unlistenResize: (() => void) | undefined;
-    if (isTauriEnv()) {
-      getCurrentWindow()
-        .onResized(() => {
-          void syncFullscreen();
-        })
-        .then((fn) => {
-          unlistenResize = fn;
-        })
-        .catch(() => {});
-    }
+    getCurrentWindow()
+      .onResized(() => {
+        void syncWindowState();
+      })
+      .then((fn) => {
+        unlistenResize = fn;
+      })
+      .catch(() => {});
 
     return () => {
-      document.removeEventListener("fullscreenchange", syncFullscreen);
-      window.removeEventListener("resize", syncFullscreen);
+      document.removeEventListener("fullscreenchange", syncWindowState);
+      window.removeEventListener("resize", syncWindowState);
       unlistenResize?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isTauriEnv()) return;
+    const syncDomFullscreen = () => {
+      setIsFullscreen(document.fullscreenElement != null);
+    };
+    document.addEventListener("fullscreenchange", syncDomFullscreen);
+    return () => {
+      document.removeEventListener("fullscreenchange", syncDomFullscreen);
     };
   }, []);
 
@@ -79,36 +108,50 @@ export function TitleBar() {
   };
 
   return (
-    <div className="z-[60] flex h-9 w-full shrink-0 select-none items-center justify-between border-b border-[#283347] bg-[#0E131C] pl-3">
-      {/* Left branding */}
+    <header className="z-[60] flex h-9 w-full shrink-0 select-none items-center border-b border-[#283347] bg-[#0E131C] pl-3">
+      {/* Full drag region covering branding and spacer */}
       <div
         data-tauri-drag-region
         onDoubleClick={() => void handleToggleMaximize()}
-        className="flex items-center gap-2 pr-3"
+        className="flex h-full min-w-0 flex-1 items-center gap-2"
       >
-        <div className="flex h-5 w-5 items-center justify-center rounded-md bg-gradient-to-br from-[#38BDF8] to-[#818CF8] text-[#0B0E14]">
-          <Clapperboard className="h-3.5 w-3.5" />
+        <div className="pointer-events-none flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#38BDF8] to-[#818CF8] text-[#0B0E14]">
+          <Clapperboard className="pointer-events-none h-3.5 w-3.5" />
         </div>
-        <span className="text-xs font-bold tracking-tight text-[#F8FAFC]">
+        <span className="pointer-events-none truncate text-xs font-bold tracking-tight text-[#F8FAFC]">
           AtrisStream
         </span>
-        <span className="rounded-md border border-[#283347] bg-[#141923] px-1.5 py-0.5 text-[10px] font-medium text-[#94A3B8]">
-          v0.1.2
+        <span className="pointer-events-none shrink-0 rounded-md border border-[#283347] bg-[#141923] px-1.5 py-0.5 text-[10px] font-medium text-[#94A3B8]">
+          v{appVersion}
         </span>
+        {hasUpdate && onOpenUpdateModal && (
+          <button
+            type="button"
+            onClick={onOpenUpdateModal}
+            title={
+              updateVersion
+                ? `Update available: v${updateVersion}`
+                : "Update available"
+            }
+            aria-label={
+              updateVersion
+                ? `Update available: v${updateVersion}`
+                : "Update available"
+            }
+            className="pointer-events-auto ml-1 flex shrink-0 items-center gap-1 rounded-md border border-[#38BDF8]/40 bg-[#38BDF8]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#38BDF8] transition-colors hover:bg-[#38BDF8]/25"
+          >
+            <ArrowUpCircle className="h-3 w-3" />
+            <span>{updateVersion ? `v${updateVersion}` : "Update"}</span>
+          </button>
+        )}
       </div>
-
-      {/* Middle draggable spacer */}
-      <div
-        data-tauri-drag-region
-        onDoubleClick={() => void handleToggleMaximize()}
-        className="h-full flex-1"
-      />
 
       {/* Right window controls */}
       <div className="flex h-full shrink-0 items-center">
         <button
           type="button"
           onClick={handleMinimize}
+          title="Minimize"
           aria-label="Minimize"
           className="flex h-full w-11 items-center justify-center text-[#94A3B8] transition-colors hover:bg-[#1C2331] hover:text-[#F8FAFC]"
         >
@@ -117,6 +160,7 @@ export function TitleBar() {
         <button
           type="button"
           onClick={() => void handleToggleMaximize()}
+          title={isMaximized ? "Restore" : "Maximize"}
           aria-label={isMaximized ? "Restore" : "Maximize"}
           className="flex h-full w-11 items-center justify-center text-[#94A3B8] transition-colors hover:bg-[#1C2331] hover:text-[#F8FAFC]"
         >
@@ -129,12 +173,13 @@ export function TitleBar() {
         <button
           type="button"
           onClick={handleClose}
+          title="Close"
           aria-label="Close"
-          className="flex h-full w-11 items-center justify-center text-[#94A3B8] transition-colors hover:bg-rose-500/20 hover:text-rose-400"
+          className="flex h-full w-11 items-center justify-center text-[#94A3B8] transition-colors hover:bg-[#E81123] hover:text-white"
         >
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
-    </div>
+    </header>
   );
 }

@@ -50,4 +50,8 @@ desktop/node_modules/
 desktop/dist/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
+desktop/src-tauri/lib/*.dll
+desktop/src-tauri/lib/*.dylib
+desktop/src-tauri/lib/*.so
+desktop/src-tauri/lib/*.so.*
 *.tsbuildinfo

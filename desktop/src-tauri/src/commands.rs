@@ -1,6 +1,7 @@
 use crate::{
     mpv::{MpvPlaybackState, PlayerCapabilities},
     state::AppState,
+    updater::{UpdateAsset, UpdateCheckResult, UpdateInstallOutcome},
 };
 use atris_core::{
     AppPreferences, DiscoveredDevice, Episode, HomeSection, InstalledSource, MediaCard,
@@ -483,21 +484,23 @@ pub async fn register_proxy_subtitle(
         .register_subtitle(url, headers.unwrap_or_default(), format))
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn mpv_load(
-    app_handle: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     url: String,
     headers: Option<HashMap<String, String>>,
     resume_position_ms: Option<i64>,
     subtitles: Option<Vec<SubtitleTrack>>,
     subtitle_appearance: Option<SubtitleAppearance>,
+    top_inset_logical: Option<f64>,
 ) -> Result<(), String> {
     let prefs = state.storage.get_preferences().unwrap_or_default();
     let appearance = subtitle_appearance.unwrap_or(prefs.subtitle_appearance);
     state.mpv.load(
-        app_handle,
-        None,
+        window,
+        top_inset_logical.unwrap_or(36.0),
         url,
         headers.unwrap_or_default(),
         resume_position_ms,
@@ -505,6 +508,18 @@ pub async fn mpv_load(
         appearance,
         prefs.hardware_decoding,
     )
+}
+
+#[tauri::command]
+pub async fn mpv_set_viewport(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    top_inset_logical: f64,
+) -> Result<(), String> {
+    state
+        .mpv
+        .resize_viewport(top_inset_logical, window.scale_factor().ok());
+    Ok(())
 }
 
 #[tauri::command]
@@ -612,4 +627,37 @@ pub async fn send_source_url_to_tv(
     url: String,
 ) -> Result<String, String> {
     atris_sync::send_source_url_to_tv(&host, port, &url).await
+}
+
+#[tauri::command]
+pub async fn check_for_updates(app_handle: AppHandle) -> Result<UpdateCheckResult, String> {
+    let current_version = app_handle.package_info().version.to_string();
+    crate::updater::check_for_updates(&current_version).await
+}
+
+#[tauri::command]
+pub async fn download_and_install_update(
+    app_handle: AppHandle,
+    asset: UpdateAsset,
+    target_version: String,
+) -> Result<UpdateInstallOutcome, String> {
+    crate::updater::download_and_install_update(app_handle, asset, target_version).await
+}
+
+#[tauri::command]
+pub async fn push_update_to_tv(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+    device_id: String,
+    android_asset: UpdateAsset,
+    target_version: String,
+) -> Result<String, String> {
+    crate::updater::push_android_update_to_tv(
+        app_handle,
+        &state.storage,
+        &device_id,
+        android_asset,
+        target_version,
+    )
+    .await
 }

@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import {
   Bookmark,
   ChevronLeft,
@@ -20,6 +22,15 @@ export function Sidebar() {
   const collapsed = useAppStore((s) => s.sidebarCollapsed);
   const navigate = useAppStore((s) => s.navigate);
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
+  const [appVersion, setAppVersion] = useState("0.1.0");
+
+  useEffect(() => {
+    getVersion()
+      .then((v) => setAppVersion(v))
+      .catch(() => {
+        // fallback when running outside Tauri
+      });
+  }, []);
 
   const items: { id: NavRoute; label: string; icon: typeof Home }[] = [
     { id: "home", label: t.nav.home, icon: Home },
@@ -101,7 +112,7 @@ export function Sidebar() {
       {/* Version badge */}
       {!collapsed && (
         <div className="border-t border-[#283347] px-4 py-3 text-xs text-[#94A3B8]">
-          AtrisStream Desktop v0.1.2
+          AtrisStream Desktop v{appVersion}
         </div>
       )}
     </aside>
