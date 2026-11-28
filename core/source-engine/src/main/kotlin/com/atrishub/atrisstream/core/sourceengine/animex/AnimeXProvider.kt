@@ -20,7 +20,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.net.URLEncoder
@@ -97,7 +96,9 @@ class AnimeXProvider(
         episode: Int?
     ): StreamResult {
         val epNum = episode ?: 1
-        val watchUrl = "$SITE_URL/watch/$mediaId-episode-$epNum/__data.json?x-sveltekit-invalidated=01"
+        val detailsBody = networkClient.getText("$SITE_URL/anime/$mediaId/__data.json", SITE_HEADERS)
+        val watchSlug = computeWatchSlug(mediaId, detailsBody)
+        val watchUrl = "$SITE_URL/watch/$watchSlug-episode-$epNum/__data.json?x-sveltekit-invalidated=01"
         val body = networkClient.getText(watchUrl, SITE_HEADERS)
         val playerUrl = parseWatchNdjson(body)
             ?: throw IllegalStateException("AnimeX missing FlixCloud player_url for $mediaId ep $epNum")
@@ -105,28 +106,84 @@ class AnimeXProvider(
         return flixCloudExtractor.extract(
             embedUrl = playerUrl,
             serverName = "AnimeX (FlixCloud)",
-            referer = "$SITE_URL/watch/$mediaId-episode-$epNum"
+            referer = "$SITE_URL/watch/$watchSlug-episode-$epNum"
         )
+    }
+
+    internal fun computeWatchSlug(mediaId: String, rawDetailsBody: String): String {
+        val merged = SvelteKitDevalueDecoder.decodeMergedNodes(rawDetailsBody)
+        val animeObj = (merged["animeInfo"] as? JsonObject)
+            ?: (merged["anime"] as? JsonObject)
+            ?: (merged["media"] as? JsonObject)
+            ?: merged
+        val titleObj = animeObj["title"] as? JsonObject
+        val rawTitle = titleObj?.str("english")
+            ?: titleObj?.str("romaji")
+            ?: extractTitle(animeObj)
+            ?: mediaId
+        val anilistId = animeObj.int("anilistId")
+            ?: merged.int("anilistId")
+            ?: animeObj.int("id")
+            ?: mediaId.toIntOrNull()
+        val slugBase = rawTitle.lowercase()
+            .trim()
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
+        return when {
+            slugBase.isNotEmpty() && anilistId != null -> "$slugBase-$anilistId"
+            slugBase.isNotEmpty() -> slugBase
+            else -> mediaId
+        }
     }
 
     internal fun parseHomeData(rawBody: String): List<HomeSection> {
         val merged = SvelteKitDevalueDecoder.decodeMergedNodes(rawBody)
         val sections = mutableListOf<HomeSection>()
-        val candidates = listOf(
-            "trending" to "Trending",
-            "popular" to "Popular",
-            "latest" to "Latest Episodes",
-            "recent" to "Recently Updated",
-            "topAiring" to "Top Airing",
-            "upcoming" to "Upcoming"
-        )
-        for ((key, title) in candidates) {
-            val arr = merged[key] as? JsonArray ?: continue
-            val items = arr.mapNotNull { parseAnimeCard(it as? JsonObject) }
-            if (items.isNotEmpty()) {
-                sections.add(HomeSection(title = title, items = items))
+
+        val sectionsData = merged["sectionsData"] as? JsonObject
+        if (sectionsData != null) {
+            val sectionMappings = listOf(
+                "trendingAnime" to "Trending",
+                "seasonalAnime" to "Seasonal",
+                "popularMovies" to "Popular Movies",
+                "allTimePopular" to "All Time Popular",
+                "upcomingAnime" to "Upcoming"
+            )
+            for ((key, title) in sectionMappings) {
+                val arr = sectionsData[key] as? JsonArray ?: continue
+                val items = arr.mapNotNull { parseAnimeCard(it as? JsonObject) }
+                if (items.isNotEmpty()) {
+                    sections.add(HomeSection(title = title, items = items))
+                }
             }
         }
+
+        if (sections.isEmpty()) {
+            val heroArr = merged["heroData"] as? JsonArray
+            val heroItems = heroArr?.mapNotNull { parseAnimeCard(it as? JsonObject) }.orEmpty()
+            if (heroItems.isNotEmpty()) {
+                sections.add(HomeSection(title = "Featured", items = heroItems))
+            }
+        }
+
+        if (sections.isEmpty()) {
+            val candidates = listOf(
+                "trending" to "Trending",
+                "popular" to "Popular",
+                "latest" to "Latest Episodes",
+                "recent" to "Recently Updated",
+                "topAiring" to "Top Airing",
+                "upcoming" to "Upcoming"
+            )
+            for ((key, title) in candidates) {
+                val arr = merged[key] as? JsonArray ?: continue
+                val items = arr.mapNotNull { parseAnimeCard(it as? JsonObject) }
+                if (items.isNotEmpty()) {
+                    sections.add(HomeSection(title = title, items = items))
+                }
+            }
+        }
+
         if (sections.isEmpty()) {
             val genericSections = merged["sections"] as? JsonArray
             genericSections?.forEach { el ->
@@ -158,9 +215,17 @@ class AnimeXProvider(
 
     internal fun parseAnimeDetailsData(id: String, rawBody: String): MediaDetails {
         val merged = SvelteKitDevalueDecoder.decodeMergedNodes(rawBody)
-        val animeObj = (merged["anime"] as? JsonObject)
+        val animeObj = (merged["animeInfo"] as? JsonObject)
+            ?: (merged["anime"] as? JsonObject)
             ?: (merged["media"] as? JsonObject)
             ?: merged
+
+        val resolvedId = animeObj.int("anilistId")?.toString()
+            ?: merged.int("anilistId")?.toString()
+            ?: animeObj.str("id")
+            ?: animeObj.int("id")?.toString()
+            ?: animeObj.str("slug")
+            ?: id
 
         val title = extractTitle(animeObj) ?: id
         val nextAiringEp = (animeObj["nextAiringEpisode"] as? JsonObject)?.int("episode")
@@ -176,7 +241,7 @@ class AnimeXProvider(
                 val epNum = epObj.int("number") ?: epObj.int("episode") ?: (idx + 1)
                 val isReleased = if (nextAiringEp != null) epNum < nextAiringEp else true
                 Episode(
-                    id = epObj.str("id") ?: "$id-episode-$epNum",
+                    id = epObj.str("id") ?: "$resolvedId-episode-$epNum",
                     seasonNumber = 1,
                     episodeNumber = epNum,
                     title = epObj.str("title")?.takeIf { it.isNotBlank() } ?: "Episode $epNum",
@@ -190,7 +255,7 @@ class AnimeXProvider(
             (1..totalEpisodesCount).map { epNum ->
                 val isReleased = if (nextAiringEp != null) epNum < nextAiringEp else true
                 Episode(
-                    id = "$id-episode-$epNum",
+                    id = "$resolvedId-episode-$epNum",
                     seasonNumber = 1,
                     episodeNumber = epNum,
                     title = "Episode $epNum",
@@ -219,14 +284,12 @@ class AnimeXProvider(
         }
 
         return MediaDetails(
-            id = animeObj.str("slug") ?: id,
+            id = resolvedId,
             sourceId = SOURCE_ID,
             title = title,
             type = MediaType.ANIME,
             description = animeObj.str("description") ?: animeObj.str("synopsis"),
-            posterUrl = animeObj.str("poster")
-                ?: (animeObj["coverImage"] as? JsonObject)?.str("large")
-                ?: animeObj.str("coverImage"),
+            posterUrl = extractPoster(animeObj),
             backdropUrl = animeObj.str("banner") ?: animeObj.str("bannerImage"),
             year = animeObj.int("seasonYear") ?: animeObj.int("year"),
             rating = animeObj.double("averageScore")?.let { if (it > 10.0) it / 10.0 else it }
@@ -238,7 +301,6 @@ class AnimeXProvider(
     }
 
     internal fun parseWatchNdjson(rawBody: String): String? {
-        // First check for direct zen.data[0].player_url in NDJSON lines
         for (line in rawBody.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }) {
             val obj = runCatching { json.parseToJsonElement(line).jsonObject }.getOrNull() ?: continue
             val zenData = (obj["zen"] as? JsonObject)?.get("data") as? JsonArray
@@ -249,7 +311,6 @@ class AnimeXProvider(
             val directFirst = directData?.firstOrNull() as? JsonObject
             directFirst?.str("player_url")?.let { return it }
         }
-        // Fallback: SvelteKit devalue decode
         val merged = SvelteKitDevalueDecoder.decodeMergedNodes(rawBody)
         val zenData = (merged["zen"] as? JsonObject)?.get("data") as? JsonArray
         val zenFirst = zenData?.firstOrNull() as? JsonObject
@@ -258,10 +319,10 @@ class AnimeXProvider(
 
     private suspend fun queryAniListCatalog(query: String?, page: Int): PagedResult<MediaCard> {
         val gql = if (query == null) {
-            """{"query":"query(${"$"}page:Int){Page(page:${"$"}page,perPage:24){pageInfo{hasNextPage}media(type:ANIME,sort:POPULARITY_DESC){id title{romaji english}coverImage{large}bannerImage averageScore seasonYear}}}","variables":{"page":$page}}"""
+            """{"query":"query(${"$"}page:Int){Page(page:${"$"}page,perPage:24){pageInfo{hasNextPage}media(type:ANIME,sort:POPULARITY_DESC){id title{romaji english}coverImage{large extraLarge}bannerImage averageScore seasonYear}}}","variables":{"page":$page}}"""
         } else {
             val escaped = query.replace("\"", "\\\"")
-            """{"query":"query(${"$"}page:Int,${"$"}search:String){Page(page:${"$"}page,perPage:24){pageInfo{hasNextPage}media(type:ANIME,search:${"$"}search){id title{romaji english}coverImage{large}bannerImage averageScore seasonYear}}}","variables":{"page":$page,"search":"$escaped"}}"""
+            """{"query":"query(${"$"}page:Int,${"$"}search:String){Page(page:${"$"}page,perPage:24){pageInfo{hasNextPage}media(type:ANIME,search:${"$"}search){id title{romaji english}coverImage{large extraLarge}bannerImage averageScore seasonYear}}}","variables":{"page":$page,"search":"$escaped"}}"""
         }
         val body = networkClient.postText(ANILIST_URL, gql)
         val root = json.parseToJsonElement(body).jsonObject
@@ -276,16 +337,17 @@ class AnimeXProvider(
 
     private fun parseAnimeCard(obj: JsonObject?): MediaCard? {
         obj ?: return null
-        val slug = obj.str("slug") ?: obj.int("id")?.toString() ?: obj.str("id") ?: return null
+        val cardId = obj.int("anilistId")?.toString()
+            ?: obj.str("id")
+            ?: obj.int("id")?.toString()
+            ?: obj.str("slug")
+            ?: return null
         val title = extractTitle(obj) ?: return null
-        val poster = obj.str("poster")
-            ?: (obj["coverImage"] as? JsonObject)?.str("large")
-            ?: obj.str("coverImage")
         return MediaCard(
-            id = slug,
+            id = cardId,
             sourceId = SOURCE_ID,
             title = title,
-            posterUrl = poster,
+            posterUrl = extractPoster(obj),
             backdropUrl = obj.str("banner") ?: obj.str("bannerImage"),
             type = MediaType.ANIME,
             year = obj.int("seasonYear") ?: obj.int("year"),
@@ -294,10 +356,24 @@ class AnimeXProvider(
         )
     }
 
+    private fun extractPoster(obj: JsonObject): String? {
+        obj.str("poster")?.let { return it }
+        (obj["coverImage"] as? JsonObject)?.let { coverObj ->
+            (coverObj.str("extraLarge")
+                ?: coverObj.str("large")
+                ?: coverObj.str("medium")
+                ?: coverObj.str("url"))?.let { return it }
+        }
+        return obj.str("coverImage") ?: obj.str("cover_image")
+    }
+
     private fun extractTitle(obj: JsonObject): String? {
         obj.str("title")?.let { return it }
         val titleObj = obj["title"] as? JsonObject
-        return titleObj?.str("english") ?: titleObj?.str("romaji") ?: titleObj?.str("native")
+        return titleObj?.str("english")
+            ?: titleObj?.str("userPreferred")
+            ?: titleObj?.str("romaji")
+            ?: titleObj?.str("native")
             ?: obj.str("name")
     }
 

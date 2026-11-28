@@ -14,18 +14,32 @@ class AnimeProvidersAndMovyTest {
     private val client = AtrisNetworkClient()
 
     @Test
-    fun `ReAnimeProvider parses home and playable episode flags`() {
+    fun `ReAnimeProvider parses live snake_case home, details, servers, and playable flags`() {
         val provider = ReAnimeProvider(client)
         val homeJson = """
             {
-              "latest_aired": [{"slug": "dandadan", "title": "Dan Da Dan", "year": 2024}],
-              "trending": [{"slug": "frieren", "title": "Frieren", "score": 9.1}]
+              "latest_aired": [{
+                "anime_id": "dandadan",
+                "title": {"english": "Dan Da Dan", "user_preferred": "Dandadan"},
+                "cover_image": {"extra_large": "https://cdn.example.com/dandadan.jpg"},
+                "season_year": 2024,
+                "average_score": 87
+              }],
+              "trending": [{
+                "anime_id": "frieren",
+                "title": "Frieren",
+                "cover_image": "https://cdn.example.com/frieren.jpg",
+                "mal_score": 9.1
+              }]
             }
         """.trimIndent()
         val sections = provider.parseHomeResponse(homeJson)
         assertEquals(2, sections.size)
         assertEquals("Latest Aired", sections[0].title)
         assertEquals("dandadan", sections[0].items[0].id)
+        assertEquals("https://cdn.example.com/dandadan.jpg", sections[0].items[0].posterUrl)
+        assertEquals(2024, sections[0].items[0].year)
+        assertEquals(8.7, sections[0].items[0].rating ?: 0.0, 0.01)
 
         val watchDataJson = """
             {
@@ -47,33 +61,78 @@ class AnimeProvidersAndMovyTest {
         assertEquals(2, episodes.size)
         assertTrue(episodes[0].isReleased)
         assertFalse(episodes[1].isReleased)
+
+        val flixServersJson = """
+            {
+              "success": true,
+              "servers": [
+                {"serverName": "HD-1", "dataLink": "https://flixcloud.cc/e/abc?v=1", "dataType": "sub"},
+                {"serverName": "HD-2", "dataLink": "https://flixcloud.cc/e/def?v=1", "dataType": "dub"}
+              ]
+            }
+        """.trimIndent()
+        val servers = provider.extractFlixServers(flixServersJson)
+        assertEquals(2, servers.size)
+        assertEquals("HD-1", servers[0].serverName)
+        assertEquals("sub", servers[0].dataType)
+        assertEquals("https://flixcloud.cc/e/abc?v=1", servers[0].dataLink)
     }
 
     @Test
-    fun `AnimeXProvider parses nextAiringEpisode release status and NDJSON watch player_url`() {
+    fun `AnimeXProvider parses live sectionsData, animeInfo, watchSlug, and NDJSON watch player_url`() {
         val provider = AnimeXProvider(client)
+        val homeData = """
+            {
+              "type": "data",
+              "nodes": [{
+                "type": "data",
+                "data": [
+                  {"sectionsData": 1},
+                  {"trendingAnime": 2},
+                  [3],
+                  {"anilistId": 4, "slug": 5, "title": 6, "coverImage": 7},
+                  185660,
+                  "solo-leveling-arise",
+                  {"english": 8},
+                  {"large": 9},
+                  "Solo Leveling Season 2",
+                  "https://cdn.example.com/sl2.jpg"
+                ]
+              }]
+            }
+        """.trimIndent()
+        val homeSections = provider.parseHomeData(homeData)
+        assertEquals(1, homeSections.size)
+        assertEquals("Trending", homeSections[0].title)
+        assertEquals("185660", homeSections[0].items[0].id)
+        assertEquals("https://cdn.example.com/sl2.jpg", homeSections[0].items[0].posterUrl)
+
         val detailsData = """
             {
               "type": "data",
               "nodes": [{
                 "type": "data",
                 "data": [
-                  {"anime": 1},
+                  {"animeInfo": 1, "anilistId": 6},
                   {"slug": 2, "title": 3, "totalEpisodes": 5, "nextAiringEpisode": 4},
                   "solo-leveling",
-                  "Solo Leveling",
+                  "Solo Leveling: Arise!",
                   {"episode": 5},
-                  3
+                  3,
+                  185660
                 ]
               }]
             }
         """.trimIndent()
-        val details = provider.parseAnimeDetailsData("solo-leveling", detailsData)
+        val details = provider.parseAnimeDetailsData("185660", detailsData)
+        assertEquals("185660", details.id)
         val eps = details.seasons.first().episodes
         assertEquals(3, eps.size)
         assertTrue(eps[0].isReleased)
         assertTrue(eps[1].isReleased)
         assertFalse(eps[2].isReleased)
+
+        assertEquals("solo-leveling-arise-185660", provider.computeWatchSlug("185660", detailsData))
 
         val ndjson = """
             {"type":"chunk","zen":{"data":[{"player_url":"https://flixcloud.cc/e/abc123?v=2"}]}}

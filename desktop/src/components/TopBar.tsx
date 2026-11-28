@@ -42,7 +42,7 @@ export function TopBar() {
   return (
     <header className="flex h-16 shrink-0 items-center justify-between gap-4 border-b border-[#283347] bg-[#141923]/80 px-6 backdrop-blur-md">
       {/* Quick Search */}
-      <div className="relative flex max-w-md flex-1 items-center">
+      <div className="relative flex min-w-0 max-w-md flex-1 items-center">
         <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-[#94A3B8]" />
         <input
           ref={searchInputRef}
@@ -56,17 +56,17 @@ export function TopBar() {
           }}
           onFocus={() => navigate("search")}
           placeholder={t.topbar.quickSearchPlaceholder}
-          className="w-full rounded-xl border border-[#283347] bg-[#0B0E14] py-2 pl-10 pr-4 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none transition-colors focus:border-[#38BDF8]"
+          className="w-full min-w-0 rounded-xl border border-[#283347] bg-[#0B0E14] py-2 pl-10 pr-4 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none transition-colors focus:border-[#38BDF8]"
         />
       </div>
 
       {/* Right controls */}
-      <div className="flex items-center gap-3">
+      <div className="flex shrink-0 items-center gap-3">
         {/* Source Selector */}
         <select
           value={activeSourceId ?? ""}
           onChange={(e) => setActiveSourceId(e.target.value || null)}
-          className="rounded-xl border border-[#283347] bg-[#1C2331] px-3 py-2 text-xs font-medium text-[#F8FAFC] outline-none transition-colors hover:border-[#38BDF8]/60 focus:border-[#38BDF8]"
+          className="max-w-[170px] truncate rounded-xl border border-[#283347] bg-[#1C2331] px-3 py-2 text-xs font-medium text-[#F8FAFC] outline-none transition-colors hover:border-[#38BDF8]/60 focus:border-[#38BDF8]"
         >
           <option value="">{t.topbar.allSources}</option>
           {enabledSources.map((src) => (

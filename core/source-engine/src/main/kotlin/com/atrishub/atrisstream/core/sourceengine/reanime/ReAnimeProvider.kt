@@ -10,19 +10,22 @@ import com.atrishub.atrisstream.core.model.PagedResult
 import com.atrishub.atrisstream.core.model.ProviderManifest
 import com.atrishub.atrisstream.core.model.Season
 import com.atrishub.atrisstream.core.model.StreamResult
+import com.atrishub.atrisstream.core.model.StreamSource
+import com.atrishub.atrisstream.core.model.SubtitleTrack
 import com.atrishub.atrisstream.core.network.AtrisNetworkClient
 import com.atrishub.atrisstream.core.sourceengine.flixcloud.FlixCloudExtractor
 import com.atrishub.atrisstream.core.sourceengine.flixcloud.SvelteKitDevalueDecoder
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.net.URLEncoder
@@ -49,6 +52,12 @@ class ReAnimeProvider(
         ignoreUnknownKeys = true
         isLenient = true
     }
+
+    internal data class FlixServerEntry(
+        val dataLink: String,
+        val serverName: String,
+        val dataType: String
+    )
 
     override suspend fun getHome(): List<HomeSection> {
         val body = networkClient.getText("$SITE_URL/api/v1/home", SITE_HEADERS)
@@ -100,25 +109,53 @@ class ReAnimeProvider(
         type: MediaType,
         season: Int?,
         episode: Int?
-    ): StreamResult {
+    ): StreamResult = coroutineScope {
         val epNum = episode ?: 1
         val animeBody = networkClient.getText("$SITE_URL/api/v1/anime/$mediaId", SITE_HEADERS)
         val animeRoot = json.parseToJsonElement(animeBody).jsonObject
         val animeObj = animeRoot["anime"] as? JsonObject ?: animeRoot["data"] as? JsonObject ?: animeRoot
 
-        val anilistId = animeObj.int("anilistId")
-            ?: animeObj.int("anilist_id")
+        val anilistId = animeObj.int("anilist_id")
+            ?: animeObj.int("anilistId")
             ?: animeObj.int("id")
-            ?: throw IllegalStateException("ReAnime missing anilistId for $mediaId")
-        val malId = animeObj.int("malId") ?: animeObj.int("mal_id") ?: 0
+            ?: throw IllegalStateException("ReAnime missing anilist_id for $mediaId")
+        val malId = animeObj.int("mal_id") ?: animeObj.int("malId") ?: 0
 
         val flixUrl = "$SITE_URL/api/flix/$anilistId/$epNum?mal=$malId"
         val flixBody = networkClient.getText(flixUrl, SITE_HEADERS)
-        val embedUrl = extractFlixCloudUrl(flixBody)
+        val servers = extractFlixServers(flixBody)
+        if (servers.isNotEmpty()) {
+            val results = servers.map { srv ->
+                async {
+                    runCatching {
+                        val extracted = flixCloudExtractor.extract(
+                            embedUrl = srv.dataLink,
+                            serverName = "ReAnime • ${srv.serverName} (${srv.dataType})",
+                            referer = "$SITE_URL/watch/$mediaId?ep=$epNum"
+                        )
+                        val taggedStreams = extracted.streams.map { s ->
+                            s.copy(
+                                serverName = "ReAnime • ${srv.serverName} (${srv.dataType})",
+                                audioLang = srv.dataType
+                            )
+                        }
+                        taggedStreams to extracted.subtitles
+                    }.getOrNull()
+                }
+            }.awaitAll().filterNotNull()
+
+            val allStreams = results.flatMap { it.first }
+            val allSubs = results.flatMap { it.second }.distinctBy { it.url }
+            if (allStreams.isNotEmpty()) {
+                return@coroutineScope StreamResult(streams = allStreams, subtitles = allSubs)
+            }
+        }
+
+        val fallbackUrl = extractFlixCloudUrl(flixBody)
             ?: throw IllegalStateException("ReAnime missing FlixCloud embed URL for $mediaId ep $epNum")
 
-        return flixCloudExtractor.extract(
-            embedUrl = embedUrl,
+        flixCloudExtractor.extract(
+            embedUrl = fallbackUrl,
             serverName = "ReAnime (FlixCloud)",
             referer = "$SITE_URL/watch/$mediaId?ep=$epNum"
         )
@@ -189,15 +226,15 @@ class ReAnimeProvider(
         }
 
         return MediaDetails(
-            id = obj.str("slug") ?: id,
+            id = obj.str("anime_id") ?: obj.str("slug") ?: id,
             sourceId = SOURCE_ID,
             title = title,
             type = MediaType.ANIME,
             description = obj.str("description") ?: obj.str("synopsis"),
-            posterUrl = obj.str("poster") ?: obj.str("coverImage") ?: obj.str("poster_url"),
-            backdropUrl = obj.str("banner") ?: obj.str("bannerImage") ?: obj.str("backdrop_url"),
-            year = obj.int("year") ?: obj.int("seasonYear"),
-            rating = obj.double("score") ?: obj.double("rating") ?: obj.double("averageScore"),
+            posterUrl = extractPoster(obj),
+            backdropUrl = extractBackdrop(obj),
+            year = extractYear(obj),
+            rating = extractRating(obj),
             genres = genres,
             runtimeMinutes = obj.int("duration"),
             seasons = seasons
@@ -214,9 +251,28 @@ class ReAnimeProvider(
         }
     }
 
+    internal fun extractFlixServers(flixBody: String): List<FlixServerEntry> {
+        val root = runCatching { json.parseToJsonElement(flixBody.trim()).jsonObject }.getOrNull()
+            ?: return emptyList()
+        val arr = root["servers"] as? JsonArray ?: return emptyList()
+        val seen = linkedSetOf<String>()
+        return arr.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val dataLink = obj.str("dataLink") ?: obj.str("url") ?: return@mapNotNull null
+            if (!seen.add(dataLink)) return@mapNotNull null
+            FlixServerEntry(
+                dataLink = dataLink,
+                serverName = obj.str("serverName") ?: "FlixCloud",
+                dataType = obj.str("dataType") ?: "sub"
+            )
+        }
+    }
+
     internal fun extractFlixCloudUrl(flixBody: String): String? {
         val trimmed = flixBody.trim()
         if (trimmed.startsWith("http")) return trimmed
+        val servers = extractFlixServers(trimmed)
+        if (servers.isNotEmpty()) return servers.first().dataLink
         val root = runCatching { json.parseToJsonElement(trimmed).jsonObject }.getOrNull() ?: return null
         return root.str("url")
             ?: root.str("player_url")
@@ -229,17 +285,17 @@ class ReAnimeProvider(
 
     private fun parseAnimeCard(obj: JsonObject?): MediaCard? {
         obj ?: return null
-        val slug = obj.str("slug") ?: obj.str("id") ?: return null
+        val cardId = obj.str("anime_id") ?: obj.str("slug") ?: obj.str("id") ?: return null
         val title = extractTitle(obj) ?: return null
         return MediaCard(
-            id = slug,
+            id = cardId,
             sourceId = SOURCE_ID,
             title = title,
-            posterUrl = obj.str("poster") ?: obj.str("coverImage") ?: obj.str("poster_url"),
-            backdropUrl = obj.str("banner") ?: obj.str("bannerImage"),
+            posterUrl = extractPoster(obj),
+            backdropUrl = extractBackdrop(obj),
             type = MediaType.ANIME,
-            year = obj.int("year") ?: obj.int("seasonYear"),
-            rating = obj.double("score") ?: obj.double("rating") ?: obj.double("averageScore")
+            year = extractYear(obj),
+            rating = extractRating(obj)
         )
     }
 
@@ -263,24 +319,62 @@ class ReAnimeProvider(
     private fun extractTitle(obj: JsonObject): String? {
         obj.str("title")?.let { return it }
         val titleObj = obj["title"] as? JsonObject
-        return titleObj?.str("english") ?: titleObj?.str("romaji") ?: titleObj?.str("native")
+        return titleObj?.str("english")
+            ?: titleObj?.str("user_preferred")
+            ?: titleObj?.str("userPreferred")
+            ?: titleObj?.str("romaji")
+            ?: titleObj?.str("native")
             ?: obj.str("name")
     }
 
+    private fun extractPoster(obj: JsonObject): String? {
+        for (key in listOf("cover_image", "coverImage")) {
+            obj.str(key)?.let { return it }
+            (obj[key] as? JsonObject)?.let { coverObj ->
+                (coverObj.str("extra_large")
+                    ?: coverObj.str("extraLarge")
+                    ?: coverObj.str("large")
+                    ?: coverObj.str("medium")
+                    ?: coverObj.str("url"))?.let { return it }
+            }
+        }
+        return obj.str("poster") ?: obj.str("posterUrl") ?: obj.str("poster_url")
+    }
+
+    private fun extractBackdrop(obj: JsonObject): String? =
+        obj.str("banner_image")
+            ?: obj.str("bannerImage")
+            ?: obj.str("banner")
+            ?: obj.str("backdrop_url")
+
+    private fun extractYear(obj: JsonObject): Int? =
+        obj.int("season_year") ?: obj.int("seasonYear") ?: obj.int("year")
+
+    private fun extractRating(obj: JsonObject): Double? {
+        val raw = obj.double("average_score")
+            ?: obj.double("averageScore")
+            ?: obj.double("mal_score")
+            ?: obj.double("malScore")
+            ?: obj.double("score")
+            ?: obj.double("rating")
+            ?: return null
+        return if (raw > 10.0) raw / 10.0 else raw
+    }
+
     private fun JsonObject.str(key: String): String? =
-        (this[key] as? kotlinx.serialization.json.JsonPrimitive)
+        (this[key] as? JsonPrimitive)
             ?.takeIf { it.isString }
             ?.contentOrNull
             ?.takeIf { it.isNotBlank() }
 
     private fun JsonObject.int(key: String): Int? =
-        (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.intOrNull
+        (this[key] as? JsonPrimitive)?.intOrNull
 
     private fun JsonObject.double(key: String): Double? =
-        (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.doubleOrNull
+        (this[key] as? JsonPrimitive)?.doubleOrNull
 
     private fun JsonObject.bool(key: String): Boolean? =
-        (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull
+        (this[key] as? JsonPrimitive)?.booleanOrNull
 
     companion object {
         const val SOURCE_ID = "builtin_reanime"

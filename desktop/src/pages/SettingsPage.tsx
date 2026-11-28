@@ -136,13 +136,13 @@ export function SettingsPage() {
             onClick={() =>
               updatePrefs({ hardwareDecoding: !prefs.hardwareDecoding })
             }
-            className={`h-6 w-11 rounded-full transition-colors ${
+            className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
               prefs.hardwareDecoding ? "bg-[#38BDF8]" : "bg-[#283347]"
             }`}
           >
             <span
               className={`block h-5 w-5 rounded-full bg-white transition-transform ${
-                prefs.hardwareDecoding ? "translate-x-5" : "translate-x-0.5"
+                prefs.hardwareDecoding ? "translate-x-5" : "translate-x-0"
               }`}
             />
           </button>
@@ -367,13 +367,13 @@ export function SettingsPage() {
                 trackSeriesNewEpisodes: !(prefs.trackSeriesNewEpisodes ?? false),
               })
             }
-            className={`h-6 w-11 shrink-0 rounded-full transition-colors ${
+            className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
               prefs.trackSeriesNewEpisodes ? "bg-[#38BDF8]" : "bg-[#283347]"
             }`}
           >
             <span
               className={`block h-5 w-5 rounded-full bg-white transition-transform ${
-                prefs.trackSeriesNewEpisodes ? "translate-x-5" : "translate-x-0.5"
+                prefs.trackSeriesNewEpisodes ? "translate-x-5" : "translate-x-0"
               }`}
             />
           </button>

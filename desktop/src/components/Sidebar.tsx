@@ -38,18 +38,22 @@ export function Sidebar() {
         collapsed ? "w-[72px]" : "w-[228px]"
       }`}
     >
-      {/* Brand */}
-      <div className="flex h-16 items-center justify-between border-b border-[#283347] px-4">
-        <div className="flex items-center gap-2.5 overflow-hidden">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#38BDF8] to-[#818CF8] text-[#0B0E14] shadow-lg shadow-[#38BDF8]/20">
-            <Clapperboard className="h-5 w-5" />
-          </div>
-          {!collapsed && (
+      {/* Brand / Collapse Toggle */}
+      <div
+        className={`flex h-16 items-center border-b border-[#283347] ${
+          collapsed ? "justify-center px-0" : "justify-between px-4"
+        }`}
+      >
+        {!collapsed && (
+          <div className="flex items-center gap-2.5 overflow-hidden">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#38BDF8] to-[#818CF8] text-[#0B0E14] shadow-lg shadow-[#38BDF8]/20">
+              <Clapperboard className="h-5 w-5" />
+            </div>
             <span className="truncate text-lg font-bold tracking-tight text-[#F8FAFC]">
               {t.appName}
             </span>
-          )}
-        </div>
+          </div>
+        )}
         <button
           onClick={toggleSidebar}
           className="rounded-lg p-1.5 text-[#94A3B8] transition-colors hover:bg-[#1C2331] hover:text-[#F8FAFC]"
@@ -73,7 +77,11 @@ export function Sidebar() {
               key={item.id}
               onClick={() => navigate(item.id)}
               title={collapsed ? item.label : undefined}
-              className={`group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all ${
+              className={`group flex items-center rounded-xl text-sm font-medium transition-all ${
+                collapsed
+                  ? "mx-auto h-10 w-11 justify-center gap-0 px-0"
+                  : "w-full gap-3 px-3 py-2.5"
+              } ${
                 active
                   ? "bg-[#38BDF8]/15 text-[#38BDF8] shadow-inner shadow-[#38BDF8]/10"
                   : "text-[#94A3B8] hover:bg-[#1C2331] hover:text-[#F8FAFC]"
@@ -93,7 +101,7 @@ export function Sidebar() {
       {/* Version badge */}
       {!collapsed && (
         <div className="border-t border-[#283347] px-4 py-3 text-xs text-[#94A3B8]">
-          AtrisStream Desktop v0.1.0
+          AtrisStream Desktop v0.1.2
         </div>
       )}
     </aside>
