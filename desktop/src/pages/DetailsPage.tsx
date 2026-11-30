@@ -6,6 +6,7 @@ import {
   BookmarkCheck,
   CheckCircle2,
   Clock,
+  ExternalLink,
   Play,
   Star,
 } from "lucide-react";
@@ -89,6 +90,11 @@ export function DetailsPage() {
     () => allLoadedEpisodes.filter((e) => e.isReleased !== false).length,
     [allLoadedEpisodes]
   );
+
+  const openBrowserPlayback = useMutation({
+    mutationFn: ({ sourceId, url }: { sourceId: string; url: string }) =>
+      api.openBrowserPlayback(sourceId, url),
+  });
 
   const toggleWatchlistMutation = useMutation({
     mutationFn: () =>
@@ -305,7 +311,26 @@ export function DetailsPage() {
 
             {/* Primary Actions */}
             <div className="flex flex-wrap items-center gap-3 pt-2">
-              {smartCta && (
+              {details.browserPlaybackUrl && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openBrowserPlayback.mutate({
+                      sourceId: details.sourceId,
+                      url: details.browserPlaybackUrl!,
+                    })
+                  }
+                  disabled={openBrowserPlayback.isPending}
+                  className="flex items-center gap-2 rounded-xl bg-[#38BDF8] px-6 py-2.5 text-sm font-semibold text-[#0B0E14] shadow-lg shadow-[#38BDF8]/25 transition-transform hover:scale-[1.02] disabled:opacity-50"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  <span>{t.details.playInBrowser}</span>
+                </button>
+              )}
+              {details.browserPlaybackUrl && openBrowserPlayback.isError && (
+                <p role="alert" className="text-sm text-red-400">{t.details.browserLaunchFailed}</p>
+              )}
+              {smartCta && !details.browserPlaybackUrl && (
                 <button
                   onClick={() =>
                     openPlayer({

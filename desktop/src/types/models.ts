@@ -60,6 +60,7 @@ export interface MediaDetails {
   cast: string[];
   runtimeMinutes?: number | null;
   seasons: Season[];
+  browserPlaybackUrl?: string | null;
 }
 
 export interface StreamSource {

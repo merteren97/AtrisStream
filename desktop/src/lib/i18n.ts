@@ -38,6 +38,8 @@ const tr = {
   },
   details: {
     play: "Oynat",
+    playInBrowser: "Tarayıcıda izle",
+    browserLaunchFailed: "İzleme sayfası tarayıcıda açılamadı.",
     resume: "Devam Et",
     nextEpisode: "Sonraki Bölüm",
     addToWatchlist: "Listeye Ekle",
@@ -243,6 +245,8 @@ const en: typeof tr = {
   },
   details: {
     play: "Play",
+    playInBrowser: "Watch in browser",
+    browserLaunchFailed: "Could not open the watch page in your browser.",
     resume: "Resume",
     nextEpisode: "Next Episode",
     addToWatchlist: "Add to Watchlist",
