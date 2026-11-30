@@ -135,6 +135,64 @@ pub async fn get_details(
 }
 
 #[tauri::command]
+pub fn open_browser_playback(source_id: String, url: String) -> Result<(), String> {
+    let url = reqwest::Url::parse(&url).map_err(|_| "Invalid watch page URL")?;
+    let allowed_host = match source_id.as_str() {
+        "racz" => "www.racz.to",
+        "basement" => "basement.rest",
+        "cno" => "beta.cno.to",
+        _ => return Err("Browser playback is unavailable for this source".to_string()),
+    };
+    if url.scheme() != "https"
+        || url.host_str() != Some(allowed_host)
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("Invalid watch page URL".to_string());
+    }
+    launch_browser(url.as_str())
+}
+
+#[cfg(target_os = "windows")]
+fn launch_browser(url: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let operation: Vec<u16> = "open".encode_utf16().chain([0]).collect();
+    let url: Vec<u16> = url.encode_utf16().chain([0]).collect();
+    // The operation and URL remain valid, null-terminated strings for the call.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            url.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as isize <= 32 {
+        return Err("Could not launch the default browser".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn launch_browser(url: &str) -> Result<(), String> {
+    let launcher = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(launcher)
+        .arg(url)
+        .spawn()
+        .map_err(|error| format!("Could not launch the default browser: {error}"))?;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn get_episodes(
     state: State<'_, AppState>,
     source_id: String,

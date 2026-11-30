@@ -84,6 +84,7 @@ pub fn run() {
             commands::browse_media,
             commands::search_media,
             commands::get_details,
+            commands::open_browser_playback,
             commands::get_episodes,
             commands::get_streams,
             commands::get_continue_watching,

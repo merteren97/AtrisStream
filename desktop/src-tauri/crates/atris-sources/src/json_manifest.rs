@@ -463,6 +463,7 @@ impl MediaProvider for JsonManifestProvider {
         };
 
         Ok(MediaDetails {
+            browser_playback_url: None,
             id: id.to_string(),
             source_id: self.config.id.clone(),
             title,

@@ -245,6 +245,7 @@ pub fn parse_reanime_details(root: &Value, id: &str, episodes: Vec<Episode>) -> 
     };
 
     MediaDetails {
+        browser_playback_url: None,
         id: id.to_string(),
         source_id: SOURCE_ID.to_string(),
         title,

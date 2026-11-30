@@ -149,6 +149,8 @@ pub struct MediaDetails {
     pub runtime_minutes: Option<i32>,
     #[serde(default)]
     pub seasons: Vec<Season>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_playback_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

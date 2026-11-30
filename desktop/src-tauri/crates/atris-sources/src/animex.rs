@@ -272,6 +272,7 @@ pub fn parse_animex_details(merged: &Value, id: &str) -> MediaDetails {
     };
 
     MediaDetails {
+        browser_playback_url: None,
         id: id.to_string(),
         source_id: SOURCE_ID.to_string(),
         title,

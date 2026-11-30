@@ -55,6 +55,8 @@ export const api = {
     }),
   getDetails: (sourceId: string, mediaId: string, mediaType: MediaType) =>
     invoke<MediaDetails>("get_details", { sourceId, mediaId, mediaType }),
+  openBrowserPlayback: (sourceId: string, url: string) =>
+    invoke<void>("open_browser_playback", { sourceId, url }),
   getEpisodes: (sourceId: string, mediaId: string, season: number) =>
     invoke<Episode[]>("get_episodes", { sourceId, mediaId, season }),
   getStreams: (

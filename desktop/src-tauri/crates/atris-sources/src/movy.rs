@@ -292,6 +292,7 @@ impl MovyProvider {
             .unwrap_or_default();
 
         Ok(MediaDetails {
+            browser_playback_url: None,
             id: id.to_string(),
             source_id: SOURCE_ID.to_string(),
             title: json_str(details, "title")
@@ -365,6 +366,7 @@ impl MovyProvider {
         };
 
         Ok(MediaDetails {
+            browser_playback_url: None,
             id: id.to_string(),
             source_id: SOURCE_ID.to_string(),
             title: info
