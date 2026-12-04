@@ -44,6 +44,39 @@ object WatchProgressPolicy {
                 fraction >= 0.92f || (remainingMs <= 720_000L && fraction >= 0.85f)
         }
     }
+
+    /**
+     * Resolves the best progress entry for a media item:
+     * 1) Most recently updated incomplete episode (`!isCompleted && positionMs >= MIN_RESUME_POSITION_MS`)
+     * 2) Highest completed `(seasonNumber, episodeNumber)` (ignoring Season 0 specials if normal seasons exist)
+     * 3) Fallback to most recently updated entry if only short (<10s) incomplete rows exist.
+     */
+    fun resolveResumeOrHighestCompleted(progressList: List<WatchProgress>): WatchProgress? {
+        val inProgress = progressList
+            .filter { !it.isCompleted && it.positionMs >= MIN_RESUME_POSITION_MS }
+            .maxWithOrNull(
+                compareBy<WatchProgress>(
+                    { it.updatedAt },
+                    { it.seasonNumber ?: 1 },
+                    { it.episodeNumber ?: 0 }
+                )
+            )
+        if (inProgress != null) return inProgress
+
+        val hasNormalCompleted = progressList.any { it.isCompleted && (it.seasonNumber ?: 1) > 0 }
+        val highestCompleted = progressList
+            .filter { it.isCompleted && (!hasNormalCompleted || (it.seasonNumber ?: 1) > 0) }
+            .maxWithOrNull(
+                compareBy<WatchProgress>(
+                    { it.seasonNumber ?: 1 },
+                    { it.episodeNumber ?: 0 },
+                    { it.updatedAt }
+                )
+            )
+        if (highestCompleted != null) return highestCompleted
+
+        return progressList.maxByOrNull { it.updatedAt }
+    }
 }
 
 /**
@@ -66,6 +99,7 @@ data class WatchlistItem(
     val latestAvailableEpisode: Int? = null,
     val latestEpisodeCount: Int = 0,
     val hasNewEpisode: Boolean = false,
+    val unwatchedAheadCount: Int = 0,
     val lastCheckedAt: Long = 0L
 )
 
@@ -74,82 +108,166 @@ data class WatchlistItem(
  */
 object WatchlistTrackingPolicy {
 
+    fun normalizeReleasedEpisodes(episodes: List<Episode>): List<Pair<Int, Int>> =
+        episodes
+            .asSequence()
+            .filter { it.isReleased && it.seasonNumber > 0 }
+            .map { it.seasonNumber to it.episodeNumber }
+            .distinct()
+            .sortedWith(compareBy({ it.first }, { it.second }))
+            .toList()
+
+    fun highestCompletedEpisode(progressList: List<WatchProgress>): Pair<Int, Int>? =
+        progressList
+            .asSequence()
+            .filter { it.isCompleted }
+            .mapNotNull { p ->
+                val ep = p.episodeNumber ?: return@mapNotNull null
+                val season = p.seasonNumber ?: 1
+                if (season > 0) season to ep else null
+            }
+            .maxWithOrNull(compareBy({ it.first }, { it.second }))
+
+    fun findNextReleasedAfter(
+        released: List<Pair<Int, Int>>,
+        anchor: Pair<Int, Int>
+    ): Pair<Pair<Int, Int>?, Int> {
+        var nextEp: Pair<Int, Int>? = null
+        var aheadCount = 0
+        for (pair in released) {
+            if (compareEpisodeOrder(pair.first, pair.second, anchor.first, anchor.second) > 0) {
+                aheadCount += 1
+                if (nextEp == null || compareEpisodeOrder(pair.first, pair.second, nextEp.first, nextEp.second) < 0) {
+                    nextEp = pair
+                }
+            }
+        }
+        return nextEp to aheadCount
+    }
+
+    fun evaluateWatchlistFromCachedPairs(
+        item: WatchlistItem,
+        releasedPairs: List<Pair<Int, Int>>,
+        progressList: List<WatchProgress>,
+        nowMs: Long
+    ): WatchlistItem {
+        val released = releasedPairs
+            .asSequence()
+            .filter { it.first > 0 }
+            .distinct()
+            .sortedWith(compareBy({ it.first }, { it.second }))
+            .toList()
+
+        val highestCompleted = highestCompletedEpisode(progressList)
+        var lastWatchedSeason: Int?
+        var lastWatchedEpisode: Int?
+        val lastWatched: Pair<Int, Int>? = if (highestCompleted != null) {
+            lastWatchedSeason = highestCompleted.first
+            lastWatchedEpisode = highestCompleted.second
+            highestCompleted
+        } else if (progressList.isNotEmpty()) {
+            lastWatchedSeason = null
+            lastWatchedEpisode = null
+            null
+        } else {
+            val we = item.lastWatchedEpisode
+            if (we != null) {
+                val ws = item.lastWatchedSeason ?: 1
+                if (ws > 0) {
+                    lastWatchedSeason = item.lastWatchedSeason
+                    lastWatchedEpisode = we
+                    ws to we
+                } else {
+                    lastWatchedSeason = null
+                    lastWatchedEpisode = null
+                    null
+                }
+            } else {
+                lastWatchedSeason = null
+                lastWatchedEpisode = null
+                null
+            }
+        }
+
+        if (released.isEmpty()) {
+            return item.copy(
+                lastWatchedSeason = lastWatchedSeason,
+                lastWatchedEpisode = lastWatchedEpisode,
+                knownEpisodeCount = 0,
+                latestEpisodeCount = 0,
+                hasNewEpisode = false,
+                unwatchedAheadCount = 0,
+                lastCheckedAt = nowMs
+            )
+        }
+
+        val total = released.size
+
+        return if (lastWatched != null) {
+            val (nextEp, aheadCount) = findNextReleasedAfter(released, lastWatched)
+            if (nextEp != null) {
+                item.copy(
+                    lastWatchedSeason = lastWatchedSeason,
+                    lastWatchedEpisode = lastWatchedEpisode,
+                    knownEpisodeCount = total,
+                    latestAvailableSeason = nextEp.first,
+                    latestAvailableEpisode = nextEp.second,
+                    latestEpisodeCount = total,
+                    hasNewEpisode = true,
+                    unwatchedAheadCount = aheadCount,
+                    lastCheckedAt = nowMs
+                )
+            } else {
+                item.copy(
+                    lastWatchedSeason = lastWatchedSeason,
+                    lastWatchedEpisode = lastWatchedEpisode,
+                    knownEpisodeCount = total,
+                    latestAvailableSeason = lastWatched.first,
+                    latestAvailableEpisode = lastWatched.second,
+                    latestEpisodeCount = total,
+                    hasNewEpisode = false,
+                    unwatchedAheadCount = 0,
+                    lastCheckedAt = nowMs
+                )
+            }
+        } else {
+            val premiereJustAired = item.lastCheckedAt > 0L && item.knownEpisodeCount == 0
+            if (premiereJustAired) {
+                item.copy(
+                    lastWatchedSeason = null,
+                    lastWatchedEpisode = null,
+                    knownEpisodeCount = total,
+                    latestAvailableSeason = released.first().first,
+                    latestAvailableEpisode = released.first().second,
+                    latestEpisodeCount = total,
+                    hasNewEpisode = true,
+                    unwatchedAheadCount = total,
+                    lastCheckedAt = nowMs
+                )
+            } else {
+                item.copy(
+                    lastWatchedSeason = null,
+                    lastWatchedEpisode = null,
+                    knownEpisodeCount = total,
+                    latestAvailableSeason = null,
+                    latestAvailableEpisode = null,
+                    latestEpisodeCount = total,
+                    hasNewEpisode = false,
+                    unwatchedAheadCount = 0,
+                    lastCheckedAt = nowMs
+                )
+            }
+        }
+    }
+
     fun evaluateWatchlistUpdate(
         item: WatchlistItem,
         releasedEpisodes: List<Episode>,
         progressList: List<WatchProgress>,
         nowMs: Long
     ): WatchlistItem {
-        val released = releasedEpisodes.filter { it.isReleased }
-        val releasedCount = released.size
-        val latestEp = released.maxWithOrNull(
-            compareBy<Episode>({ it.seasonNumber }, { it.episodeNumber })
-        )
-
-        val completedProgress = progressList.filter {
-            it.isCompleted && it.seasonNumber != null && it.episodeNumber != null
-        }
-        val highestCompleted = completedProgress.maxWithOrNull(
-            compareBy<WatchProgress>({ it.seasonNumber ?: 0 }, { it.episodeNumber ?: 0 })
-        )
-
-        val lastWatchedSeason = highestCompleted?.seasonNumber
-        val lastWatchedEpisode = highestCompleted?.episodeNumber
-
-        if (releasedCount == 0) {
-            return item.copy(
-                lastWatchedSeason = lastWatchedSeason,
-                lastWatchedEpisode = lastWatchedEpisode,
-                lastCheckedAt = nowMs
-            )
-        }
-
-        val latestSeason = latestEp?.seasonNumber ?: item.latestAvailableSeason
-        val latestEpisodeNum = latestEp?.episodeNumber ?: item.latestAvailableEpisode
-
-        if (item.knownEpisodeCount == 0) {
-            return item.copy(
-                lastWatchedSeason = lastWatchedSeason,
-                lastWatchedEpisode = lastWatchedEpisode,
-                knownEpisodeCount = releasedCount,
-                latestAvailableSeason = latestSeason,
-                latestAvailableEpisode = latestEpisodeNum,
-                latestEpisodeCount = releasedCount,
-                hasNewEpisode = false,
-                lastCheckedAt = nowMs
-            )
-        }
-
-        val isLatestCompleted = latestSeason != null && latestEpisodeNum != null && (
-            completedProgress.any {
-                it.seasonNumber == latestSeason && it.episodeNumber == latestEpisodeNum
-            } || (
-                lastWatchedSeason != null && lastWatchedEpisode != null &&
-                    compareEpisodeOrder(lastWatchedSeason, lastWatchedEpisode, latestSeason, latestEpisodeNum) >= 0
-                )
-            )
-
-        val hasNew = when {
-            isLatestCompleted -> false
-            releasedCount > item.knownEpisodeCount -> true
-            else -> item.hasNewEpisode
-        }
-        val newKnownCount = if (isLatestCompleted) {
-            maxOf(item.knownEpisodeCount, releasedCount)
-        } else {
-            item.knownEpisodeCount
-        }
-
-        return item.copy(
-            lastWatchedSeason = lastWatchedSeason,
-            lastWatchedEpisode = lastWatchedEpisode,
-            knownEpisodeCount = newKnownCount,
-            latestAvailableSeason = latestSeason,
-            latestAvailableEpisode = latestEpisodeNum,
-            latestEpisodeCount = maxOf(item.latestEpisodeCount, releasedCount),
-            hasNewEpisode = hasNew,
-            lastCheckedAt = nowMs
-        )
+        val released = normalizeReleasedEpisodes(releasedEpisodes)
+        return evaluateWatchlistFromCachedPairs(item, released, progressList, nowMs)
     }
 
     fun onEpisodeMarkedCompleted(
@@ -158,63 +276,122 @@ object WatchlistTrackingPolicy {
         episode: Int?,
         releasedCount: Int?,
         nowMs: Long
-    ): WatchlistItem {
-        val shouldAdvance = season != null && episode != null && (
-            item.lastWatchedSeason == null || item.lastWatchedEpisode == null ||
-                compareEpisodeOrder(season, episode, item.lastWatchedSeason, item.lastWatchedEpisode) >= 0
-            )
-        val updatedSeason = if (shouldAdvance) season else item.lastWatchedSeason
-        val updatedEpisode = if (shouldAdvance) episode else item.lastWatchedEpisode
-        val updatedKnownCount = maxOf(item.knownEpisodeCount, releasedCount ?: item.knownEpisodeCount)
+    ): WatchlistItem = onEpisodeMarkedCompletedWithEpisodes(
+        item = item,
+        season = season,
+        episode = episode,
+        releasedCount = releasedCount,
+        cachedReleased = null,
+        progressList = emptyList(),
+        nowMs = nowMs
+    )
 
-        val completedLatest = when {
-            item.latestAvailableSeason != null && item.latestAvailableEpisode != null && season != null && episode != null ->
-                compareEpisodeOrder(season, episode, item.latestAvailableSeason, item.latestAvailableEpisode) >= 0
-            item.latestAvailableEpisode == null && season != null && episode != null -> true
-            else -> false
+    fun onEpisodeMarkedCompletedWithEpisodes(
+        item: WatchlistItem,
+        season: Int?,
+        episode: Int?,
+        releasedCount: Int?,
+        cachedReleased: List<Pair<Int, Int>>?,
+        progressList: List<WatchProgress>,
+        nowMs: Long
+    ): WatchlistItem {
+        var updated = item
+        if (episode != null) {
+            val s = season ?: 1
+            if (s > 0) {
+                val curS = updated.lastWatchedSeason ?: 0
+                val curE = updated.lastWatchedEpisode ?: 0
+                if (compareEpisodeOrder(s, episode, curS, curE) >= 0) {
+                    updated = updated.copy(
+                        lastWatchedSeason = s,
+                        lastWatchedEpisode = episode
+                    )
+                }
+            }
         }
 
-        return item.copy(
-            lastWatchedSeason = updatedSeason,
-            lastWatchedEpisode = updatedEpisode,
-            knownEpisodeCount = updatedKnownCount,
-            hasNewEpisode = if (completedLatest) false else item.hasNewEpisode,
-            lastCheckedAt = maxOf(item.lastCheckedAt, nowMs)
-        )
+        if (!cachedReleased.isNullOrEmpty()) {
+            return evaluateWatchlistFromCachedPairs(updated, cachedReleased, progressList, nowMs)
+        }
+
+        if (releasedCount != null) {
+            updated = updated.copy(
+                knownEpisodeCount = maxOf(updated.knownEpisodeCount, releasedCount),
+                latestEpisodeCount = maxOf(updated.latestEpisodeCount, releasedCount)
+            )
+        }
+
+        if (updated.hasNewEpisode) {
+            val completedLatest = when {
+                updated.latestAvailableSeason != null && updated.latestAvailableEpisode != null && season != null && episode != null ->
+                    compareEpisodeOrder(season, episode, updated.latestAvailableSeason, updated.latestAvailableEpisode) >= 0
+                updated.latestAvailableSeason != null && updated.latestAvailableEpisode != null && season == null && episode != null ->
+                    compareEpisodeOrder(1, episode, updated.latestAvailableSeason, updated.latestAvailableEpisode) >= 0
+                updated.latestAvailableSeason == null && updated.latestAvailableEpisode != null && episode != null ->
+                    episode >= updated.latestAvailableEpisode
+                updated.latestAvailableEpisode == null -> true
+                else -> false
+            }
+            if (completedLatest) {
+                updated = updated.copy(
+                    hasNewEpisode = false,
+                    unwatchedAheadCount = 0,
+                    knownEpisodeCount = maxOf(updated.knownEpisodeCount, updated.latestEpisodeCount)
+                )
+            }
+        }
+
+        return updated.copy(lastCheckedAt = maxOf(updated.lastCheckedAt, nowMs))
     }
 
     fun onEpisodeUnmarked(
         item: WatchlistItem,
         remainingProgress: List<WatchProgress>,
         nowMs: Long
+    ): WatchlistItem = onEpisodeUnmarkedWithEpisodes(
+        item = item,
+        remainingProgress = remainingProgress,
+        cachedReleased = null,
+        nowMs = nowMs
+    )
+
+    fun onEpisodeUnmarkedWithEpisodes(
+        item: WatchlistItem,
+        remainingProgress: List<WatchProgress>,
+        cachedReleased: List<Pair<Int, Int>>?,
+        nowMs: Long
     ): WatchlistItem {
-        val highestCompleted = remainingProgress
-            .filter { it.isCompleted && it.seasonNumber != null && it.episodeNumber != null }
-            .maxWithOrNull(compareBy<WatchProgress>({ it.seasonNumber ?: 0 }, { it.episodeNumber ?: 0 }))
+        val highestCompleted = highestCompletedEpisode(remainingProgress)
+        val updated = item.copy(
+            lastWatchedSeason = highestCompleted?.first,
+            lastWatchedEpisode = highestCompleted?.second
+        )
 
-        val lastWatchedSeason = highestCompleted?.seasonNumber
-        val lastWatchedEpisode = highestCompleted?.episodeNumber
-
-        val isLatestCompleted = item.latestAvailableSeason != null && item.latestAvailableEpisode != null &&
-            lastWatchedSeason != null && lastWatchedEpisode != null &&
-            compareEpisodeOrder(
-                lastWatchedSeason,
-                lastWatchedEpisode,
-                item.latestAvailableSeason,
-                item.latestAvailableEpisode
-            ) >= 0
-
-        val hasNew = when {
-            isLatestCompleted -> false
-            item.latestEpisodeCount > item.knownEpisodeCount -> true
-            else -> false
+        if (!cachedReleased.isNullOrEmpty()) {
+            return evaluateWatchlistFromCachedPairs(updated, cachedReleased, remainingProgress, nowMs)
         }
 
-        return item.copy(
-            lastWatchedSeason = lastWatchedSeason,
-            lastWatchedEpisode = lastWatchedEpisode,
-            hasNewEpisode = hasNew,
-            lastCheckedAt = maxOf(item.lastCheckedAt, nowMs)
+        val latestEp = updated.latestAvailableEpisode
+        if (latestEp != null) {
+            val latestSeason = updated.latestAvailableSeason ?: 1
+            val watchedGeLatest = when {
+                updated.lastWatchedSeason != null && updated.lastWatchedEpisode != null ->
+                    compareEpisodeOrder(updated.lastWatchedSeason, updated.lastWatchedEpisode, latestSeason, latestEp) >= 0
+                updated.lastWatchedSeason == null && updated.lastWatchedEpisode != null ->
+                    compareEpisodeOrder(1, updated.lastWatchedEpisode, latestSeason, latestEp) >= 0
+                else -> false
+            }
+            val hasNew = updated.latestEpisodeCount > updated.knownEpisodeCount && !watchedGeLatest
+            return updated.copy(
+                hasNewEpisode = hasNew,
+                lastCheckedAt = maxOf(updated.lastCheckedAt, nowMs)
+            )
+        }
+
+        return updated.copy(
+            hasNewEpisode = false,
+            unwatchedAheadCount = 0,
+            lastCheckedAt = maxOf(updated.lastCheckedAt, nowMs)
         )
     }
 

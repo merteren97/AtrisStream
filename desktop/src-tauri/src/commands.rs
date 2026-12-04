@@ -5,9 +5,9 @@ use crate::{
 };
 use atris_core::{
     AppPreferences, DiscoveredDevice, Episode, HomeSection, InstalledSource, MediaCard,
-    MediaDetails, MediaType, PagedResult, PairedDevice, SourceHealthResult, SourceSearchResult,
-    StreamResult, SubtitleAppearance, SubtitleFormat, SubtitleTrack, SyncSummary, WatchProgress,
-    WatchProgressPolicy, WatchlistItem, WatchlistTrackingPolicy,
+    MediaDetails, MediaType, PagedResult, PairedDevice, SourceHealthResult, SourceRepositoryView,
+    SourceSearchResult, StreamResult, SubtitleAppearance, SubtitleFormat, SubtitleTrack,
+    SyncSummary, WatchProgress, WatchProgressPolicy, WatchlistItem, WatchlistTrackingPolicy,
 };
 use std::{
     collections::HashMap,
@@ -242,7 +242,9 @@ pub async fn mark_watch_progress_completed(
     state
         .storage
         .mark_watch_progress_completed(&source_id, &media_id, season_number, episode_number)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    refresh_watchlist_item_if_uncached(&state, &source_id, &media_id).await;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -272,7 +274,9 @@ pub async fn set_episode_completed(
             completed,
             released_count,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    refresh_watchlist_item_if_uncached(&state, &source_id, &media_id).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -327,23 +331,37 @@ pub async fn toggle_watchlist(
         if item.added_at <= 0 {
             item.added_at = now_millis();
         }
+        let mut cached_pairs: Option<Vec<(i32, i32)>> = None;
         if item.known_episode_count == 0
             && matches!(item.r#type, MediaType::ANIME | MediaType::TV)
         {
-            if let Ok(episodes) =
-                fetch_all_episodes_best_effort(&state.sources, &item.source_id, &item.media_id, item.r#type).await
+            let progress = state
+                .storage
+                .get_all_progress_for_media(&item.source_id, &item.media_id)
+                .unwrap_or_default();
+            let anchor = WatchlistTrackingPolicy::highest_completed_episode(&progress).or_else(|| {
+                item.last_watched_episode
+                    .map(|e| (item.last_watched_season.unwrap_or(1), e))
+            });
+            if let Ok(episodes) = fetch_relevant_episodes_for_watchlist(
+                &state.sources,
+                &item.source_id,
+                &item.media_id,
+                item.r#type,
+                anchor.map(|a| a.0),
+                anchor.map(|a| a.1),
+            )
+            .await
             {
-                if !episodes.is_empty() {
-                    let progress = state
-                        .storage
-                        .get_all_progress_for_media(&item.source_id, &item.media_id)
-                        .unwrap_or_default();
-                    item = WatchlistTrackingPolicy::evaluate_watchlist_update(
-                        &item,
-                        &episodes,
-                        &progress,
-                        now_millis(),
-                    );
+                item = WatchlistTrackingPolicy::evaluate_watchlist_update(
+                    &item,
+                    &episodes,
+                    &progress,
+                    now_millis(),
+                );
+                let pairs = WatchlistTrackingPolicy::normalize_released_episodes(&episodes);
+                if !pairs.is_empty() {
+                    cached_pairs = Some(pairs);
                 }
             }
         }
@@ -351,6 +369,13 @@ pub async fn toggle_watchlist(
             .storage
             .upsert_watchlist_item(&item)
             .map_err(|e| e.to_string())?;
+        if let Some(pairs) = cached_pairs {
+            let _ = state.storage.save_watchlist_cached_episodes(
+                &item.source_id,
+                &item.media_id,
+                &pairs,
+            );
+        }
         Ok(true)
     }
 }
@@ -377,17 +402,23 @@ pub async fn refresh_watchlist_episodes(
             let Ok(_permit) = sem.acquire_owned().await else {
                 return;
             };
-            if let Ok(episodes) = fetch_all_episodes_best_effort(
+            let progress = storage
+                .get_all_progress_for_media(&item.source_id, &item.media_id)
+                .unwrap_or_default();
+            let anchor = WatchlistTrackingPolicy::highest_completed_episode(&progress).or_else(|| {
+                item.last_watched_episode
+                    .map(|e| (item.last_watched_season.unwrap_or(1), e))
+            });
+            if let Ok(episodes) = fetch_relevant_episodes_for_watchlist(
                 &sources,
                 &item.source_id,
                 &item.media_id,
                 item.r#type,
+                anchor.map(|a| a.0),
+                anchor.map(|a| a.1),
             )
             .await
             {
-                let progress = storage
-                    .get_all_progress_for_media(&item.source_id, &item.media_id)
-                    .unwrap_or_default();
                 let updated = WatchlistTrackingPolicy::evaluate_watchlist_update(
                     &item,
                     &episodes,
@@ -395,6 +426,12 @@ pub async fn refresh_watchlist_episodes(
                     now_millis(),
                 );
                 let _ = storage.upsert_watchlist_item(&updated);
+                let pairs = WatchlistTrackingPolicy::normalize_released_episodes(&episodes);
+                let _ = storage.save_watchlist_cached_episodes(
+                    &item.source_id,
+                    &item.media_id,
+                    &pairs,
+                );
             }
         });
     }
@@ -407,34 +444,142 @@ pub async fn refresh_watchlist_episodes(
     ))
 }
 
-async fn fetch_all_episodes_best_effort(
+async fn refresh_watchlist_item_if_uncached(
+    state: &AppState,
+    source_id: &str,
+    media_id: &str,
+) {
+    let Ok(Some(item)) = state.storage.get_watchlist_item(source_id, media_id) else {
+        return;
+    };
+    if !matches!(item.r#type, MediaType::ANIME | MediaType::TV) {
+        return;
+    }
+    let cached = state
+        .storage
+        .get_watchlist_cached_episodes(source_id, media_id)
+        .ok()
+        .flatten();
+    let has_cache = cached.as_ref().is_some_and(|v| !v.is_empty());
+    let needs_rollover_check = !item.has_new_episode
+        && item.last_watched_season.is_some()
+        && cached.as_ref().is_some_and(|pairs| {
+            let ws = item.last_watched_season.unwrap_or(1);
+            !pairs.iter().any(|(s, _)| *s > ws)
+        });
+    if has_cache && !needs_rollover_check {
+        return;
+    }
+    let progress = state
+        .storage
+        .get_all_progress_for_media(source_id, media_id)
+        .unwrap_or_default();
+    let anchor = WatchlistTrackingPolicy::highest_completed_episode(&progress).or_else(|| {
+        item.last_watched_episode
+            .map(|e| (item.last_watched_season.unwrap_or(1), e))
+    });
+    if let Ok(episodes) = fetch_relevant_episodes_for_watchlist(
+        &state.sources,
+        source_id,
+        media_id,
+        item.r#type,
+        anchor.map(|a| a.0),
+        anchor.map(|a| a.1),
+    )
+    .await
+    {
+        let updated = WatchlistTrackingPolicy::evaluate_watchlist_update(
+            &item,
+            &episodes,
+            &progress,
+            now_millis(),
+        );
+        let _ = state.storage.upsert_watchlist_item(&updated);
+        let pairs = WatchlistTrackingPolicy::normalize_released_episodes(&episodes);
+        let _ = state
+            .storage
+            .save_watchlist_cached_episodes(source_id, media_id, &pairs);
+    }
+}
+
+async fn get_season_episodes_strict(
+    sources: &atris_sources::SourceManager,
+    source_id: &str,
+    media_id: &str,
+    season: &atris_core::models::Season,
+) -> Result<Vec<Episode>, String> {
+    if !season.episodes.is_empty() {
+        return Ok(season.episodes.clone());
+    }
+    sources
+        .get_episodes(source_id, media_id, season.season_number)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn fetch_relevant_episodes_for_watchlist(
     sources: &atris_sources::SourceManager,
     source_id: &str,
     media_id: &str,
     media_type: MediaType,
+    anchor_season: Option<i32>,
+    anchor_episode: Option<i32>,
 ) -> Result<Vec<Episode>, String> {
     let details = sources
         .get_details(source_id, media_id, media_type)
         .await
         .map_err(|e| e.to_string())?;
-    let mut episodes = Vec::new();
-    if details.seasons.is_empty() {
-        if let Ok(eps) = sources.get_episodes(source_id, media_id, 1).await {
-            episodes.extend(eps);
-        }
-        return Ok(episodes);
+
+    let mut seasons: Vec<_> = details
+        .seasons
+        .into_iter()
+        .filter(|s| s.season_number > 0)
+        .collect();
+    seasons.sort_by_key(|s| s.season_number);
+
+    if seasons.is_empty() {
+        return sources
+            .get_episodes(source_id, media_id, 1)
+            .await
+            .map_err(|e| e.to_string());
     }
 
-    for season in &details.seasons {
-        if !season.episodes.is_empty() {
-            episodes.extend(season.episodes.iter().cloned());
-        } else if let Ok(eps) = sources
-            .get_episodes(source_id, media_id, season.season_number)
-            .await
-        {
-            episodes.extend(eps);
+    let mut episodes = Vec::new();
+    match anchor_season.filter(|&ws| ws > 0) {
+        Some(ws) => {
+            if let Some(idx) = seasons.iter().position(|s| s.season_number == ws) {
+                let s_eps =
+                    get_season_episodes_strict(sources, source_id, media_id, &seasons[idx])
+                        .await?;
+                let has_next_in_same_season = s_eps.iter().any(|ep| {
+                    ep.is_released
+                        && ep.season_number == ws
+                        && ep.episode_number > anchor_episode.unwrap_or(0)
+                });
+                episodes.extend(s_eps);
+                if !has_next_in_same_season && idx + 1 < seasons.len() {
+                    let next_eps = get_season_episodes_strict(
+                        sources,
+                        source_id,
+                        media_id,
+                        &seasons[idx + 1],
+                    )
+                    .await?;
+                    episodes.extend(next_eps);
+                }
+            } else if let Some(next_season) = seasons.iter().find(|s| s.season_number > ws) {
+                let next_eps =
+                    get_season_episodes_strict(sources, source_id, media_id, next_season).await?;
+                episodes.extend(next_eps);
+            }
+        }
+        None => {
+            let first_eps =
+                get_season_episodes_strict(sources, source_id, media_id, &seasons[0]).await?;
+            episodes.extend(first_eps);
         }
     }
+
     Ok(episodes)
 }
 
@@ -660,4 +805,182 @@ pub async fn push_update_to_tv(
         target_version,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn get_source_repositories(
+    state: State<'_, AppState>,
+) -> Result<Vec<SourceRepositoryView>, String> {
+    state
+        .sources
+        .get_source_repositories()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn add_source_repository(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<SourceRepositoryView, String> {
+    state
+        .sources
+        .add_source_repository(&url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn refresh_source_repository(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<SourceRepositoryView, String> {
+    state
+        .sources
+        .refresh_source_repository(&url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn refresh_all_source_repositories(
+    state: State<'_, AppState>,
+) -> Result<Vec<SourceRepositoryView>, String> {
+    state
+        .sources
+        .refresh_all_source_repositories()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn remove_source_repository(
+    state: State<'_, AppState>,
+    url: String,
+    remove_installed_sources: Option<bool>,
+) -> Result<bool, String> {
+    state
+        .sources
+        .remove_source_repository(&url, remove_installed_sources.unwrap_or(false))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn install_source_from_repo(
+    state: State<'_, AppState>,
+    repo_url: String,
+    source_id: String,
+) -> Result<InstalledSource, String> {
+    state
+        .sources
+        .install_source_from_repo(&repo_url, &source_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_source_from_repo(
+    state: State<'_, AppState>,
+    repo_url: String,
+    source_id: String,
+) -> Result<InstalledSource, String> {
+    state
+        .sources
+        .install_source_from_repo(&repo_url, &source_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_all_sources_from_repo(
+    state: State<'_, AppState>,
+    repo_url: String,
+) -> Result<Vec<InstalledSource>, String> {
+    state
+        .sources
+        .update_all_sources_from_repo(&repo_url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn validate_external_https_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Invalid external URL: contains whitespace or control characters".to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| format!("Invalid external URL: {e}"))?;
+    if parsed.scheme() != "https" {
+        return Err(format!(
+            "External URL must use https:// scheme, got '{}'",
+            parsed.scheme()
+        ));
+    }
+    if parsed.host_str().map(str::is_empty).unwrap_or(true) {
+        return Err("External URL must have a non-empty host".to_string());
+    }
+    Ok(parsed.to_string())
+}
+
+#[tauri::command]
+pub async fn open_external_url(url: String) -> Result<(), String> {
+    let validated = validate_external_https_url(&url)?;
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let op: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+        let target: Vec<u16> = OsStr::new(&validated).encode_wide().chain(Some(0)).collect();
+        let res = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (res as isize) <= 32 {
+            return Err(format!("Failed to open external URL (ShellExecuteW code {})", res as isize));
+        }
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&validated)
+            .spawn()
+            .map_err(|e| format!("Failed to open external URL: {e}"))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&validated)
+            .spawn()
+            .map_err(|e| format!("Failed to open external URL: {e}"))?;
+        return Ok(());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_external_https_url;
+
+    #[test]
+    fn external_url_validator_allows_https_only() {
+        assert!(validate_external_https_url("https://example.com/watch?v=1").is_ok());
+        assert!(validate_external_https_url("http://example.com/watch").is_err());
+        assert!(validate_external_https_url("file:///C:/Windows/System32/calc.exe").is_err());
+        assert!(validate_external_https_url("javascript:alert(1)").is_err());
+        assert!(validate_external_https_url("https://example.com/a\nb").is_err());
+        assert!(validate_external_https_url("https://example.com/a b").is_err());
+    }
 }

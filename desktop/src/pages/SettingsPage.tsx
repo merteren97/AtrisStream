@@ -399,16 +399,16 @@ export function SettingsPage() {
           <button
             onClick={() =>
               updatePrefs({
-                trackSeriesNewEpisodes: !(prefs.trackSeriesNewEpisodes ?? false),
+                trackSeriesNewEpisodes: !(prefs.trackSeriesNewEpisodes ?? true),
               })
             }
             className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-              prefs.trackSeriesNewEpisodes ? "bg-[#38BDF8]" : "bg-[#283347]"
+              (prefs.trackSeriesNewEpisodes ?? true) ? "bg-[#38BDF8]" : "bg-[#283347]"
             }`}
           >
             <span
               className={`block h-5 w-5 rounded-full bg-white transition-transform ${
-                prefs.trackSeriesNewEpisodes ? "translate-x-5" : "translate-x-0"
+                (prefs.trackSeriesNewEpisodes ?? true) ? "translate-x-5" : "translate-x-0"
               }`}
             />
           </button>

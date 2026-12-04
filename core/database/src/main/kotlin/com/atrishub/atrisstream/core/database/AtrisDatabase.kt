@@ -7,23 +7,27 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.atrishub.atrisstream.core.database.dao.SourceDao
+import com.atrishub.atrisstream.core.database.dao.SourceRepositoryDao
 import com.atrishub.atrisstream.core.database.dao.WatchProgressDao
 import com.atrishub.atrisstream.core.database.dao.WatchlistDao
 import com.atrishub.atrisstream.core.database.entity.InstalledSourceEntity
+import com.atrishub.atrisstream.core.database.entity.SourceRepositoryEntity
 import com.atrishub.atrisstream.core.database.entity.WatchProgressEntity
 import com.atrishub.atrisstream.core.database.entity.WatchlistEntity
 
 @Database(
     entities = [
         InstalledSourceEntity::class,
+        SourceRepositoryEntity::class,
         WatchProgressEntity::class,
         WatchlistEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AtrisDatabase : RoomDatabase() {
     abstract fun sourceDao(): SourceDao
+    abstract fun sourceRepositoryDao(): SourceRepositoryDao
     abstract fun watchProgressDao(): WatchProgressDao
     abstract fun watchlistDao(): WatchlistDao
 
@@ -72,6 +76,44 @@ abstract class AtrisDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE watchlist ADD COLUMN unwatchedAheadCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE watchlist ADD COLUMN cachedReleasedEpisodesJson TEXT")
+                db.execSQL(
+                    """
+                    UPDATE watchlist
+                    SET hasNewEpisode = 0,
+                        latestAvailableSeason = NULL,
+                        latestAvailableEpisode = NULL,
+                        unwatchedAheadCount = 0,
+                        lastCheckedAt = 0
+                    WHERE lastWatchedEpisode IS NULL
+                    """.trimIndent()
+                )
+                db.execSQL("UPDATE watchlist SET lastCheckedAt = 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS source_repositories (
+                        url TEXT NOT NULL PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        description TEXT,
+                        homepage TEXT,
+                        version TEXT,
+                        cachedIndexJson TEXT,
+                        addedAt INTEGER NOT NULL,
+                        lastSyncedAt INTEGER NOT NULL DEFAULT 0,
+                        lastError TEXT
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("ALTER TABLE installed_sources ADD COLUMN repoUrl TEXT")
+                db.execSQL("ALTER TABLE installed_sources ADD COLUMN sha256 TEXT")
+                db.execSQL("ALTER TABLE installed_sources ADD COLUMN status TEXT")
+                db.execSQL("ALTER TABLE installed_sources ADD COLUMN playbackMode TEXT")
+            }
+        }
+
         fun getInstance(context: Context): AtrisDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -79,7 +121,7 @@ abstract class AtrisDatabase : RoomDatabase() {
                     AtrisDatabase::class.java,
                     "atris_stream.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { instance = it }
             }

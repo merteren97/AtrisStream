@@ -60,6 +60,7 @@ export interface MediaDetails {
   cast: string[];
   runtimeMinutes?: number | null;
   seasons: Season[];
+  browserPlaybackUrl?: string | null;
 }
 
 export interface StreamSource {
@@ -98,6 +99,51 @@ export interface InstalledSource {
   languages: string[];
   rawConfig?: string | null;
   addedAt: number;
+  repoUrl?: string | null;
+  sha256?: string | null;
+  status?: string | null;
+  playbackMode?: string | null;
+}
+
+export interface SourceRepository {
+  url: string;
+  name: string;
+  description?: string | null;
+  homepage?: string | null;
+  version?: string | null;
+  addedAt: number;
+  lastSyncedAt: number;
+  lastError?: string | null;
+}
+
+export type RepoSourceInstallState =
+  | "notInstalled"
+  | "installed"
+  | "updateAvailable";
+
+export interface RepoCatalogSource {
+  id: string;
+  name: string;
+  description?: string | null;
+  version: string;
+  driverType: SourceDriverType;
+  manifestUrl: string;
+  iconUrl?: string | null;
+  supportedTypes: MediaType[];
+  languages: string[];
+  status?: string | null;
+  playbackMode?: string | null;
+  minAppVersion?: string | null;
+  sha256?: string | null;
+  installState: RepoSourceInstallState;
+  installedVersion?: string | null;
+  enabled?: boolean | null;
+}
+
+export interface SourceRepositoryView {
+  repository: SourceRepository;
+  sources: RepoCatalogSource[];
+  updateCount: number;
 }
 
 export interface SourceHealthResult {
@@ -142,6 +188,7 @@ export interface WatchlistItem {
   latestAvailableSeason?: number | null;
   latestAvailableEpisode?: number | null;
   latestEpisodeCount?: number;
+  unwatchedAheadCount?: number;
   hasNewEpisode?: boolean;
   lastCheckedAt?: number;
 }
@@ -221,6 +268,7 @@ export interface PlayerSession {
   episodeTitle?: string | null;
   resumePositionMs: number;
   episodes?: Episode[];
+  seasons?: Season[];
 }
 
 export interface UpdateAsset {

@@ -9,6 +9,8 @@ use atris_storage::StorageError;
 pub enum SourceError {
     #[error("http error: {0}")]
     Http(#[from] reqwest::Error),
+    #[error("network error: {0}")]
+    Network(String),
     #[error("storage error: {0}")]
     Storage(#[from] StorageError),
     #[error("json error: {0}")]

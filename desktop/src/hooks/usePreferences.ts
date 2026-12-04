@@ -18,7 +18,7 @@ const DEFAULT_PREFS: AppPreferences = {
   primaryMovieSourceId: "builtin_movy_sx",
   primaryTvSourceId: "builtin_movy_sx",
   primaryAnimeSourceId: "builtin_reanime",
-  trackSeriesNewEpisodes: false,
+  trackSeriesNewEpisodes: true,
 };
 
 export function usePreferences() {

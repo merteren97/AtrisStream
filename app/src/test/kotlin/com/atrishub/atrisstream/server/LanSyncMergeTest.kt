@@ -3,6 +3,7 @@ package com.atrishub.atrisstream.server
 import com.atrishub.atrisstream.core.model.InstalledSource
 import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.core.model.SourceDriverType
+import com.atrishub.atrisstream.core.model.SourceRepository
 import com.atrishub.atrisstream.core.model.WatchProgress
 import com.atrishub.atrisstream.core.model.WatchlistItem
 import org.junit.Assert.assertEquals
@@ -200,6 +201,8 @@ class LanSyncMergeTest {
                 type = MediaType.ANIME,
                 title = "Frieren",
                 addedAt = 10_000L,
+                lastWatchedSeason = 1,
+                lastWatchedEpisode = 10,
                 knownEpisodeCount = 10,
                 hasNewEpisode = false,
                 lastCheckedAt = 20_000L
@@ -212,6 +215,8 @@ class LanSyncMergeTest {
                 type = MediaType.ANIME,
                 title = "Frieren",
                 addedAt = 10_000L,
+                lastWatchedSeason = 1,
+                lastWatchedEpisode = 10,
                 knownEpisodeCount = 10,
                 latestAvailableSeason = 1,
                 latestAvailableEpisode = 11,
@@ -288,5 +293,61 @@ class LanSyncMergeTest {
         assertEquals("Movy", movy.name)
         assertTrue(movy.isBuiltIn)
         assertEquals("1.1.0", outcome.merged.first { it.id == "custom-1" }.version)
+    }
+
+    @Test
+    fun mergeSources_equalAddedAtPrefersHigherSemver() {
+        val local = InstalledSource(
+            id = "ext-1",
+            name = "Ext",
+            version = "1.0.0",
+            baseUrl = "https://example.com",
+            driverType = SourceDriverType.JS_PLUGIN,
+            addedAt = 5_000L
+        )
+        val incoming = local.copy(version = "1.2.0", addedAt = 5_000L)
+        val outcome = LanSyncMerger.mergeSources(listOf(local), listOf(incoming))
+        assertEquals(1, outcome.toUpsert.size)
+        assertEquals("1.2.0", outcome.merged.first().version)
+    }
+
+    @Test
+    fun mergeWatchlist_sanitizesStaleUnstartedHasNewEpisode() {
+        val incoming = WatchlistItem(
+            mediaId = "invincible",
+            sourceId = "builtin_movy_sx",
+            type = MediaType.TV,
+            title = "INVINCIBLE",
+            addedAt = 10_000L,
+            lastWatchedSeason = null,
+            lastWatchedEpisode = null,
+            knownEpisodeCount = 8,
+            latestAvailableSeason = 1,
+            latestAvailableEpisode = 8,
+            hasNewEpisode = true,
+            unwatchedAheadCount = 0,
+            lastCheckedAt = 0L
+        )
+        val outcome = LanSyncMerger.mergeWatchlist(emptyList(), listOf(incoming))
+        assertEquals(1, outcome.toUpsert.size)
+        val merged = outcome.merged.first()
+        assertFalse(merged.hasNewEpisode)
+        assertEquals(null, merged.latestAvailableSeason)
+        assertEquals(null, merged.latestAvailableEpisode)
+        assertEquals(0, merged.unwatchedAheadCount)
+    }
+
+    @Test
+    fun mergeRepositories_mergesByLastSyncedAt() {
+        val local = SourceRepository(
+            url = "https://example.com/repo.json",
+            name = "Old Name",
+            addedAt = 1_000L,
+            lastSyncedAt = 2_000L
+        )
+        val incoming = local.copy(name = "New Name", lastSyncedAt = 3_000L)
+        val outcome = LanSyncMerger.mergeRepositories(listOf(local), listOf(incoming))
+        assertEquals(1, outcome.toUpsert.size)
+        assertEquals("New Name", outcome.merged.first().name)
     }
 }

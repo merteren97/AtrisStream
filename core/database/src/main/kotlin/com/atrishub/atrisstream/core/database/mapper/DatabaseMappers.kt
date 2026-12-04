@@ -1,11 +1,13 @@
 package com.atrishub.atrisstream.core.database.mapper
 
 import com.atrishub.atrisstream.core.database.entity.InstalledSourceEntity
+import com.atrishub.atrisstream.core.database.entity.SourceRepositoryEntity
 import com.atrishub.atrisstream.core.database.entity.WatchProgressEntity
 import com.atrishub.atrisstream.core.database.entity.WatchlistEntity
 import com.atrishub.atrisstream.core.model.InstalledSource
 import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.core.model.SourceDriverType
+import com.atrishub.atrisstream.core.model.SourceRepository
 import com.atrishub.atrisstream.core.model.WatchProgress
 import com.atrishub.atrisstream.core.model.WatchlistItem
 import kotlinx.serialization.encodeToString
@@ -28,7 +30,11 @@ fun InstalledSourceEntity.toModel(): InstalledSource = InstalledSource(
     languages = runCatching { mapperJson.decodeFromString<List<String>>(languagesJson) }
         .getOrDefault(listOf("en")),
     rawConfig = rawConfig,
-    addedAt = addedAt
+    addedAt = addedAt,
+    repoUrl = repoUrl,
+    sha256 = sha256,
+    status = status,
+    playbackMode = playbackMode
 )
 
 fun InstalledSource.toEntity(): InstalledSourceEntity = InstalledSourceEntity(
@@ -43,7 +49,34 @@ fun InstalledSource.toEntity(): InstalledSourceEntity = InstalledSourceEntity(
     supportedTypesJson = mapperJson.encodeToString(supportedTypes),
     languagesJson = mapperJson.encodeToString(languages),
     rawConfig = rawConfig,
-    addedAt = addedAt
+    addedAt = addedAt,
+    repoUrl = repoUrl,
+    sha256 = sha256,
+    status = status,
+    playbackMode = playbackMode
+)
+
+fun SourceRepositoryEntity.toModel(): SourceRepository = SourceRepository(
+    url = url,
+    name = name,
+    description = description,
+    homepage = homepage,
+    version = version,
+    addedAt = addedAt,
+    lastSyncedAt = lastSyncedAt,
+    lastError = lastError
+)
+
+fun SourceRepository.toEntity(cachedIndexJson: String? = null): SourceRepositoryEntity = SourceRepositoryEntity(
+    url = url,
+    name = name,
+    description = description,
+    homepage = homepage,
+    version = version,
+    cachedIndexJson = cachedIndexJson,
+    addedAt = addedAt,
+    lastSyncedAt = lastSyncedAt,
+    lastError = lastError
 )
 
 fun WatchProgressEntity.toModel(): WatchProgress = WatchProgress(
@@ -96,10 +129,11 @@ fun WatchlistEntity.toModel(): WatchlistItem = WatchlistItem(
     latestAvailableEpisode = latestAvailableEpisode,
     latestEpisodeCount = latestEpisodeCount,
     hasNewEpisode = hasNewEpisode,
+    unwatchedAheadCount = unwatchedAheadCount,
     lastCheckedAt = lastCheckedAt
 )
 
-fun WatchlistItem.toEntity(): WatchlistEntity = WatchlistEntity(
+fun WatchlistItem.toEntity(cachedReleasedEpisodesJson: String? = null): WatchlistEntity = WatchlistEntity(
     keyId = WatchlistEntity.buildKeyId(sourceId = sourceId, mediaId = mediaId),
     sourceId = sourceId,
     mediaId = mediaId,
@@ -116,5 +150,20 @@ fun WatchlistItem.toEntity(): WatchlistEntity = WatchlistEntity(
     latestAvailableEpisode = latestAvailableEpisode,
     latestEpisodeCount = latestEpisodeCount,
     hasNewEpisode = hasNewEpisode,
-    lastCheckedAt = lastCheckedAt
+    unwatchedAheadCount = unwatchedAheadCount,
+    lastCheckedAt = lastCheckedAt,
+    cachedReleasedEpisodesJson = cachedReleasedEpisodesJson
 )
+
+fun encodeCachedReleasedPairs(pairs: List<Pair<Int, Int>>): String =
+    mapperJson.encodeToString(pairs.map { listOf(it.first, it.second) })
+
+fun decodeCachedReleasedPairs(jsonStr: String?): List<Pair<Int, Int>>? {
+    if (jsonStr.isNullOrBlank()) return null
+    return runCatching {
+        mapperJson.decodeFromString<List<List<Int>>>(jsonStr)
+            .mapNotNull { entry ->
+                if (entry.size >= 2) entry[0] to entry[1] else null
+            }
+    }.getOrNull()
+}

@@ -12,6 +12,9 @@ interface SourceDao {
     @Query("SELECT * FROM installed_sources ORDER BY addedAt ASC")
     fun observeAll(): Flow<List<InstalledSourceEntity>>
 
+    @Query("SELECT * FROM installed_sources ORDER BY addedAt ASC")
+    suspend fun getAll(): List<InstalledSourceEntity>
+
     @Query("SELECT * FROM installed_sources WHERE enabled = 1 ORDER BY addedAt ASC")
     fun observeEnabled(): Flow<List<InstalledSourceEntity>>
 
@@ -26,4 +29,7 @@ interface SourceDao {
 
     @Query("DELETE FROM installed_sources WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM installed_sources WHERE repoUrl = :repoUrl AND isBuiltIn = 0")
+    suspend fun deleteByRepoUrl(repoUrl: String)
 }

@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.atrishub.atrisstream.R
@@ -35,6 +36,8 @@ import com.atrishub.atrisstream.ui.theme.AtrisColors
 import com.atrishub.atrisstream.ui.theme.TvFilterChip
 import com.atrishub.atrisstream.ui.theme.TvFocusButton
 import com.atrishub.atrisstream.ui.theme.TvPosterCard
+import com.atrishub.atrisstream.util.formatNewEpisodeBadge
+import com.atrishub.atrisstream.util.formatWatchedSubtitle
 
 private enum class WatchlistFilter {
     ALL,
@@ -174,24 +177,10 @@ fun WatchlistScreen(
                     key = { "${it.sourceId}_${it.type.name}_${it.mediaId}" },
                     contentType = { "watchlist_card" }
                 ) { item ->
-                    val newBadge = if (item.hasNewEpisode) {
-                        when {
-                            item.latestAvailableSeason != null && item.latestAvailableEpisode != null ->
-                                stringResource(
-                                    R.string.watchlist_badge_new_se,
-                                    item.latestAvailableSeason!!,
-                                    item.latestAvailableEpisode!!
-                                )
-                            item.latestAvailableEpisode != null ->
-                                stringResource(R.string.watchlist_badge_new_ep, item.latestAvailableEpisode!!)
-                            else -> stringResource(R.string.watchlist_filter_new)
-                        }
-                    } else {
-                        null
-                    }
-                    val watchedSubtitle = item.lastWatchedEpisode?.let { ep ->
-                        stringResource(R.string.watchlist_watched_ep, ep)
-                    } ?: item.type.name
+                    val isEnglish = LocalConfiguration.current.locales[0]?.language == "en"
+                    val newLabel = stringResource(R.string.watchlist_filter_new)
+                    val newBadge = formatNewEpisodeBadge(item, newLabel, isEnglish)
+                    val watchedSubtitle = formatWatchedSubtitle(item, isEnglish) ?: item.type.name
 
                     val card = remember(item, watchedSubtitle) {
                         MediaCard(

@@ -1,6 +1,7 @@
 use atris_core::{
-    AppPreferences, InstalledSource, MediaType, PairedDevice, SourceDriverType, SyncPayload,
-    SyncSummary, WatchProgress, WatchProgressPolicy, WatchlistItem, WatchlistTrackingPolicy,
+    AppPreferences, InstalledSource, MediaType, PairedDevice, SourceDriverType, SourceRepository,
+    SyncPayload, SyncSummary, WatchProgress, WatchProgressPolicy, WatchlistItem,
+    WatchlistTrackingPolicy,
 };
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::collections::HashSet;
@@ -110,7 +111,14 @@ impl AtrisStorage {
                 latest_available_episode INTEGER,
                 latest_episode_count INTEGER NOT NULL DEFAULT 0,
                 has_new_episode INTEGER NOT NULL DEFAULT 0,
-                last_checked_at INTEGER NOT NULL DEFAULT 0
+                unwatched_ahead_count INTEGER NOT NULL DEFAULT 0,
+                last_checked_at INTEGER NOT NULL DEFAULT 0,
+                cached_released_episodes_json TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS schema_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS preferences (
@@ -125,8 +133,43 @@ impl AtrisStorage {
                 port INTEGER NOT NULL,
                 token TEXT NOT NULL,
                 last_synced_at INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS source_repositories (
+                url TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT,
+                homepage TEXT,
+                version TEXT,
+                cached_index_json TEXT,
+                added_at INTEGER NOT NULL,
+                last_synced_at INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT
             );",
         )?;
+
+        // Safely migrate existing installed_sources tables missing the new repository/metadata columns.
+        let mut existing_source_cols = HashSet::new();
+        {
+            let mut stmt = conn.prepare("PRAGMA table_info(installed_sources)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            for col in rows {
+                existing_source_cols.insert(col?);
+            }
+        }
+        for (col_name, col_def) in [
+            ("repo_url", "TEXT"),
+            ("sha256", "TEXT"),
+            ("status", "TEXT"),
+            ("playback_mode", "TEXT"),
+        ] {
+            if !existing_source_cols.contains(col_name) {
+                conn.execute(
+                    &format!("ALTER TABLE installed_sources ADD COLUMN {col_name} {col_def}"),
+                    [],
+                )?;
+            }
+        }
 
         // Safely migrate existing watchlist tables missing the new tracking columns.
         let mut existing_cols = HashSet::new();
@@ -145,7 +188,9 @@ impl AtrisStorage {
             ("latest_available_episode", "INTEGER"),
             ("latest_episode_count", "INTEGER NOT NULL DEFAULT 0"),
             ("has_new_episode", "INTEGER NOT NULL DEFAULT 0"),
+            ("unwatched_ahead_count", "INTEGER NOT NULL DEFAULT 0"),
             ("last_checked_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("cached_released_episodes_json", "TEXT"),
         ];
         for (col_name, col_def) in migrations {
             if !existing_cols.contains(col_name) {
@@ -154,6 +199,51 @@ impl AtrisStorage {
                     [],
                 )?;
             }
+        }
+
+        // One-time migration: v2_watchlist_next_episode_policy
+        let v2_applied: Option<String> = conn
+            .query_row(
+                "SELECT value FROM schema_meta WHERE key = 'v2_watchlist_next_episode_policy' LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if v2_applied.is_none() {
+            conn.execute_batch(
+                "UPDATE watchlist
+                 SET has_new_episode = 0,
+                     latest_available_season = NULL,
+                     latest_available_episode = NULL,
+                     unwatched_ahead_count = 0,
+                     last_checked_at = 0
+                 WHERE last_watched_episode IS NULL;
+                 UPDATE watchlist SET last_checked_at = 0;",
+            )?;
+            let raw_prefs: Option<String> = conn
+                .query_row(
+                    "SELECT json FROM preferences WHERE id = 1 LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(json_str) = raw_prefs {
+                if let Ok(mut prefs) = serde_json::from_str::<AppPreferences>(&json_str) {
+                    if !prefs.track_series_new_episodes {
+                        prefs.track_series_new_episodes = true;
+                        if let Ok(updated_json) = serde_json::to_string(&prefs) {
+                            conn.execute(
+                                "INSERT OR REPLACE INTO preferences (id, json) VALUES (1, ?1)",
+                                params![updated_json],
+                            )?;
+                        }
+                    }
+                }
+            }
+            conn.execute(
+                "INSERT INTO schema_meta (key, value) VALUES ('v2_watchlist_next_episode_policy', '1')",
+                [],
+            )?;
         }
 
         Ok(())
@@ -167,7 +257,8 @@ impl AtrisStorage {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
             "SELECT id, name, version, base_url, manifest_url, driver_type, enabled, is_built_in,
-                    supported_types, languages, raw_config, added_at
+                    supported_types, languages, raw_config, added_at,
+                    repo_url, sha256, status, playback_mode
              FROM installed_sources
              ORDER BY is_built_in DESC, added_at ASC",
         )?;
@@ -183,7 +274,8 @@ impl AtrisStorage {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
             "SELECT id, name, version, base_url, manifest_url, driver_type, enabled, is_built_in,
-                    supported_types, languages, raw_config, added_at
+                    supported_types, languages, raw_config, added_at,
+                    repo_url, sha256, status, playback_mode
              FROM installed_sources
              WHERE enabled = 1
              ORDER BY is_built_in DESC, added_at ASC",
@@ -200,7 +292,8 @@ impl AtrisStorage {
         let conn = self.lock()?;
         conn.query_row(
             "SELECT id, name, version, base_url, manifest_url, driver_type, enabled, is_built_in,
-                    supported_types, languages, raw_config, added_at
+                    supported_types, languages, raw_config, added_at,
+                    repo_url, sha256, status, playback_mode
              FROM installed_sources WHERE id = ?1 LIMIT 1",
             params![id],
             map_source_row,
@@ -217,8 +310,9 @@ impl AtrisStorage {
         conn.execute(
             "INSERT OR REPLACE INTO installed_sources
              (id, name, version, base_url, manifest_url, driver_type, enabled, is_built_in,
-              supported_types, languages, raw_config, added_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+              supported_types, languages, raw_config, added_at,
+              repo_url, sha256, status, playback_mode)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 src.id,
                 src.name,
@@ -232,6 +326,10 @@ impl AtrisStorage {
                 langs_json,
                 src.raw_config,
                 src.added_at,
+                src.repo_url,
+                src.sha256,
+                src.status,
+                src.playback_mode,
             ],
         )?;
         Ok(())
@@ -250,6 +348,86 @@ impl AtrisStorage {
         let conn = self.lock()?;
         conn.execute("DELETE FROM installed_sources WHERE id = ?1", params![id])?;
         Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Source Repositories
+    // -------------------------------------------------------------------------
+
+    pub fn get_source_repositories(
+        &self,
+    ) -> Result<Vec<(SourceRepository, Option<String>)>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT url, name, description, homepage, version, added_at, last_synced_at,
+                    last_error, cached_index_json
+             FROM source_repositories
+             ORDER BY added_at ASC",
+        )?;
+        let rows = stmt.query_map([], map_source_repository_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_source_repository_by_url(
+        &self,
+        url: &str,
+    ) -> Result<Option<(SourceRepository, Option<String>)>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT url, name, description, homepage, version, added_at, last_synced_at,
+                    last_error, cached_index_json
+             FROM source_repositories
+             WHERE url = ?1
+             LIMIT 1",
+            params![url],
+            map_source_repository_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn upsert_source_repository(
+        &self,
+        repo: &SourceRepository,
+        cached_index_json: Option<&str>,
+    ) -> Result<(), StorageError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT OR REPLACE INTO source_repositories
+             (url, name, description, homepage, version, cached_index_json, added_at, last_synced_at, last_error)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                repo.url,
+                repo.name,
+                repo.description,
+                repo.homepage,
+                repo.version,
+                cached_index_json,
+                repo.added_at,
+                repo.last_synced_at,
+                repo.last_error,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_source_repository(&self, url: &str) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let affected = conn.execute("DELETE FROM source_repositories WHERE url = ?1", params![url])?;
+        Ok(affected > 0)
+    }
+
+    pub fn delete_sources_by_repo_url(&self, repo_url: &str) -> Result<usize, StorageError> {
+        let conn = self.lock()?;
+        let affected = conn.execute(
+            "DELETE FROM installed_sources WHERE repo_url = ?1 AND is_built_in = 0",
+            params![repo_url],
+        )?;
+        Ok(affected)
     }
 
     // -------------------------------------------------------------------------
@@ -304,19 +482,8 @@ impl AtrisStorage {
         source_id: &str,
         media_id: &str,
     ) -> Result<Option<WatchProgress>, StorageError> {
-        let conn = self.lock()?;
-        conn.query_row(
-            "SELECT media_id, source_id, type, title, poster_url, season_number, episode_number,
-                    position_ms, duration_ms, updated_at, is_completed
-             FROM watch_progress
-             WHERE source_id = ?1 AND media_id = ?2
-             ORDER BY updated_at DESC
-             LIMIT 1",
-            params![source_id, media_id],
-            map_watch_progress_row,
-        )
-        .optional()
-        .map_err(Into::into)
+        let all = self.get_all_progress_for_media(source_id, media_id)?;
+        Ok(WatchProgressPolicy::resolve_resume_or_highest_completed(&all))
     }
 
     pub fn get_all_progress_for_media(
@@ -372,11 +539,17 @@ impl AtrisStorage {
         }
         if progress.is_completed {
             if let Some(item) = self.get_watchlist_item(&progress.source_id, &progress.media_id)? {
-                let updated = WatchlistTrackingPolicy::on_episode_marked_completed(
+                let cached = self
+                    .get_watchlist_cached_episodes(&progress.source_id, &progress.media_id)?;
+                let all_progress = self
+                    .get_all_progress_for_media(&progress.source_id, &progress.media_id)?;
+                let updated = WatchlistTrackingPolicy::on_episode_marked_completed_with_episodes(
                     &item,
                     progress.season_number,
                     progress.episode_number,
                     None,
+                    cached.as_deref(),
+                    &all_progress,
                     progress.updated_at.max(now_ms()),
                 );
                 self.upsert_watchlist_item(&updated)?;
@@ -402,8 +575,16 @@ impl AtrisStorage {
             )?;
         }
         if let Some(item) = self.get_watchlist_item(source_id, media_id)? {
-            let updated = WatchlistTrackingPolicy::on_episode_marked_completed(
-                &item, season, episode, None, now,
+            let cached = self.get_watchlist_cached_episodes(source_id, media_id)?;
+            let all_progress = self.get_all_progress_for_media(source_id, media_id)?;
+            let updated = WatchlistTrackingPolicy::on_episode_marked_completed_with_episodes(
+                &item,
+                season,
+                episode,
+                None,
+                cached.as_deref(),
+                &all_progress,
+                now,
             );
             self.upsert_watchlist_item(&updated)?;
         }
@@ -470,17 +651,25 @@ impl AtrisStorage {
         }
 
         if let Some(item) = self.get_watchlist_item(source_id, media_id)? {
+            let cached = self.get_watchlist_cached_episodes(source_id, media_id)?;
+            let all_progress = self.get_all_progress_for_media(source_id, media_id)?;
             let updated = if completed {
-                WatchlistTrackingPolicy::on_episode_marked_completed(
+                WatchlistTrackingPolicy::on_episode_marked_completed_with_episodes(
                     &item,
                     season,
                     episode,
                     released_count,
+                    cached.as_deref(),
+                    &all_progress,
                     now,
                 )
             } else {
-                let remaining = self.get_all_progress_for_media(source_id, media_id)?;
-                WatchlistTrackingPolicy::on_episode_unmarked(&item, &remaining, now)
+                WatchlistTrackingPolicy::on_episode_unmarked_with_episodes(
+                    &item,
+                    &all_progress,
+                    cached.as_deref(),
+                    now,
+                )
             };
             self.upsert_watchlist_item(&updated)?;
         }
@@ -510,7 +699,7 @@ impl AtrisStorage {
             "SELECT media_id, source_id, type, title, poster_url, year, rating, added_at,
                     last_watched_season, last_watched_episode, known_episode_count,
                     latest_available_season, latest_available_episode, latest_episode_count,
-                    has_new_episode, last_checked_at
+                    has_new_episode, unwatched_ahead_count, last_checked_at
              FROM watchlist
              ORDER BY has_new_episode DESC, added_at DESC",
         )?;
@@ -541,12 +730,30 @@ impl AtrisStorage {
         let conn = self.lock()?;
         let key_id = format!("{}:{}", item.source_id, item.media_id);
         conn.execute(
-            "INSERT OR REPLACE INTO watchlist
+            "INSERT INTO watchlist
              (key_id, media_id, source_id, type, title, poster_url, year, rating, added_at,
               last_watched_season, last_watched_episode, known_episode_count,
               latest_available_season, latest_available_episode, latest_episode_count,
-              has_new_episode, last_checked_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+              has_new_episode, unwatched_ahead_count, last_checked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+             ON CONFLICT(key_id) DO UPDATE SET
+              media_id = excluded.media_id,
+              source_id = excluded.source_id,
+              type = excluded.type,
+              title = excluded.title,
+              poster_url = excluded.poster_url,
+              year = excluded.year,
+              rating = excluded.rating,
+              added_at = excluded.added_at,
+              last_watched_season = excluded.last_watched_season,
+              last_watched_episode = excluded.last_watched_episode,
+              known_episode_count = excluded.known_episode_count,
+              latest_available_season = excluded.latest_available_season,
+              latest_available_episode = excluded.latest_available_episode,
+              latest_episode_count = excluded.latest_episode_count,
+              has_new_episode = excluded.has_new_episode,
+              unwatched_ahead_count = excluded.unwatched_ahead_count,
+              last_checked_at = excluded.last_checked_at",
             params![
                 key_id,
                 item.media_id,
@@ -564,10 +771,47 @@ impl AtrisStorage {
                 item.latest_available_episode,
                 item.latest_episode_count,
                 if item.has_new_episode { 1 } else { 0 },
+                item.unwatched_ahead_count,
                 item.last_checked_at,
             ],
         )?;
         Ok(())
+    }
+
+    pub fn save_watchlist_cached_episodes(
+        &self,
+        source_id: &str,
+        media_id: &str,
+        pairs: &[(i32, i32)],
+    ) -> Result<(), StorageError> {
+        let conn = self.lock()?;
+        let key_id = format!("{source_id}:{media_id}");
+        let json = serde_json::to_string(pairs)?;
+        conn.execute(
+            "UPDATE watchlist SET cached_released_episodes_json = ?1 WHERE key_id = ?2",
+            params![json, key_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_watchlist_cached_episodes(
+        &self,
+        source_id: &str,
+        media_id: &str,
+    ) -> Result<Option<Vec<(i32, i32)>>, StorageError> {
+        let conn = self.lock()?;
+        let key_id = format!("{source_id}:{media_id}");
+        let raw: Option<Option<String>> = conn
+            .query_row(
+                "SELECT cached_released_episodes_json FROM watchlist WHERE key_id = ?1 LIMIT 1",
+                params![key_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match raw.flatten() {
+            Some(s) if !s.trim().is_empty() => Ok(serde_json::from_str(&s)?),
+            _ => Ok(None),
+        }
     }
 
     pub fn remove_from_watchlist(
@@ -676,17 +920,23 @@ impl AtrisStorage {
             .collect();
         let watch_progress = self.get_all_watch_progress()?;
         let watchlist = self.get_watchlist()?;
+        let repositories = self
+            .get_source_repositories()?
+            .into_iter()
+            .map(|(repo, _)| repo)
+            .collect();
         Ok(SyncPayload {
             sources,
             watch_progress,
             watchlist,
+            repositories,
         })
     }
 
     pub fn merge_sync_payload(&self, remote: &SyncPayload) -> Result<SyncSummary, StorageError> {
         let mut summary = SyncSummary::default();
 
-        // 1. Merge non-built-in sources
+        // 1. Merge non-built-in sources (newer added_at OR semver upgrade)
         for src in &remote.sources {
             if src.is_built_in {
                 continue;
@@ -694,12 +944,33 @@ impl AtrisStorage {
             let existing = self.get_source_by_id(&src.id)?;
             let should_upsert = match existing {
                 None => true,
-                Some(ref local) if !local.is_built_in && src.added_at > local.added_at => true,
+                Some(ref local) if !local.is_built_in => {
+                    src.added_at > local.added_at
+                        || compare_semver_str(&src.version, &local.version)
+                            == std::cmp::Ordering::Greater
+                }
                 _ => false,
             };
             if should_upsert {
                 self.upsert_source(src)?;
                 summary.pulled_sources += 1;
+            }
+        }
+
+        // 1b. Merge subscribed repositories (LWW by last_synced_at.max(added_at))
+        for repo in &remote.repositories {
+            let existing = self.get_source_repository_by_url(&repo.url)?;
+            let incoming_ts = repo.last_synced_at.max(repo.added_at);
+            match existing {
+                None => {
+                    self.upsert_source_repository(repo, None)?;
+                }
+                Some((ref local, ref cached_index)) => {
+                    let local_ts = local.last_synced_at.max(local.added_at);
+                    if incoming_ts > local_ts {
+                        self.upsert_source_repository(repo, cached_index.as_deref())?;
+                    }
+                }
             }
         }
 
@@ -729,17 +1000,31 @@ impl AtrisStorage {
 
         // 3. Merge watchlist (union / newer added_at or last_checked_at)
         for item in &remote.watchlist {
-            let existing = self.get_watchlist_item(&item.source_id, &item.media_id)?;
+            let mut incoming = item.clone();
+            // Guard against older Android TV clients overwriting with stale unstarted has_new_episode=true
+            let is_premiere_s1_e1 = incoming.latest_available_season == Some(1)
+                && incoming.latest_available_episode == Some(1);
+            if incoming.has_new_episode
+                && incoming.last_watched_episode.is_none()
+                && incoming.known_episode_count > 0
+                && !is_premiere_s1_e1
+            {
+                incoming.has_new_episode = false;
+                incoming.latest_available_season = None;
+                incoming.latest_available_episode = None;
+                incoming.unwatched_ahead_count = 0;
+            }
+            let existing = self.get_watchlist_item(&incoming.source_id, &incoming.media_id)?;
             let should_upsert = match existing {
                 None => true,
                 Some(ref local) => {
-                    item.added_at > local.added_at
-                        || (item.added_at == local.added_at
-                            && item.last_checked_at > local.last_checked_at)
+                    incoming.added_at > local.added_at
+                        || (incoming.added_at == local.added_at
+                            && incoming.last_checked_at > local.last_checked_at)
                 }
             };
             if should_upsert {
-                self.upsert_watchlist_item(item)?;
+                self.upsert_watchlist_item(&incoming)?;
                 summary.merged_watchlist += 1;
             }
         }
@@ -790,7 +1075,7 @@ impl AtrisStorage {
             "SELECT media_id, source_id, type, title, poster_url, year, rating, added_at,
                     last_watched_season, last_watched_episode, known_episode_count,
                     latest_available_season, latest_available_episode, latest_episode_count,
-                    has_new_episode, last_checked_at
+                    has_new_episode, unwatched_ahead_count, last_checked_at
              FROM watchlist WHERE key_id = ?1 LIMIT 1",
             params![key_id],
             map_watchlist_row,
@@ -841,6 +1126,41 @@ fn str_to_driver_type(s: &str) -> SourceDriverType {
     }
 }
 
+fn compare_semver_str(a: &str, b: &str) -> std::cmp::Ordering {
+    let parse = |s: &str| -> (u64, u64, u64) {
+        let core = s
+            .trim()
+            .trim_start_matches(['v', 'V'])
+            .split(['-', '+'])
+            .next()
+            .unwrap_or("");
+        let mut parts = core.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
+        (
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+        )
+    };
+    parse(a).cmp(&parse(b))
+}
+
+fn map_source_repository_row(
+    row: &Row<'_>,
+) -> rusqlite::Result<(SourceRepository, Option<String>)> {
+    let repo = SourceRepository {
+        url: row.get(0)?,
+        name: row.get(1)?,
+        description: row.get(2)?,
+        homepage: row.get(3)?,
+        version: row.get(4)?,
+        added_at: row.get(5)?,
+        last_synced_at: row.get(6)?,
+        last_error: row.get(7)?,
+    };
+    let cached_index_json: Option<String> = row.get(8)?;
+    Ok((repo, cached_index_json))
+}
+
 fn map_source_row(row: &Row<'_>) -> rusqlite::Result<InstalledSource> {
     let driver_str: String = row.get(5)?;
     let enabled_int: i64 = row.get(6)?;
@@ -863,6 +1183,10 @@ fn map_source_row(row: &Row<'_>) -> rusqlite::Result<InstalledSource> {
         languages,
         raw_config: row.get(10)?,
         added_at: row.get(11)?,
+        repo_url: row.get(12)?,
+        sha256: row.get(13)?,
+        status: row.get(14)?,
+        playback_mode: row.get(15)?,
     })
 }
 
@@ -903,7 +1227,8 @@ fn map_watchlist_row(row: &Row<'_>) -> rusqlite::Result<WatchlistItem> {
         latest_available_episode: row.get(12)?,
         latest_episode_count: row.get(13)?,
         has_new_episode: has_new_int != 0,
-        last_checked_at: row.get(15)?,
+        unwatched_ahead_count: row.get(15)?,
+        last_checked_at: row.get(16)?,
     })
 }
 
@@ -1048,6 +1373,10 @@ mod tests {
                 languages: vec!["tr".into()],
                 raw_config: None,
                 added_at: 100,
+                repo_url: None,
+                sha256: None,
+                status: None,
+                playback_mode: None,
             })
             .unwrap();
 
@@ -1075,6 +1404,10 @@ mod tests {
                     languages: vec![],
                     raw_config: None,
                     added_at: 99999,
+                    repo_url: None,
+                    sha256: None,
+                    status: None,
+                    playback_mode: None,
                 },
                 // Custom source should be pulled
                 InstalledSource {
@@ -1090,6 +1423,10 @@ mod tests {
                     languages: vec!["en".into()],
                     raw_config: Some("{}".into()),
                     added_at: 2000,
+                    repo_url: None,
+                    sha256: None,
+                    status: None,
+                    playback_mode: None,
                 },
             ],
             watch_progress: vec![
@@ -1116,8 +1453,10 @@ mod tests {
                 latest_available_episode: None,
                 latest_episode_count: 0,
                 has_new_episode: false,
+                unwatched_ahead_count: 0,
                 last_checked_at: 0,
             }],
+            repositories: vec![],
         };
 
         let summary = storage.merge_sync_payload(&remote).unwrap();
@@ -1196,6 +1535,7 @@ mod tests {
                 latest_available_episode: Some(3),
                 latest_episode_count: 3,
                 has_new_episode: true,
+                unwatched_ahead_count: 1,
                 last_checked_at: 2000,
             })
             .unwrap();
@@ -1295,5 +1635,374 @@ mod tests {
             .unwrap();
         assert_eq!(wl_fallback.last_watched_season, Some(1));
         assert_eq!(wl_fallback.last_watched_episode, Some(1));
+    }
+
+    #[test]
+    fn v2_migration_clears_stale_unstarted_flags_and_enables_tv_tracking_once() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE watchlist (
+                key_id TEXT PRIMARY KEY,
+                media_id TEXT NOT NULL,
+                source_id TEXT NOT NULL,
+                type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                poster_url TEXT,
+                year INTEGER,
+                rating REAL,
+                added_at INTEGER NOT NULL,
+                last_watched_season INTEGER,
+                last_watched_episode INTEGER,
+                known_episode_count INTEGER NOT NULL DEFAULT 0,
+                latest_available_season INTEGER,
+                latest_available_episode INTEGER,
+                latest_episode_count INTEGER NOT NULL DEFAULT 0,
+                has_new_episode INTEGER NOT NULL DEFAULT 0,
+                last_checked_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE preferences (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                json TEXT NOT NULL
+            );
+            INSERT INTO watchlist (
+                key_id, media_id, source_id, type, title, added_at,
+                last_watched_season, last_watched_episode, known_episode_count,
+                latest_available_season, latest_available_episode, latest_episode_count,
+                has_new_episode, last_checked_at
+            ) VALUES (
+                'builtin_movy_sx:invincible', 'invincible', 'builtin_movy_sx', 'TV', 'Invincible', 1000,
+                NULL, NULL, 32, 3, 8, 32, 1, 9000
+            );
+            INSERT INTO watchlist (
+                key_id, media_id, source_id, type, title, added_at,
+                last_watched_season, last_watched_episode, known_episode_count,
+                latest_available_season, latest_available_episode, latest_episode_count,
+                has_new_episode, last_checked_at
+            ) VALUES (
+                'builtin_movy_sx:percy', 'percy', 'builtin_movy_sx', 'TV', 'Percy Jackson', 2000,
+                3, 4, 6, 3, 6, 6, 1, 9000
+            );
+            INSERT INTO preferences (id, json) VALUES (1, '{\"playerEngine\":\"libmpv\",\"hardwareDecoding\":true,\"preferredQuality\":\"Auto\",\"preferredSubtitleLang\":\"tr\",\"language\":\"tr\",\"subtitleAppearance\":{\"fontSizeSp\":20.0,\"textColorArgb\":4294967295,\"backgroundColorArgb\":2147483648,\"edgeType\":1},\"trackSeriesNewEpisodes\":false}');",
+        )
+        .unwrap();
+
+        let storage = AtrisStorage {
+            conn: Arc::new(Mutex::new(conn)),
+        };
+        storage.init_schema().unwrap();
+
+        let inv = storage
+            .get_watchlist_item("builtin_movy_sx", "invincible")
+            .unwrap()
+            .unwrap();
+        assert!(!inv.has_new_episode);
+        assert_eq!(inv.latest_available_season, None);
+        assert_eq!(inv.latest_available_episode, None);
+        assert_eq!(inv.unwatched_ahead_count, 0);
+        assert_eq!(inv.last_checked_at, 0);
+
+        let percy = storage
+            .get_watchlist_item("builtin_movy_sx", "percy")
+            .unwrap()
+            .unwrap();
+        assert_eq!(percy.last_watched_episode, Some(4));
+        assert_eq!(percy.last_checked_at, 0);
+
+        let prefs = storage.get_preferences().unwrap();
+        assert!(prefs.track_series_new_episodes);
+
+        // User disables track_series_new_episodes; re-running init_schema must NOT overwrite it
+        let mut updated_prefs = prefs;
+        updated_prefs.track_series_new_episodes = false;
+        storage.save_preferences(&updated_prefs).unwrap();
+        storage.init_schema().unwrap();
+        assert!(!storage.get_preferences().unwrap().track_series_new_episodes);
+    }
+
+    #[test]
+    fn cached_released_episodes_advance_and_unmark_watchlist_immediately() {
+        let storage = AtrisStorage::open_in_memory().unwrap();
+        storage
+            .upsert_watchlist_item(&WatchlistItem {
+                media_id: "percy".into(),
+                source_id: "builtin_movy_sx".into(),
+                r#type: MediaType::TV,
+                title: "Percy Jackson".into(),
+                poster_url: None,
+                year: Some(2023),
+                rating: None,
+                added_at: 1000,
+                last_watched_season: Some(3),
+                last_watched_episode: Some(4),
+                known_episode_count: 6,
+                latest_available_season: Some(3),
+                latest_available_episode: Some(5),
+                latest_episode_count: 6,
+                has_new_episode: true,
+                unwatched_ahead_count: 2,
+                last_checked_at: 5000,
+            })
+            .unwrap();
+        storage
+            .save_watchlist_cached_episodes(
+                "builtin_movy_sx",
+                "percy",
+                &[(3, 1), (3, 2), (3, 3), (3, 4), (3, 5), (3, 6)],
+            )
+            .unwrap();
+        for ep in 1..=4 {
+            storage
+                .set_episode_completed(
+                    "builtin_movy_sx",
+                    "percy",
+                    MediaType::TV,
+                    "Percy Jackson",
+                    None,
+                    Some(3),
+                    Some(ep),
+                    true,
+                    None,
+                )
+                .unwrap();
+        }
+
+        // Complete S3 E5 -> immediately advances to (3, 6) with unwatched_ahead_count = 1
+        storage
+            .set_episode_completed(
+                "builtin_movy_sx",
+                "percy",
+                MediaType::TV,
+                "Percy Jackson",
+                None,
+                Some(3),
+                Some(5),
+                true,
+                None,
+            )
+            .unwrap();
+        let after_e5 = storage
+            .get_watchlist_item("builtin_movy_sx", "percy")
+            .unwrap()
+            .unwrap();
+        assert!(after_e5.has_new_episode);
+        assert_eq!(after_e5.latest_available_season, Some(3));
+        assert_eq!(after_e5.latest_available_episode, Some(6));
+        assert_eq!(after_e5.unwatched_ahead_count, 1);
+
+        // Complete S3 E6 -> clears has_new_episode = false, unwatched_ahead_count = 0
+        storage
+            .set_episode_completed(
+                "builtin_movy_sx",
+                "percy",
+                MediaType::TV,
+                "Percy Jackson",
+                None,
+                Some(3),
+                Some(6),
+                true,
+                None,
+            )
+            .unwrap();
+        let after_e6 = storage
+            .get_watchlist_item("builtin_movy_sx", "percy")
+            .unwrap()
+            .unwrap();
+        assert!(!after_e6.has_new_episode);
+        assert_eq!(after_e6.unwatched_ahead_count, 0);
+
+        // Unmark S3 E6 -> restores next episode = (3, 6), ahead = 1
+        storage
+            .set_episode_completed(
+                "builtin_movy_sx",
+                "percy",
+                MediaType::TV,
+                "Percy Jackson",
+                None,
+                Some(3),
+                Some(6),
+                false,
+                None,
+            )
+            .unwrap();
+        let after_unmark = storage
+            .get_watchlist_item("builtin_movy_sx", "percy")
+            .unwrap()
+            .unwrap();
+        assert!(after_unmark.has_new_episode);
+        assert_eq!(after_unmark.last_watched_episode, Some(5));
+        assert_eq!(after_unmark.latest_available_episode, Some(6));
+        assert_eq!(after_unmark.unwatched_ahead_count, 1);
+    }
+
+    #[test]
+    fn get_latest_progress_for_media_avoids_rewatch_regression() {
+        let storage = AtrisStorage::open_in_memory().unwrap();
+        storage
+            .upsert_watch_progress(&sample_ep("1396", 3, 4, 2_500_000, 2_700_000, 1000, true))
+            .unwrap();
+        storage
+            .upsert_watch_progress(&sample_ep("1396", 1, 1, 2_500_000, 2_700_000, 9000, true))
+            .unwrap();
+
+        let latest = storage
+            .get_latest_progress_for_media("builtin_movy_sx", "1396")
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.season_number, Some(3));
+        assert_eq!(latest.episode_number, Some(4));
+    }
+
+    #[test]
+    fn source_repositories_crud_and_delete_sources_by_repo_url() {
+        let storage = AtrisStorage::open_in_memory().unwrap();
+        let repo = SourceRepository {
+            url: "https://example.com/repo.json".into(),
+            name: "Community Repo".into(),
+            description: Some("Test repo".into()),
+            homepage: Some("https://example.com".into()),
+            version: Some("1.3.0".into()),
+            added_at: 1000,
+            last_synced_at: 2000,
+            last_error: None,
+        };
+        let index_json = r#"{"schemaVersion":2,"name":"Community Repo","sources":[]}"#;
+        storage
+            .upsert_source_repository(&repo, Some(index_json))
+            .unwrap();
+
+        let fetched = storage
+            .get_source_repository_by_url(&repo.url)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fetched.0, repo);
+        assert_eq!(fetched.1.as_deref(), Some(index_json));
+        assert_eq!(storage.get_source_repositories().unwrap().len(), 1);
+
+        // Builtin source with matching repo_url should NEVER be deleted
+        storage
+            .upsert_source(&InstalledSource {
+                id: "builtin_guard".into(),
+                name: "Builtin".into(),
+                version: "1.0.0".into(),
+                base_url: "https://builtin.example".into(),
+                manifest_url: None,
+                driver_type: SourceDriverType::BUILTIN,
+                enabled: true,
+                is_built_in: true,
+                supported_types: vec![MediaType::MOVIE],
+                languages: vec!["en".into()],
+                raw_config: None,
+                added_at: 500,
+                repo_url: Some(repo.url.clone()),
+                sha256: None,
+                status: None,
+                playback_mode: None,
+            })
+            .unwrap();
+
+        storage
+            .upsert_source(&InstalledSource {
+                id: "ext_plugin".into(),
+                name: "External".into(),
+                version: "0.1.0".into(),
+                base_url: "https://ext.example".into(),
+                manifest_url: Some("https://example.com/ext.js".into()),
+                driver_type: SourceDriverType::JS_PLUGIN,
+                enabled: true,
+                is_built_in: false,
+                supported_types: vec![MediaType::MOVIE],
+                languages: vec!["en".into()],
+                raw_config: Some("function getHome(){}".into()),
+                added_at: 1000,
+                repo_url: Some(repo.url.clone()),
+                sha256: Some("abc123".into()),
+                status: Some("beta".into()),
+                playback_mode: Some("hybrid".into()),
+            })
+            .unwrap();
+
+        let read_ext = storage.get_source_by_id("ext_plugin").unwrap().unwrap();
+        assert_eq!(read_ext.repo_url.as_deref(), Some(repo.url.as_str()));
+        assert_eq!(read_ext.sha256.as_deref(), Some("abc123"));
+        assert_eq!(read_ext.status.as_deref(), Some("beta"));
+        assert_eq!(read_ext.playback_mode.as_deref(), Some("hybrid"));
+
+        let deleted_sources = storage.delete_sources_by_repo_url(&repo.url).unwrap();
+        assert_eq!(deleted_sources, 1);
+        assert!(storage.get_source_by_id("ext_plugin").unwrap().is_none());
+        assert!(storage.get_source_by_id("builtin_guard").unwrap().is_some());
+
+        assert!(storage.delete_source_repository(&repo.url).unwrap());
+        assert!(storage.get_source_repositories().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sync_payload_merges_repositories_and_semver_source_upgrades() {
+        let storage = AtrisStorage::open_in_memory().unwrap();
+        storage
+            .upsert_source(&InstalledSource {
+                id: "ext_1".into(),
+                name: "Ext 1".into(),
+                version: "1.0.0".into(),
+                base_url: "https://ext.example".into(),
+                manifest_url: Some("https://example.com/ext1.js".into()),
+                driver_type: SourceDriverType::JS_PLUGIN,
+                enabled: true,
+                is_built_in: false,
+                supported_types: vec![MediaType::MOVIE],
+                languages: vec!["en".into()],
+                raw_config: Some("v1".into()),
+                added_at: 5000,
+                repo_url: Some("https://example.com/repo.json".into()),
+                sha256: None,
+                status: Some("stable".into()),
+                playback_mode: Some("native".into()),
+            })
+            .unwrap();
+
+        // Remote has older added_at (1000 < 5000) but newer semver (1.2.0 > 1.0.0)
+        let remote = SyncPayload {
+            sources: vec![InstalledSource {
+                id: "ext_1".into(),
+                name: "Ext 1".into(),
+                version: "1.2.0".into(),
+                base_url: "https://ext.example".into(),
+                manifest_url: Some("https://example.com/ext1.js".into()),
+                driver_type: SourceDriverType::JS_PLUGIN,
+                enabled: true,
+                is_built_in: false,
+                supported_types: vec![MediaType::MOVIE],
+                languages: vec!["en".into()],
+                raw_config: Some("v1.2".into()),
+                added_at: 1000,
+                repo_url: Some("https://example.com/repo.json".into()),
+                sha256: Some("deadbeef".into()),
+                status: Some("stable".into()),
+                playback_mode: Some("hybrid".into()),
+            }],
+            watch_progress: vec![],
+            watchlist: vec![],
+            repositories: vec![SourceRepository {
+                url: "https://example.com/repo.json".into(),
+                name: "Remote Repo".into(),
+                description: None,
+                homepage: None,
+                version: Some("1.0.0".into()),
+                added_at: 1000,
+                last_synced_at: 2000,
+                last_error: None,
+            }],
+        };
+
+        let summary = storage.merge_sync_payload(&remote).unwrap();
+        assert_eq!(summary.pulled_sources, 1);
+
+        let updated = storage.get_source_by_id("ext_1").unwrap().unwrap();
+        assert_eq!(updated.version, "1.2.0");
+        assert_eq!(updated.raw_config.as_deref(), Some("v1.2"));
+
+        let exported = storage.export_sync_payload().unwrap();
+        assert_eq!(exported.repositories.len(), 1);
+        assert_eq!(exported.repositories[0].url, "https://example.com/repo.json");
     }
 }

@@ -285,6 +285,7 @@ pub fn parse_animex_details(merged: &Value, id: &str) -> MediaDetails {
         cast: Vec::new(),
         runtime_minutes: int_field(info, &["duration"]),
         seasons,
+        browser_playback_url: None,
     }
 }
 

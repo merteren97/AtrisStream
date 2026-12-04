@@ -41,6 +41,42 @@ impl HttpClient {
         Ok(resp.text().await?)
     }
 
+    pub async fn get_text_with_limit(
+        &self,
+        url: &str,
+        headers: &HashMap<String, String>,
+        max_bytes: usize,
+    ) -> Result<String, SourceError> {
+        let req = self.client.get(url).headers(build_header_map(headers));
+        let mut resp = req.send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(SourceError::Network(format!(
+                "HTTP {} for {}",
+                status.as_u16(),
+                url
+            )));
+        }
+        if let Some(len) = resp.content_length() {
+            if len > max_bytes as u64 {
+                return Err(SourceError::Network(format!(
+                    "Response size ({len} bytes) exceeds limit of {max_bytes} bytes for {url}"
+                )));
+            }
+        }
+        let mut buf = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            if buf.len() + chunk.len() > max_bytes {
+                return Err(SourceError::Network(format!(
+                    "Response body exceeds limit of {max_bytes} bytes for {url}"
+                )));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        String::from_utf8(buf)
+            .map_err(|e| SourceError::Network(format!("Invalid UTF-8 response from {url}: {e}")))
+    }
+
     pub async fn post_text(
         &self,
         url: &str,

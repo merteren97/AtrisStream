@@ -65,7 +65,8 @@ data class MediaDetails(
     val genres: List<String> = emptyList(),
     val cast: List<String> = emptyList(),
     val runtimeMinutes: Int? = null,
-    val seasons: List<Season> = emptyList()
+    val seasons: List<Season> = emptyList(),
+    val browserPlaybackUrl: String? = null
 )
 
 /**

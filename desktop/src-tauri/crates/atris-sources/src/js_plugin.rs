@@ -7,7 +7,7 @@ use atris_core::{
 };
 use regex::Regex;
 use rquickjs::function::Opt;
-use rquickjs::{Context, Function, Object, Runtime};
+use rquickjs::{Context, Ctx, Exception, Function, Object, Runtime};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -87,11 +87,19 @@ impl JsPluginProvider {
                         "get",
                         Function::new(
                             ctx.clone(),
-                            move |url: String, headers_json: Opt<String>| -> String {
+                            move |ctx: Ctx<'_>,
+                                  url: String,
+                                  headers_json: Opt<String>|
+                                  -> rquickjs::Result<String> {
                                 let hdrs = parse_headers(headers_json.0.as_deref());
                                 handle_get
                                     .block_on(http_get.get_text(&url, &hdrs))
-                                    .unwrap_or_default()
+                                    .map_err(|e| {
+                                        Exception::throw_message(
+                                            &ctx,
+                                            &format!("atrisHttp.get failed: {e}"),
+                                        )
+                                    })
                             },
                         )?,
                     )?;
@@ -102,11 +110,12 @@ impl JsPluginProvider {
                         "post",
                         Function::new(
                             ctx.clone(),
-                            move |url: String,
+                            move |ctx: Ctx<'_>,
+                                  url: String,
                                   body: String,
                                   content_type: Opt<String>,
                                   headers_json: Opt<String>|
-                                  -> String {
+                                  -> rquickjs::Result<String> {
                                 let ct = content_type
                                     .0
                                     .filter(|s| !s.trim().is_empty())
@@ -114,7 +123,12 @@ impl JsPluginProvider {
                                 let hdrs = parse_headers(headers_json.0.as_deref());
                                 handle_post
                                     .block_on(http_post.post_text(&url, &body, &ct, &hdrs))
-                                    .unwrap_or_default()
+                                    .map_err(|e| {
+                                        Exception::throw_message(
+                                            &ctx,
+                                            &format!("atrisHttp.post failed: {e}"),
+                                        )
+                                    })
                             },
                         )?,
                     )?;
@@ -414,6 +428,29 @@ mod tests {
         assert_eq!(
             streams.streams[0].headers.get("Referer").map(String::as_str),
             Some("https://example.com/")
+        );
+    }
+
+    #[tokio::test]
+    async fn js_plugin_get_details_parses_browser_playback_url() {
+        let script = r#"
+            var manifest = { id: "browser-test", name: "Browser Test", version: "1.0.0", baseUrl: "https://example.com" };
+            function getDetails(id, type) {
+                return {
+                    id: id,
+                    sourceId: "browser-test",
+                    title: "Web Movie",
+                    type: type,
+                    browserPlaybackUrl: "https://example.com/player/" + id
+                };
+            }
+        "#;
+        let manifest = JsPluginProvider::extract_manifest(script, "https://example.com/browser.js");
+        let provider = JsPluginProvider::new(manifest, script.to_string(), HttpClient::new());
+        let details = provider.get_details("abc", MediaType::MOVIE).await.unwrap();
+        assert_eq!(
+            details.browser_playback_url.as_deref(),
+            Some("https://example.com/player/abc")
         );
     }
 }

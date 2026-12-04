@@ -1,14 +1,24 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
+  AlertTriangle,
+  ArrowUpCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  ExternalLink,
+  FolderGit2,
+  Layers,
   Loader2,
   Plus,
   Radio,
   RefreshCw,
+  Search,
   Send,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Tv,
   XCircle,
@@ -18,25 +28,122 @@ import { api } from "../lib/tauri";
 import type {
   DiscoveredDevice,
   MediaType,
+  RepoCatalogSource,
   SourceHealthResult,
+  SourceRepositoryView,
   SyncSummary,
 } from "../types/models";
 
+type ResourceTab = "installed" | "repositories" | "tvSync";
 type ResourceCategoryFilter = "ALL" | MediaType;
+
+interface RepoFilterState {
+  search: string;
+  mediaType: ResourceCategoryFilter;
+  language: string;
+}
+
+const OFFICIAL_REPO_URL =
+  "https://raw.githubusercontent.com/merteren97/AtrisStream-Sources/main/repo.json";
+
+function formatTimestamp(ts?: number | null): string {
+  if (!ts) return "";
+  const ms = ts > 1_000_000_000_000 ? ts : ts * 1000;
+  return new Date(ms).toLocaleString();
+}
+
+function StatusPlaybackBadges({
+  status,
+  playbackMode,
+  t,
+}: {
+  status?: string | null;
+  playbackMode?: string | null;
+  t: ReturnType<typeof usePreferences>["t"];
+}) {
+  const normStatus = status?.toLowerCase();
+  const normMode = playbackMode?.toLowerCase();
+
+  if (normStatus === "preview" && normMode === "browser") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+        {t.resources.previewBrowserBadge}
+      </span>
+    );
+  }
+
+  return (
+    <>
+      {normStatus && (
+        <span
+          className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium ${
+            normStatus === "stable"
+              ? "border border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+              : normStatus === "beta"
+                ? "border border-[#818CF8]/30 bg-[#818CF8]/15 text-[#818CF8]"
+                : "border border-amber-500/30 bg-amber-500/15 text-amber-300"
+          }`}
+        >
+          {normStatus === "stable"
+            ? t.resources.statusStable
+            : normStatus === "beta"
+              ? t.resources.statusBeta
+              : normStatus === "preview"
+                ? t.resources.statusPreview
+                : status}
+        </span>
+      )}
+      {normMode === "browser" && (
+        <span className="inline-flex items-center rounded-md border border-[#38BDF8]/30 bg-[#38BDF8]/15 px-2 py-0.5 text-[11px] font-medium text-[#38BDF8]">
+          {t.resources.playbackBrowser}
+        </span>
+      )}
+    </>
+  );
+}
 
 export function ResourcesPage() {
   const { prefs, t } = usePreferences();
   const queryClient = useQueryClient();
 
+  const [activeTab, setActiveTab] = useState<ResourceTab>("installed");
   const [categoryFilter, setCategoryFilter] =
     useState<ResourceCategoryFilter>("ALL");
 
+  // Direct URL drawer & installed source health
+  const [directUrlOpen, setDirectUrlOpen] = useState(false);
   const [sourceUrl, setSourceUrl] = useState("");
   const [sourceError, setSourceError] = useState<string | null>(null);
   const [healthMap, setHealthMap] = useState<Record<string, SourceHealthResult>>(
     {}
   );
   const [testingId, setTestingId] = useState<string | null>(null);
+
+  // Repositories state
+  const [repoUrlInput, setRepoUrlInput] = useState("");
+  const [repoFormError, setRepoFormError] = useState<string | null>(null);
+  const [repoFilters, setRepoFilters] = useState<
+    Record<string, RepoFilterState>
+  >({});
+  const [refreshingRepoUrl, setRefreshingRepoUrl] = useState<string | null>(
+    null
+  );
+  const [updatingAllRepoUrl, setUpdatingAllRepoUrl] = useState<string | null>(
+    null
+  );
+  const [confirmRemoveRepoUrl, setConfirmRemoveRepoUrl] = useState<
+    string | null
+  >(null);
+  const [removingRepoUrl, setRemovingRepoUrl] = useState<string | null>(null);
+  const [repoActionErrors, setRepoActionErrors] = useState<
+    Record<string, string>
+  >({});
+  const [busySourceKeys, setBusySourceKeys] = useState<
+    Record<string, "install" | "update" | "remove">
+  >({});
+  const [sourceActionErrors, setSourceActionErrors] = useState<
+    Record<string, string>
+  >({});
 
   // TV Sync State
   const [discovered, setDiscovered] = useState<DiscoveredDevice[]>([]);
@@ -52,18 +159,62 @@ export function ResourcesPage() {
     queryFn: api.getSources,
   });
 
+  const { data: repositories = [] } = useQuery({
+    queryKey: ["sourceRepositories"],
+    queryFn: api.getSourceRepositories,
+  });
+
   const { data: pairedDevices = [] } = useQuery({
     queryKey: ["pairedDevices"],
     queryFn: api.getPairedDevices,
   });
 
+  const totalRepoUpdates = useMemo(
+    () => repositories.reduce((sum, r) => sum + (r.updateCount || 0), 0),
+    [repositories]
+  );
+
+  const repoNameByUrl = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const view of repositories) {
+      map.set(view.repository.url, view.repository.name);
+    }
+    return map;
+  }, [repositories]);
+
+  const updatableSourceIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const view of repositories) {
+      for (const item of view.sources) {
+        if (item.installState === "updateAvailable") {
+          ids.add(item.id);
+        }
+      }
+    }
+    return ids;
+  }, [repositories]);
+
+  const isOfficialRepoAdded = useMemo(
+    () =>
+      repositories.some(
+        (view) => view.repository.url.trim() === OFFICIAL_REPO_URL
+      ),
+    [repositories]
+  );
+
+  const invalidateSourceQueries = () => {
+    queryClient.invalidateQueries({ queryKey: ["sources"] });
+    queryClient.invalidateQueries({ queryKey: ["sourceRepositories"] });
+    queryClient.invalidateQueries({ queryKey: ["home"] });
+  };
+
+  // Direct source mutations
   const addSourceMutation = useMutation({
     mutationFn: (url: string) => api.addSourceFromUrl(url),
     onSuccess: () => {
       setSourceUrl("");
       setSourceError(null);
-      queryClient.invalidateQueries({ queryKey: ["sources"] });
-      queryClient.invalidateQueries({ queryKey: ["home"] });
+      invalidateSourceQueries();
     },
     onError: (err: unknown) => {
       setSourceError(String(err));
@@ -82,7 +233,7 @@ export function ResourcesPage() {
   const removeSourceMutation = useMutation({
     mutationFn: (id: string) => api.removeSource(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["sources"] });
+      invalidateSourceQueries();
     },
   });
 
@@ -101,6 +252,133 @@ export function ResourcesPage() {
     }
   };
 
+  // Repository mutations & handlers
+  const addRepoMutation = useMutation({
+    mutationFn: (url: string) => api.addSourceRepository(url),
+    onSuccess: (_, submittedUrl) => {
+      if (submittedUrl.trim() === repoUrlInput.trim()) {
+        setRepoUrlInput("");
+      }
+      setRepoFormError(null);
+      queryClient.invalidateQueries({ queryKey: ["sourceRepositories"] });
+    },
+    onError: (err: unknown) => {
+      setRepoFormError(String(err));
+    },
+  });
+
+  const refreshAllReposMutation = useMutation({
+    mutationFn: api.refreshAllSourceRepositories,
+    onSuccess: () => {
+      setRepoFormError(null);
+      queryClient.invalidateQueries({ queryKey: ["sourceRepositories"] });
+    },
+    onError: (err: unknown) => {
+      setRepoFormError(String(err));
+    },
+  });
+
+  const handleRefreshRepo = async (repoUrl: string) => {
+    setRefreshingRepoUrl(repoUrl);
+    setRepoActionErrors((prev) => {
+      const next = { ...prev };
+      delete next[repoUrl];
+      return next;
+    });
+    try {
+      await api.refreshSourceRepository(repoUrl);
+      queryClient.invalidateQueries({ queryKey: ["sourceRepositories"] });
+    } catch (err) {
+      setRepoActionErrors((prev) => ({ ...prev, [repoUrl]: String(err) }));
+    } finally {
+      setRefreshingRepoUrl(null);
+    }
+  };
+
+  const handleUpdateAllFromRepo = async (repoUrl: string) => {
+    setUpdatingAllRepoUrl(repoUrl);
+    setRepoActionErrors((prev) => {
+      const next = { ...prev };
+      delete next[repoUrl];
+      return next;
+    });
+    try {
+      await api.updateAllSourcesFromRepo(repoUrl);
+      invalidateSourceQueries();
+    } catch (err) {
+      setRepoActionErrors((prev) => ({ ...prev, [repoUrl]: String(err) }));
+    } finally {
+      setUpdatingAllRepoUrl(null);
+    }
+  };
+
+  const handleRemoveRepo = async (
+    repoUrl: string,
+    removeInstalledSources: boolean
+  ) => {
+    setRemovingRepoUrl(repoUrl);
+    setRepoActionErrors((prev) => {
+      const next = { ...prev };
+      delete next[repoUrl];
+      return next;
+    });
+    try {
+      await api.removeSourceRepository(repoUrl, removeInstalledSources);
+      setConfirmRemoveRepoUrl(null);
+      invalidateSourceQueries();
+    } catch (err) {
+      setRepoActionErrors((prev) => ({ ...prev, [repoUrl]: String(err) }));
+    } finally {
+      setRemovingRepoUrl(null);
+    }
+  };
+
+  const handleCatalogSourceAction = async (
+    repoUrl: string,
+    item: RepoCatalogSource,
+    action: "install" | "update" | "remove"
+  ) => {
+    const key = `${repoUrl}::${item.id}`;
+    setBusySourceKeys((prev) => ({ ...prev, [key]: action }));
+    setSourceActionErrors((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    try {
+      if (action === "install") {
+        await api.installSourceFromRepo(repoUrl, item.id);
+      } else if (action === "update") {
+        await api.updateSourceFromRepo(repoUrl, item.id);
+      } else {
+        await api.removeSource(item.id);
+      }
+      invalidateSourceQueries();
+    } catch (err) {
+      setSourceActionErrors((prev) => ({ ...prev, [key]: String(err) }));
+    } finally {
+      setBusySourceKeys((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
+  };
+
+  const getRepoFilter = (repoUrl: string): RepoFilterState =>
+    repoFilters[repoUrl] ?? { search: "", mediaType: "ALL", language: "ALL" };
+
+  const updateRepoFilter = (
+    repoUrl: string,
+    patch: Partial<RepoFilterState>
+  ) => {
+    setRepoFilters((prev) => ({
+      ...prev,
+      [repoUrl]: { ...getRepoFilter(repoUrl), ...patch },
+    }));
+  };
+
+  // TV Sync mutations
   const discoverMutation = useMutation({
     mutationFn: api.discoverTvDevices,
     onSuccess: (devices) => {
@@ -119,7 +397,8 @@ export function ResourcesPage() {
   });
 
   const pairMutation = useMutation({
-    mutationFn: () => api.pairTvDevice(host.trim(), Number(port) || 8787, pin.trim()),
+    mutationFn: () =>
+      api.pairTvDevice(host.trim(), Number(port) || 8787, pin.trim()),
     onSuccess: (dev) => {
       setPin("");
       setTvStatus(`${dev.name} eşleştirildi!`);
@@ -161,394 +440,1099 @@ export function ResourcesPage() {
     onError: (err) => setTvStatus(String(err)),
   });
 
-  return (
-    <div className="space-y-8 pb-12">
-      <h1 className="text-2xl font-bold tracking-tight text-[#F8FAFC]">
-        {t.resources.title}
-      </h1>
+  const filteredInstalledSources = useMemo(
+    () =>
+      sources.filter(
+        (src) =>
+          categoryFilter === "ALL" ||
+          src.supportedTypes.includes(categoryFilter)
+      ),
+    [sources, categoryFilter]
+  );
 
-      {/* Add Source URL */}
-      <section className="rounded-2xl border border-[#283347] bg-[#141923] p-5 space-y-3">
-        <h2 className="text-base font-semibold text-[#F8FAFC]">
-          {t.resources.addSourceTitle}
-        </h2>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (sourceUrl.trim()) {
-              addSourceMutation.mutate(sourceUrl.trim());
-            }
-          }}
-          className="flex flex-col gap-3 sm:flex-row"
-        >
-          <input
-            type="url"
-            value={sourceUrl}
-            onChange={(e) => setSourceUrl(e.target.value)}
-            placeholder={t.resources.addSourcePlaceholder}
-            className="flex-1 rounded-xl border border-[#283347] bg-[#0B0E14] px-4 py-2.5 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
-          />
+  return (
+    <div className="space-y-6 pb-12">
+      {/* Header & Top Segmented Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <h1 className="text-2xl font-bold tracking-tight text-[#F8FAFC]">
+          {t.resources.title}
+        </h1>
+
+        <div className="inline-flex flex-wrap items-center gap-1 rounded-2xl border border-[#283347] bg-[#141923] p-1">
           <button
-            type="submit"
-            disabled={addSourceMutation.isPending || !sourceUrl.trim()}
-            className="flex items-center justify-center gap-2 rounded-xl bg-[#38BDF8] px-5 py-2.5 text-sm font-semibold text-[#0B0E14] transition-opacity disabled:opacity-50"
+            type="button"
+            onClick={() => setActiveTab("installed")}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+              activeTab === "installed"
+                ? "bg-[#38BDF8] text-[#0B0E14] shadow-sm"
+                : "text-[#94A3B8] hover:text-[#F8FAFC]"
+            }`}
           >
-            {addSourceMutation.isPending ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Plus className="h-4 w-4" />
-            )}
-            <span>
-              {addSourceMutation.isPending
-                ? t.resources.adding
-                : t.resources.addSourceBtn}
+            <Layers className="h-3.5 w-3.5" />
+            <span>{t.resources.tabInstalled}</span>
+            <span
+              className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                activeTab === "installed"
+                  ? "bg-[#0B0E14]/20 text-[#0B0E14]"
+                  : "bg-[#1C2331] text-[#94A3B8]"
+              }`}
+            >
+              {sources.length}
             </span>
           </button>
-        </form>
-        {sourceError && (
-          <p className="text-xs text-rose-400">{sourceError}</p>
-        )}
-      </section>
 
-      {/* Installed Sources */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-lg font-semibold text-[#F8FAFC]">
-            {t.resources.installedSources}
-          </h2>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { id: "ALL", label: t.resources.filterAll },
-                { id: "MOVIE", label: t.resources.filterMovies },
-                { id: "TV", label: t.resources.filterSeries },
-                { id: "ANIME", label: t.resources.filterAnime },
-              ] as { id: ResourceCategoryFilter; label: string }[]
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setCategoryFilter(tab.id)}
-                className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-                  categoryFilter === tab.id
-                    ? "bg-[#38BDF8] text-[#0B0E14]"
-                    : "border border-[#283347] bg-[#141923] text-[#94A3B8] hover:text-[#F8FAFC]"
+          <button
+            type="button"
+            onClick={() => setActiveTab("repositories")}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+              activeTab === "repositories"
+                ? "bg-[#38BDF8] text-[#0B0E14] shadow-sm"
+                : "text-[#94A3B8] hover:text-[#F8FAFC]"
+            }`}
+          >
+            <FolderGit2 className="h-3.5 w-3.5" />
+            <span>{t.resources.tabRepositories}</span>
+            {totalRepoUpdates > 0 && (
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                  activeTab === "repositories"
+                    ? "bg-[#0B0E14] text-[#38BDF8]"
+                    : "bg-amber-500/20 text-amber-300"
                 }`}
               >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="grid gap-3">
-          {sources
-            .filter(
-              (src) =>
-                categoryFilter === "ALL" ||
-                src.supportedTypes.includes(categoryFilter)
-            )
-            .map((src) => {
-              const health = healthMap[src.id];
-              const isPrimary =
-                src.id === prefs.primaryMovieSourceId ||
-                src.id === prefs.primaryTvSourceId ||
-                src.id === prefs.primaryAnimeSourceId;
-              return (
-                <div
-                  key={src.id}
-                  className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#283347] bg-[#141923] p-4"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-[#F8FAFC]">
-                        {src.name}
-                      </span>
-                      <span className="rounded-md bg-[#1C2331] px-2 py-0.5 text-[11px] font-medium text-[#94A3B8]">
-                        v{src.version}
-                      </span>
-                      <span className="rounded-md bg-[#818CF8]/15 px-2 py-0.5 text-[11px] font-medium text-[#818CF8]">
-                        {src.driverType}
-                      </span>
-                      {src.isBuiltIn && (
-                        <span className="rounded-md bg-[#38BDF8]/15 px-2 py-0.5 text-[11px] font-medium text-[#38BDF8]">
-                          {t.resources.builtIn}
-                        </span>
-                      )}
-                      {isPrimary && (
-                        <span className="rounded-md bg-emerald-500/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-400">
-                          {t.resources.primaryBadge}
-                        </span>
-                      )}
-                      {src.supportedTypes.map((st) => (
-                        <span
-                          key={st}
-                          className="rounded-md border border-[#283347] bg-[#0B0E14] px-1.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]"
-                        >
-                          {st}
-                        </span>
-                      ))}
-                    </div>
-                  <p className="truncate text-xs text-[#94A3B8]">
-                    {src.baseUrl}
-                  </p>
-                  {health && (
-                    <div className="flex items-center gap-2 pt-1 text-xs">
-                      {health.ok ? (
-                        <span className="inline-flex items-center gap-1 text-emerald-400">
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          OK · {health.latencyMs}ms · {health.itemCount} öğe
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-rose-400">
-                          <XCircle className="h-3.5 w-3.5" />
-                          {health.error || "Failed"}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => handleTestSource(src.id)}
-                    disabled={testingId === src.id}
-                    className="flex items-center gap-1.5 rounded-xl border border-[#283347] bg-[#1C2331] px-3 py-1.5 text-xs font-medium text-[#F8FAFC] hover:border-[#38BDF8]"
-                  >
-                    {testingId === src.id ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Activity className="h-3.5 w-3.5 text-[#38BDF8]" />
-                    )}
-                    <span>
-                      {testingId === src.id
-                        ? t.resources.testing
-                        : t.resources.testHealth}
-                    </span>
-                  </button>
-
-                  <button
-                    onClick={() =>
-                      toggleSourceMutation.mutate({
-                        id: src.id,
-                        enabled: !src.enabled,
-                      })
-                    }
-                    className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
-                      src.enabled
-                        ? "bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25"
-                        : "bg-[#1C2331] text-[#94A3B8] hover:text-[#F8FAFC]"
-                    }`}
-                  >
-                    {src.enabled ? t.resources.enabled : t.resources.disabled}
-                  </button>
-
-                  {!src.isBuiltIn && (
-                    <button
-                      onClick={() => removeSourceMutation.mutate(src.id)}
-                      className="rounded-xl border border-[#283347] bg-[#1C2331] p-1.5 text-rose-400 hover:bg-rose-500/15"
-                      title={t.resources.remove}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Android TV Sync & Pair Panel */}
-      <section className="space-y-5 rounded-2xl border border-[#283347] bg-[#141923] p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#38BDF8]/15 text-[#38BDF8]">
-              <Tv className="h-5 w-5" />
-            </div>
-            <h2 className="text-lg font-semibold text-[#F8FAFC]">
-              {t.resources.tvSyncTitle}
-            </h2>
-          </div>
+                {totalRepoUpdates}
+              </span>
+            )}
+          </button>
 
           <button
-            onClick={() => discoverMutation.mutate()}
-            disabled={discoverMutation.isPending}
-            className="flex items-center gap-2 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-4 py-2 text-xs font-semibold text-[#38BDF8] hover:bg-[#38BDF8]/20 disabled:opacity-50"
+            type="button"
+            onClick={() => setActiveTab("tvSync")}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+              activeTab === "tvSync"
+                ? "bg-[#38BDF8] text-[#0B0E14] shadow-sm"
+                : "text-[#94A3B8] hover:text-[#F8FAFC]"
+            }`}
           >
-            {discoverMutation.isPending ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Radio className="h-4 w-4" />
-            )}
-            <span>
-              {discoverMutation.isPending
-                ? t.resources.discovering
-                : t.resources.discoverBtn}
-            </span>
+            <Tv className="h-3.5 w-3.5" />
+            <span>{t.resources.tabTvSync}</span>
           </button>
         </div>
+      </div>
 
-        {/* Discovered TVs */}
-        {discovered.length > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {discovered.map((dev) => (
-              <button
-                key={`${dev.host}:${dev.port}`}
-                onClick={() => {
-                  setHost(dev.host);
-                  setPort(String(dev.port));
-                }}
-                className="flex items-center gap-2 rounded-xl border border-[#38BDF8]/40 bg-[#1C2331] px-3 py-2 text-xs text-[#F8FAFC] hover:border-[#38BDF8]"
-              >
-                <Tv className="h-3.5 w-3.5 text-[#38BDF8]" />
-                <span>
-                  {dev.name} ({dev.host}:{dev.port})
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
+      {/* TAB 1: INSTALLED SOURCES */}
+      {activeTab === "installed" && (
+        <div className="space-y-5">
+          {/* Category Filter + Collapsible Direct URL Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "ALL", label: t.resources.filterAll },
+                  { id: "MOVIE", label: t.resources.filterMovies },
+                  { id: "TV", label: t.resources.filterSeries },
+                  { id: "ANIME", label: t.resources.filterAnime },
+                ] as { id: ResourceCategoryFilter; label: string }[]
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setCategoryFilter(tab.id)}
+                  className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                    categoryFilter === tab.id
+                      ? "bg-[#38BDF8] text-[#0B0E14]"
+                      : "border border-[#283347] bg-[#141923] text-[#94A3B8] hover:text-[#F8FAFC]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
 
-        {/* Manual Pair Form */}
-        <div className="space-y-2">
-          <p className="text-xs font-medium text-[#94A3B8]">
-            {t.resources.manualPairTitle}
-          </p>
-          <div className="grid gap-3 sm:grid-cols-4">
-            <input
-              type="text"
-              value={host}
-              onChange={(e) => setHost(e.target.value)}
-              placeholder={t.resources.hostPlaceholder}
-              className="rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
-            />
-            <input
-              type="text"
-              value={port}
-              onChange={(e) => setPort(e.target.value)}
-              placeholder={t.resources.portPlaceholder}
-              className="rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
-            />
-            <input
-              type="text"
-              maxLength={6}
-              value={pin}
-              onChange={(e) => setPin(e.target.value)}
-              placeholder={t.resources.pinPlaceholder}
-              className="rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm tracking-widest text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
-            />
             <button
-              onClick={() => pairMutation.mutate()}
-              disabled={pairMutation.isPending || !host.trim() || !pin.trim()}
-              className="flex items-center justify-center gap-2 rounded-xl bg-[#818CF8] px-4 py-2 text-sm font-semibold text-[#0B0E14] disabled:opacity-50"
+              type="button"
+              onClick={() => setDirectUrlOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#283347] bg-[#141923] px-3.5 py-2 text-xs font-medium text-[#94A3B8] transition-colors hover:border-[#38BDF8] hover:text-[#F8FAFC]"
             >
-              <ShieldCheck className="h-4 w-4" />
-              <span>
-                {pairMutation.isPending
-                  ? t.resources.pairing
-                  : t.resources.pairBtn}
-              </span>
+              <Plus className="h-3.5 w-3.5 text-[#38BDF8]" />
+              <span>{t.resources.directUrlToggle}</span>
+              {directUrlOpen ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
             </button>
           </div>
-        </div>
 
-        {/* Paired Devices */}
-        <div className="space-y-2.5 pt-2">
-          <h3 className="text-sm font-semibold text-[#F8FAFC]">
-            {t.resources.pairedDevices}
-          </h3>
-          {pairedDevices.length === 0 ? (
-            <p className="text-xs text-[#94A3B8]">
-              {t.resources.noPairedDevices}
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {pairedDevices.map((dev) => (
-                <div
-                  key={dev.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#283347] bg-[#1C2331] p-3.5"
+          {/* Collapsible Direct Source URL Drawer */}
+          {directUrlOpen && (
+            <section className="space-y-3 rounded-2xl border border-[#283347] bg-[#141923] p-5">
+              <h2 className="text-sm font-semibold text-[#F8FAFC]">
+                {t.resources.addSourceTitle}
+              </h2>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (sourceUrl.trim()) {
+                    addSourceMutation.mutate(sourceUrl.trim());
+                  }
+                }}
+                className="flex flex-col gap-3 sm:flex-row"
+              >
+                <input
+                  type="url"
+                  value={sourceUrl}
+                  onChange={(e) => setSourceUrl(e.target.value)}
+                  placeholder={t.resources.addSourcePlaceholder}
+                  className="min-w-0 flex-1 rounded-xl border border-[#283347] bg-[#0B0E14] px-4 py-2.5 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+                />
+                <button
+                  type="submit"
+                  disabled={addSourceMutation.isPending || !sourceUrl.trim()}
+                  className="flex shrink-0 items-center justify-center gap-2 rounded-xl bg-[#38BDF8] px-5 py-2.5 text-sm font-semibold text-[#0B0E14] transition-opacity disabled:opacity-50"
                 >
-                  <div>
-                    <p className="text-sm font-semibold text-[#F8FAFC]">
-                      {dev.name}
-                    </p>
-                    <p className="text-xs text-[#94A3B8]">
-                      {dev.host}:{dev.port} · {t.resources.lastSynced}{" "}
-                      {dev.lastSyncedAt
-                        ? new Date(dev.lastSyncedAt).toLocaleString()
-                        : t.resources.never}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => syncMutation.mutate(dev.id)}
-                      disabled={syncMutation.isPending}
-                      className="flex items-center gap-1.5 rounded-xl bg-[#38BDF8] px-3.5 py-2 text-xs font-semibold text-[#0B0E14] disabled:opacity-50"
-                    >
-                      <RefreshCw
-                        className={`h-3.5 w-3.5 ${
-                          syncMutation.isPending ? "animate-spin" : ""
+                  {addSourceMutation.isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Plus className="h-4 w-4" />
+                  )}
+                  <span>
+                    {addSourceMutation.isPending
+                      ? t.resources.adding
+                      : t.resources.addSourceBtn}
+                  </span>
+                </button>
+              </form>
+              {sourceError && (
+                <p className="text-xs text-rose-400">{sourceError}</p>
+              )}
+            </section>
+          )}
+
+          {/* Installed Sources List */}
+          {filteredInstalledSources.length === 0 ? (
+            <div className="rounded-2xl border border-[#283347] bg-[#141923] p-8 text-center text-sm text-[#94A3B8]">
+              {t.resources.noInstalledSources}
+            </div>
+          ) : (
+            <div className="grid gap-3">
+              {filteredInstalledSources.map((src) => {
+                const health = healthMap[src.id];
+                const isPrimary =
+                  src.id === prefs.primaryMovieSourceId ||
+                  src.id === prefs.primaryTvSourceId ||
+                  src.id === prefs.primaryAnimeSourceId;
+                const repoName = src.repoUrl
+                  ? repoNameByUrl.get(src.repoUrl) || t.resources.repoOrigin
+                  : null;
+                const hasRepoUpdate = updatableSourceIds.has(src.id);
+
+                return (
+                  <div
+                    key={src.id}
+                    className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#283347] bg-[#141923] p-4"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-[#F8FAFC]">
+                          {src.name}
+                        </span>
+                        <span className="rounded-md bg-[#1C2331] px-2 py-0.5 text-[11px] font-medium text-[#94A3B8]">
+                          v{src.version}
+                        </span>
+                        <span className="rounded-md bg-[#818CF8]/15 px-2 py-0.5 text-[11px] font-medium text-[#818CF8]">
+                          {src.driverType}
+                        </span>
+                        {src.isBuiltIn && (
+                          <span className="rounded-md bg-[#38BDF8]/15 px-2 py-0.5 text-[11px] font-medium text-[#38BDF8]">
+                            {t.resources.builtIn}
+                          </span>
+                        )}
+                        {isPrimary && (
+                          <span className="rounded-md bg-emerald-500/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-400">
+                            {t.resources.primaryBadge}
+                          </span>
+                        )}
+                        {repoName && (
+                          <span
+                            title={src.repoUrl ?? undefined}
+                            className="inline-flex items-center gap-1 rounded-md border border-[#283347] bg-[#1C2331] px-2 py-0.5 text-[11px] font-medium text-[#94A3B8]"
+                          >
+                            <FolderGit2 className="h-3 w-3 text-[#38BDF8]" />
+                            {repoName}
+                          </span>
+                        )}
+                        <StatusPlaybackBadges
+                          status={src.status}
+                          playbackMode={src.playbackMode}
+                          t={t}
+                        />
+                        {hasRepoUpdate && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab("repositories")}
+                            className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/30"
+                          >
+                            <ArrowUpCircle className="h-3 w-3" />
+                            {t.resources.updateAvailableBadge}
+                          </button>
+                        )}
+                        {src.supportedTypes.map((st) => (
+                          <span
+                            key={st}
+                            className="rounded-md border border-[#283347] bg-[#0B0E14] px-1.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]"
+                          >
+                            {st}
+                          </span>
+                        ))}
+                      </div>
+
+                      <p className="truncate text-xs text-[#94A3B8]">
+                        {src.baseUrl}
+                      </p>
+
+                      {health && (
+                        <div className="flex items-center gap-2 pt-0.5 text-xs">
+                          {health.ok ? (
+                            <span className="inline-flex items-center gap-1 text-emerald-400">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              OK · {health.latencyMs}ms · {health.itemCount} öğe
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-rose-400">
+                              <XCircle className="h-3.5 w-3.5" />
+                              {health.error || "Failed"}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleTestSource(src.id)}
+                        disabled={testingId === src.id}
+                        className="flex items-center gap-1.5 rounded-xl border border-[#283347] bg-[#1C2331] px-3 py-1.5 text-xs font-medium text-[#F8FAFC] hover:border-[#38BDF8]"
+                      >
+                        {testingId === src.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Activity className="h-3.5 w-3.5 text-[#38BDF8]" />
+                        )}
+                        <span>
+                          {testingId === src.id
+                            ? t.resources.testing
+                            : t.resources.testHealth}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          toggleSourceMutation.mutate({
+                            id: src.id,
+                            enabled: !src.enabled,
+                          })
+                        }
+                        className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
+                          src.enabled
+                            ? "bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25"
+                            : "bg-[#1C2331] text-[#94A3B8] hover:text-[#F8FAFC]"
                         }`}
-                      />
-                      <span>
-                        {syncMutation.isPending
-                          ? t.resources.syncing
-                          : t.resources.syncNow}
-                      </span>
-                    </button>
-                    <button
-                      onClick={() => removeDeviceMutation.mutate(dev.id)}
-                      className="rounded-xl border border-[#283347] bg-[#141923] p-2 text-rose-400 hover:bg-rose-500/15"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                      >
+                        {src.enabled ? t.resources.enabled : t.resources.disabled}
+                      </button>
+
+                      {!src.isBuiltIn && (
+                        <button
+                          type="button"
+                          onClick={() => removeSourceMutation.mutate(src.id)}
+                          className="rounded-xl border border-[#283347] bg-[#1C2331] p-1.5 text-rose-400 hover:bg-rose-500/15"
+                          title={t.resources.remove}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
+      )}
 
-        {/* Send Source URL to TV */}
-        <div className="space-y-2 border-t border-[#283347] pt-4">
-          <p className="text-xs font-medium text-[#94A3B8]">
-            {t.resources.sendUrlTitle}
-          </p>
-          <div className="flex gap-2">
-            <input
-              type="url"
-              value={sendUrl}
-              onChange={(e) => setSendUrl(e.target.value)}
-              placeholder="https://..."
-              className="flex-1 rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
-            />
-            <button
-              onClick={() => sendUrlMutation.mutate()}
-              disabled={
-                sendUrlMutation.isPending ||
-                !sendUrl.trim() ||
-                (!host.trim() && pairedDevices.length === 0)
-              }
-              className="flex items-center gap-1.5 rounded-xl border border-[#283347] bg-[#1C2331] px-4 py-2 text-xs font-semibold text-[#F8FAFC] hover:border-[#38BDF8] disabled:opacity-50"
+      {/* TAB 2: SOURCE REPOSITORIES */}
+      {activeTab === "repositories" && (
+        <div className="space-y-6">
+          {/* Add Repository Card */}
+          <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-base font-semibold text-[#F8FAFC]">
+                {t.resources.addRepoTitle}
+              </h2>
+              {repositories.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => refreshAllReposMutation.mutate()}
+                  disabled={refreshAllReposMutation.isPending}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#283347] bg-[#1C2331] px-3.5 py-1.5 text-xs font-semibold text-[#F8FAFC] transition-colors hover:border-[#38BDF8] disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 text-[#38BDF8] ${
+                      refreshAllReposMutation.isPending ? "animate-spin" : ""
+                    }`}
+                  />
+                  <span>
+                    {refreshAllReposMutation.isPending
+                      ? t.resources.refreshingAllRepos
+                      : t.resources.refreshAllRepos}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (repoUrlInput.trim()) {
+                  addRepoMutation.mutate(repoUrlInput.trim());
+                }
+              }}
+              className="flex flex-col gap-3 sm:flex-row"
             >
-              <Send className="h-3.5 w-3.5 text-[#38BDF8]" />
-              <span>{t.resources.sendUrlBtn}</span>
+              <input
+                type="url"
+                value={repoUrlInput}
+                onChange={(e) => setRepoUrlInput(e.target.value)}
+                placeholder={t.resources.addRepoPlaceholder}
+                className="min-w-0 flex-1 rounded-xl border border-[#283347] bg-[#0B0E14] px-4 py-2.5 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+              />
+              <button
+                type="submit"
+                disabled={addRepoMutation.isPending || !repoUrlInput.trim()}
+                className="flex shrink-0 items-center justify-center gap-2 rounded-xl bg-[#38BDF8] px-5 py-2.5 text-sm font-semibold text-[#0B0E14] transition-opacity disabled:opacity-50"
+              >
+                {addRepoMutation.isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Plus className="h-4 w-4" />
+                )}
+                <span>
+                  {addRepoMutation.isPending
+                    ? t.resources.addingRepo
+                    : t.resources.addRepoBtn}
+                </span>
+              </button>
+            </form>
+
+            {/* 1-Click Official Community Repo Preset */}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isOfficialRepoAdded || addRepoMutation.isPending}
+                onClick={() => addRepoMutation.mutate(OFFICIAL_REPO_URL)}
+                className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                  isOfficialRepoAdded
+                    ? "cursor-default border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                    : "border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#38BDF8] hover:bg-[#38BDF8]/20 disabled:opacity-50"
+                }`}
+              >
+                {isOfficialRepoAdded ? (
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {isOfficialRepoAdded
+                    ? t.resources.officialRepoAdded
+                    : t.resources.officialRepoPresetBtn}
+                </span>
+              </button>
+            </div>
+
+            {repoFormError && (
+              <p className="text-xs text-rose-400">{repoFormError}</p>
+            )}
+          </section>
+
+          {/* Subscribed Repositories List */}
+          {repositories.length === 0 ? (
+            <div className="rounded-2xl border border-[#283347] bg-[#141923] p-10 text-center space-y-2">
+              <FolderGit2 className="mx-auto h-8 w-8 text-[#38BDF8]/70" />
+              <h3 className="text-base font-semibold text-[#F8FAFC]">
+                {t.resources.noReposTitle}
+              </h3>
+              <p className="mx-auto max-w-md text-xs text-[#94A3B8]">
+                {t.resources.noReposHint}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              {repositories.map((view: SourceRepositoryView) => {
+                const { repository: repo, sources: catalog, updateCount } = view;
+                const filter = getRepoFilter(repo.url);
+                const availableLanguages = Array.from(
+                  new Set(catalog.flatMap((s) => s.languages))
+                ).sort();
+
+                const filteredCatalog = catalog.filter((item) => {
+                  const q = filter.search.trim().toLowerCase();
+                  if (
+                    q &&
+                    !item.name.toLowerCase().includes(q) &&
+                    !item.id.toLowerCase().includes(q)
+                  ) {
+                    return false;
+                  }
+                  if (
+                    filter.mediaType !== "ALL" &&
+                    !item.supportedTypes.includes(filter.mediaType)
+                  ) {
+                    return false;
+                  }
+                  if (
+                    filter.language !== "ALL" &&
+                    !item.languages.includes(filter.language)
+                  ) {
+                    return false;
+                  }
+                  return true;
+                });
+
+                const isRefreshing = refreshingRepoUrl === repo.url;
+                const isUpdatingAll = updatingAllRepoUrl === repo.url;
+                const isConfirmingRemove = confirmRemoveRepoUrl === repo.url;
+                const isRemoving = removingRepoUrl === repo.url;
+                const repoError = repoActionErrors[repo.url];
+                const hasValidHomepage = Boolean(
+                  repo.homepage && repo.homepage.trim().startsWith("https://")
+                );
+
+                return (
+                  <section
+                    key={repo.url}
+                    className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5"
+                  >
+                    {/* Repo Header */}
+                    <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#283347] pb-4">
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-lg font-bold text-[#F8FAFC]">
+                            {repo.name}
+                          </h3>
+                          {repo.version && (
+                            <span className="rounded-md bg-[#1C2331] px-2 py-0.5 text-[11px] font-medium text-[#94A3B8]">
+                              v{repo.version}
+                            </span>
+                          )}
+                          {hasValidHomepage && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                api.openExternalUrl(repo.homepage!.trim())
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-[#283347] bg-[#1C2331] px-2 py-0.5 text-[11px] font-medium text-[#38BDF8] hover:border-[#38BDF8]"
+                            >
+                              <span>{t.resources.openHomepage}</span>
+                              <ExternalLink className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+
+                        {repo.description && (
+                          <p className="text-xs text-[#94A3B8]">
+                            {repo.description}
+                          </p>
+                        )}
+
+                        <p className="truncate text-[11px] text-[#94A3B8]/80">
+                          {t.resources.lastSyncedRepo}{" "}
+                          {formatTimestamp(repo.lastSyncedAt) || t.resources.never}
+                        </p>
+                      </div>
+
+                      {/* Repo Actions */}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {updateCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateAllFromRepo(repo.url)}
+                            disabled={isUpdatingAll}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-semibold text-[#0B0E14] transition-opacity hover:opacity-90 disabled:opacity-50"
+                          >
+                            {isUpdatingAll ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <ArrowUpCircle className="h-3.5 w-3.5" />
+                            )}
+                            <span>
+                              {isUpdatingAll
+                                ? t.resources.updatingAll
+                                : `${t.resources.updateAllBtn} (${updateCount})`}
+                            </span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => handleRefreshRepo(repo.url)}
+                          disabled={isRefreshing}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[#283347] bg-[#1C2331] px-3 py-2 text-xs font-medium text-[#F8FAFC] hover:border-[#38BDF8] disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 text-[#38BDF8] ${
+                              isRefreshing ? "animate-spin" : ""
+                            }`}
+                          />
+                          <span>
+                            {isRefreshing
+                              ? t.resources.refreshingRepo
+                              : t.resources.refreshRepo}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmRemoveRepoUrl(
+                              isConfirmingRemove ? null : repo.url
+                            )
+                          }
+                          disabled={isRemoving}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[#283347] bg-[#1C2331] px-3 py-2 text-xs font-medium text-rose-400 hover:bg-rose-500/15 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>{t.resources.removeRepo}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Inline Remove Repo Confirmation */}
+                    {isConfirmingRemove && (
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5">
+                        <span className="text-xs font-medium text-rose-200">
+                          {t.resources.removeRepoConfirmTitle}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isRemoving}
+                            onClick={() => handleRemoveRepo(repo.url, false)}
+                            className="rounded-lg border border-[#283347] bg-[#1C2331] px-3 py-1.5 text-xs font-semibold text-[#F8FAFC] hover:border-[#38BDF8] disabled:opacity-50"
+                          >
+                            {t.resources.removeRepoKeepSources}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isRemoving}
+                            onClick={() => handleRemoveRepo(repo.url, true)}
+                            className="rounded-lg bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-600 disabled:opacity-50"
+                          >
+                            {t.resources.removeRepoWithSources}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isRemoving}
+                            onClick={() => setConfirmRemoveRepoUrl(null)}
+                            className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC]"
+                          >
+                            {t.resources.cancel}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Repo Sync / Action Error Banner */}
+                    {(repo.lastError || repoError) && (
+                      <div className="flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                        <span className="min-w-0 break-words">
+                          {repoError || repo.lastError}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Catalog Filter Bar */}
+                    {catalog.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div className="relative min-w-[200px] flex-1">
+                          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#94A3B8]" />
+                          <input
+                            type="text"
+                            value={filter.search}
+                            onChange={(e) =>
+                              updateRepoFilter(repo.url, {
+                                search: e.target.value,
+                              })
+                            }
+                            placeholder={t.resources.catalogSearchPlaceholder}
+                            className="w-full rounded-xl border border-[#283347] bg-[#0B0E14] py-2 pl-9 pr-3 text-xs text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(
+                            [
+                              { id: "ALL", label: t.resources.filterAll },
+                              { id: "MOVIE", label: t.resources.filterMovies },
+                              { id: "TV", label: t.resources.filterSeries },
+                              { id: "ANIME", label: t.resources.filterAnime },
+                            ] as { id: ResourceCategoryFilter; label: string }[]
+                          ).map((tab) => (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() =>
+                                updateRepoFilter(repo.url, {
+                                  mediaType: tab.id,
+                                })
+                              }
+                              className={`rounded-full px-3 py-1 text-[11px] font-semibold transition-colors ${
+                                filter.mediaType === tab.id
+                                  ? "bg-[#38BDF8] text-[#0B0E14]"
+                                  : "border border-[#283347] bg-[#1C2331] text-[#94A3B8] hover:text-[#F8FAFC]"
+                              }`}
+                            >
+                              {tab.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        {availableLanguages.length > 0 && (
+                          <select
+                            value={filter.language}
+                            onChange={(e) =>
+                              updateRepoFilter(repo.url, {
+                                language: e.target.value,
+                              })
+                            }
+                            className="rounded-xl border border-[#283347] bg-[#0B0E14] px-3 py-1.5 text-xs text-[#F8FAFC] outline-none focus:border-[#38BDF8]"
+                          >
+                            <option value="ALL">
+                              {t.resources.allLanguages}
+                            </option>
+                            {availableLanguages.map((lang) => (
+                              <option key={lang} value={lang}>
+                                {lang.toUpperCase()}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Catalog Grid */}
+                    {filteredCatalog.length === 0 ? (
+                      <p className="py-4 text-center text-xs text-[#94A3B8]">
+                        {t.resources.noMatchingCatalogSources}
+                      </p>
+                    ) : (
+                      <div className="grid gap-3 md:grid-cols-2">
+                        {filteredCatalog.map((item) => {
+                          const key = `${repo.url}::${item.id}`;
+                          const busyAction = busySourceKeys[key];
+                          const itemError = sourceActionErrors[key];
+
+                          return (
+                            <div
+                              key={item.id}
+                              className="flex flex-col justify-between gap-3 rounded-xl border border-[#283347] bg-[#1C2331] p-4"
+                            >
+                              <div className="min-w-0 space-y-2">
+                                <div className="flex flex-wrap items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-semibold text-[#F8FAFC]">
+                                        {item.name}
+                                      </span>
+                                      {item.sha256 && (
+                                        <span
+                                          title={`${t.resources.sha256Verified}: ${item.sha256}`}
+                                          className="inline-flex items-center text-emerald-400"
+                                        >
+                                          <ShieldCheck className="h-3.5 w-3.5" />
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="truncate text-[11px] text-[#94A3B8]">
+                                      {item.id} ·{" "}
+                                      {item.installState === "updateAvailable" &&
+                                      item.installedVersion
+                                        ? `v${item.installedVersion} → v${item.version}`
+                                        : `v${item.version}`}
+                                    </p>
+                                  </div>
+
+                                  <StatusPlaybackBadges
+                                    status={item.status}
+                                    playbackMode={item.playbackMode}
+                                    t={t}
+                                  />
+                                </div>
+
+                                {item.description && (
+                                  <p className="line-clamp-2 text-xs text-[#94A3B8]">
+                                    {item.description}
+                                  </p>
+                                )}
+
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {item.supportedTypes.map((st) => (
+                                    <span
+                                      key={st}
+                                      className="rounded-md border border-[#283347] bg-[#0B0E14] px-1.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]"
+                                    >
+                                      {st}
+                                    </span>
+                                  ))}
+                                  {item.languages.map((lang) => (
+                                    <span
+                                      key={lang}
+                                      className="rounded-md bg-[#141923] px-1.5 py-0.5 text-[10px] font-medium text-[#38BDF8]"
+                                    >
+                                      {lang.toUpperCase()}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <div className="space-y-2 border-t border-[#283347]/70 pt-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  {item.installState === "notInstalled" && (
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(busyAction)}
+                                      onClick={() =>
+                                        handleCatalogSourceAction(
+                                          repo.url,
+                                          item,
+                                          "install"
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#38BDF8] px-3.5 py-1.5 text-xs font-semibold text-[#0B0E14] transition-opacity hover:opacity-90 disabled:opacity-50"
+                                    >
+                                      {busyAction === "install" ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                      ) : (
+                                        <Download className="h-3.5 w-3.5" />
+                                      )}
+                                      <span>
+                                        {busyAction === "install"
+                                          ? t.resources.installingBtn
+                                          : t.resources.installBtn}
+                                      </span>
+                                    </button>
+                                  )}
+
+                                  {item.installState === "updateAvailable" && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(busyAction)}
+                                        onClick={() =>
+                                          handleCatalogSourceAction(
+                                            repo.url,
+                                            item,
+                                            "update"
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-1.5 text-xs font-semibold text-[#0B0E14] transition-opacity hover:opacity-90 disabled:opacity-50"
+                                      >
+                                        {busyAction === "update" ? (
+                                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                        ) : (
+                                          <ArrowUpCircle className="h-3.5 w-3.5" />
+                                        )}
+                                        <span>
+                                          {busyAction === "update"
+                                            ? t.resources.updatingBtn
+                                            : t.resources.updateBtn}
+                                        </span>
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(busyAction)}
+                                        onClick={() =>
+                                          handleCatalogSourceAction(
+                                            repo.url,
+                                            item,
+                                            "remove"
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-xl border border-[#283347] bg-[#141923] px-3 py-1.5 text-xs font-medium text-rose-400 hover:bg-rose-500/15 disabled:opacity-50"
+                                      >
+                                        {busyAction === "remove" ? (
+                                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                        ) : (
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        )}
+                                        <span>
+                                          {busyAction === "remove"
+                                            ? t.resources.uninstallingBtn
+                                            : t.resources.uninstallBtn}
+                                        </span>
+                                      </button>
+                                    </>
+                                  )}
+
+                                  {item.installState === "installed" && (
+                                    <>
+                                      <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-400">
+                                        <CheckCircle2 className="h-3.5 w-3.5" />
+                                        <span>{t.resources.installedBadge}</span>
+                                      </span>
+
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(busyAction)}
+                                        onClick={() =>
+                                          handleCatalogSourceAction(
+                                            repo.url,
+                                            item,
+                                            "remove"
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-xl border border-[#283347] bg-[#141923] px-3 py-1.5 text-xs font-medium text-rose-400 hover:bg-rose-500/15 disabled:opacity-50"
+                                      >
+                                        {busyAction === "remove" ? (
+                                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                        ) : (
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        )}
+                                        <span>
+                                          {busyAction === "remove"
+                                            ? t.resources.uninstallingBtn
+                                            : t.resources.uninstallBtn}
+                                        </span>
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+
+                                {itemError && (
+                                  <p className="text-[11px] text-rose-400">
+                                    {itemError}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: ANDROID TV SYNC */}
+      {activeTab === "tvSync" && (
+        <section className="space-y-5 rounded-2xl border border-[#283347] bg-[#141923] p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#38BDF8]/15 text-[#38BDF8]">
+                <Tv className="h-5 w-5" />
+              </div>
+              <h2 className="text-lg font-semibold text-[#F8FAFC]">
+                {t.resources.tvSyncTitle}
+              </h2>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => discoverMutation.mutate()}
+              disabled={discoverMutation.isPending}
+              className="flex items-center gap-2 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-4 py-2 text-xs font-semibold text-[#38BDF8] hover:bg-[#38BDF8]/20 disabled:opacity-50"
+            >
+              {discoverMutation.isPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Radio className="h-4 w-4" />
+              )}
+              <span>
+                {discoverMutation.isPending
+                  ? t.resources.discovering
+                  : t.resources.discoverBtn}
+              </span>
             </button>
           </div>
-        </div>
 
-        {/* Status / SyncSummary Feedback */}
-        {tvStatus && (
-          <p className="text-xs font-medium text-[#38BDF8]">{tvStatus}</p>
-        )}
-        {syncSummary && (
-          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-300">
-            <span className="font-semibold">{t.resources.syncResult}:</span>{" "}
-            ↑ {syncSummary.pushedSources} kaynak, ↓ {syncSummary.pulledSources}{" "}
-            kaynak, ⏱ {syncSummary.mergedProgress} ilerleme, ★{" "}
-            {syncSummary.mergedWatchlist} izleme listesi
+          {/* Discovered TVs */}
+          {discovered.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {discovered.map((dev) => (
+                <button
+                  key={`${dev.host}:${dev.port}`}
+                  type="button"
+                  onClick={() => {
+                    setHost(dev.host);
+                    setPort(String(dev.port));
+                  }}
+                  className="flex items-center gap-2 rounded-xl border border-[#38BDF8]/40 bg-[#1C2331] px-3 py-2 text-xs text-[#F8FAFC] hover:border-[#38BDF8]"
+                >
+                  <Tv className="h-3.5 w-3.5 text-[#38BDF8]" />
+                  <span>
+                    {dev.name} ({dev.host}:{dev.port})
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Manual Pair Form */}
+          <div className="space-y-2">
+            <p className="text-xs font-medium text-[#94A3B8]">
+              {t.resources.manualPairTitle}
+            </p>
+            <div className="grid gap-3 sm:grid-cols-4">
+              <input
+                type="text"
+                value={host}
+                onChange={(e) => setHost(e.target.value)}
+                placeholder={t.resources.hostPlaceholder}
+                className="rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+              />
+              <input
+                type="text"
+                value={port}
+                onChange={(e) => setPort(e.target.value)}
+                placeholder={t.resources.portPlaceholder}
+                className="rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+              />
+              <input
+                type="text"
+                maxLength={6}
+                value={pin}
+                onChange={(e) => setPin(e.target.value)}
+                placeholder={t.resources.pinPlaceholder}
+                className="rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm tracking-widest text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+              />
+              <button
+                type="button"
+                onClick={() => pairMutation.mutate()}
+                disabled={
+                  pairMutation.isPending || !host.trim() || !pin.trim()
+                }
+                className="flex items-center justify-center gap-2 rounded-xl bg-[#818CF8] px-4 py-2 text-sm font-semibold text-[#0B0E14] disabled:opacity-50"
+              >
+                <ShieldCheck className="h-4 w-4" />
+                <span>
+                  {pairMutation.isPending
+                    ? t.resources.pairing
+                    : t.resources.pairBtn}
+                </span>
+              </button>
+            </div>
           </div>
-        )}
-      </section>
+
+          {/* Paired Devices */}
+          <div className="space-y-2.5 pt-2">
+            <h3 className="text-sm font-semibold text-[#F8FAFC]">
+              {t.resources.pairedDevices}
+            </h3>
+            {pairedDevices.length === 0 ? (
+              <p className="text-xs text-[#94A3B8]">
+                {t.resources.noPairedDevices}
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {pairedDevices.map((dev) => (
+                  <div
+                    key={dev.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#283347] bg-[#1C2331] p-3.5"
+                  >
+                    <div>
+                      <p className="text-sm font-semibold text-[#F8FAFC]">
+                        {dev.name}
+                      </p>
+                      <p className="text-xs text-[#94A3B8]">
+                        {dev.host}:{dev.port} · {t.resources.lastSynced}{" "}
+                        {dev.lastSyncedAt
+                          ? formatTimestamp(dev.lastSyncedAt)
+                          : t.resources.never}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => syncMutation.mutate(dev.id)}
+                        disabled={syncMutation.isPending}
+                        className="flex items-center gap-1.5 rounded-xl bg-[#38BDF8] px-3.5 py-2 text-xs font-semibold text-[#0B0E14] disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${
+                            syncMutation.isPending ? "animate-spin" : ""
+                          }`}
+                        />
+                        <span>
+                          {syncMutation.isPending
+                            ? t.resources.syncing
+                            : t.resources.syncNow}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeDeviceMutation.mutate(dev.id)}
+                        className="rounded-xl border border-[#283347] bg-[#141923] p-2 text-rose-400 hover:bg-rose-500/15"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Send Source URL to TV */}
+          <div className="space-y-2 border-t border-[#283347] pt-4">
+            <p className="text-xs font-medium text-[#94A3B8]">
+              {t.resources.sendUrlTitle}
+            </p>
+            <div className="flex gap-2">
+              <input
+                type="url"
+                value={sendUrl}
+                onChange={(e) => setSendUrl(e.target.value)}
+                placeholder="https://..."
+                className="min-w-0 flex-1 rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+              />
+              <button
+                type="button"
+                onClick={() => sendUrlMutation.mutate()}
+                disabled={
+                  sendUrlMutation.isPending ||
+                  !sendUrl.trim() ||
+                  (!host.trim() && pairedDevices.length === 0)
+                }
+                className="flex shrink-0 items-center gap-1.5 rounded-xl border border-[#283347] bg-[#1C2331] px-4 py-2 text-xs font-semibold text-[#F8FAFC] hover:border-[#38BDF8] disabled:opacity-50"
+              >
+                <Send className="h-3.5 w-3.5 text-[#38BDF8]" />
+                <span>{t.resources.sendUrlBtn}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Status / SyncSummary Feedback */}
+          {tvStatus && (
+            <p className="text-xs font-medium text-[#38BDF8]">{tvStatus}</p>
+          )}
+          {syncSummary && (
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-300">
+              <span className="font-semibold">{t.resources.syncResult}:</span>{" "}
+              ↑ {syncSummary.pushedSources} kaynak, ↓ {syncSummary.pulledSources}{" "}
+              kaynak, ⏱ {syncSummary.mergedProgress} ilerleme, ★{" "}
+              {syncSummary.mergedWatchlist} izleme listesi
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }

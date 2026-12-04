@@ -30,6 +30,9 @@ interface WatchlistDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: WatchlistEntity)
 
+    @Query("UPDATE watchlist SET cachedReleasedEpisodesJson = :json WHERE keyId = :keyId")
+    suspend fun updateCachedReleasedEpisodes(keyId: String, json: String)
+
     @Query("DELETE FROM watchlist WHERE keyId = :keyId")
     suspend fun deleteByKey(keyId: String)
 

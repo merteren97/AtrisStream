@@ -43,6 +43,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -61,6 +62,8 @@ import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.core.model.PlayerLaunchArgs
 import com.atrishub.atrisstream.core.model.WatchProgress
 import com.atrishub.atrisstream.core.model.WatchlistItem
+import com.atrishub.atrisstream.util.formatNewEpisodeBadge
+import com.atrishub.atrisstream.util.formatWatchedSubtitle
 import com.atrishub.atrisstream.ui.theme.AtrisColors
 import com.atrishub.atrisstream.ui.theme.TvErrorBanner
 import com.atrishub.atrisstream.ui.theme.TvFilterChip
@@ -477,16 +480,10 @@ private fun NewEpisodesWatchlistRow(
                 key = { "new_ep_${it.sourceId}_${it.type.name}_${it.mediaId}" },
                 contentType = { "new_episode_watchlist_card" }
             ) { item ->
-                val newBadge = when {
-                    item.latestAvailableSeason != null && item.latestAvailableEpisode != null ->
-                        stringResource(R.string.watchlist_badge_new_se, item.latestAvailableSeason!!, item.latestAvailableEpisode!!)
-                    item.latestAvailableEpisode != null ->
-                        stringResource(R.string.watchlist_badge_new_ep, item.latestAvailableEpisode!!)
-                    else -> stringResource(R.string.watchlist_filter_new)
-                }
-                val subtitle = item.lastWatchedEpisode?.let { ep ->
-                    stringResource(R.string.watchlist_watched_ep, ep)
-                } ?: item.type.name
+                val isEnglish = LocalConfiguration.current.locales[0]?.language == "en"
+                val newLabel = stringResource(R.string.watchlist_filter_new)
+                val newBadge = formatNewEpisodeBadge(item, newLabel, isEnglish)
+                val subtitle = formatWatchedSubtitle(item, isEnglish) ?: item.type.name
                 val card = remember(item, subtitle) {
                     MediaCard(
                         id = item.mediaId,

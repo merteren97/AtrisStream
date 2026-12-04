@@ -2,10 +2,14 @@ package com.atrishub.atrisstream.core.database.repository
 
 import com.atrishub.atrisstream.core.database.AtrisDatabase
 import com.atrishub.atrisstream.core.database.entity.WatchProgressEntity
+import com.atrishub.atrisstream.core.database.entity.WatchlistEntity
+import com.atrishub.atrisstream.core.database.mapper.decodeCachedReleasedPairs
+import com.atrishub.atrisstream.core.database.mapper.encodeCachedReleasedPairs
 import com.atrishub.atrisstream.core.database.mapper.toEntity
 import com.atrishub.atrisstream.core.database.mapper.toModel
 import com.atrishub.atrisstream.core.model.InstalledSource
 import com.atrishub.atrisstream.core.model.MediaType
+import com.atrishub.atrisstream.core.model.SourceRepository
 import com.atrishub.atrisstream.core.model.WatchProgress
 import com.atrishub.atrisstream.core.model.WatchProgressPolicy
 import com.atrishub.atrisstream.core.model.WatchlistItem
@@ -21,6 +25,7 @@ class AtrisRepository(
     private val database: AtrisDatabase
 ) {
     private val sourceDao = database.sourceDao()
+    private val sourceRepositoryDao = database.sourceRepositoryDao()
     private val watchProgressDao = database.watchProgressDao()
     private val watchlistDao = database.watchlistDao()
 
@@ -47,6 +52,35 @@ class AtrisRepository(
         sourceDao.deleteById(id)
     }
 
+    suspend fun deleteSourcesByRepoUrl(repoUrl: String) {
+        sourceDao.deleteByRepoUrl(repoUrl)
+    }
+
+    suspend fun getAllSources(): List<InstalledSource> =
+        sourceDao.getAll().map { it.toModel() }
+
+    // --- Source Repositories ---
+
+    fun observeSourceRepositories(): Flow<List<SourceRepository>> =
+        sourceRepositoryDao.observeAll().map { entities -> entities.map { it.toModel() } }
+
+    suspend fun getSourceRepositories(): List<SourceRepository> =
+        sourceRepositoryDao.getAll().map { it.toModel() }
+
+    suspend fun getSourceRepositoriesWithCache(): List<Pair<SourceRepository, String?>> =
+        sourceRepositoryDao.getAll().map { it.toModel() to it.cachedIndexJson }
+
+    suspend fun getSourceRepositoryByUrl(url: String): Pair<SourceRepository, String?>? =
+        sourceRepositoryDao.getByUrl(url)?.let { it.toModel() to it.cachedIndexJson }
+
+    suspend fun upsertSourceRepository(repo: SourceRepository, cachedIndexJson: String? = null) {
+        val existingCache = cachedIndexJson ?: sourceRepositoryDao.getByUrl(repo.url)?.cachedIndexJson
+        sourceRepositoryDao.upsert(repo.toEntity(cachedIndexJson = existingCache))
+    }
+
+    suspend fun deleteSourceRepository(url: String): Boolean =
+        sourceRepositoryDao.deleteByUrl(url) > 0
+
     // --- Watch Progress ---
 
     fun observeContinueWatching(limit: Int = 20): Flow<List<WatchProgress>> =
@@ -62,8 +96,10 @@ class AtrisRepository(
     suspend fun getAllWatchProgress(): List<WatchProgress> =
         watchProgressDao.getAll().map { it.toModel() }
 
-    suspend fun getLatestProgressForMedia(sourceId: String, mediaId: String): WatchProgress? =
-        watchProgressDao.getLatestProgressForMedia(sourceId, mediaId)?.toModel()
+    suspend fun getLatestProgressForMedia(sourceId: String, mediaId: String): WatchProgress? {
+        val all = watchProgressDao.getAllProgressForMedia(sourceId, mediaId).map { it.toModel() }
+        return WatchProgressPolicy.resolveResumeOrHighestCompleted(all)
+    }
 
     suspend fun getAllProgressForMedia(sourceId: String, mediaId: String): List<WatchProgress> =
         watchProgressDao.getAllProgressForMedia(sourceId, mediaId).map { it.toModel() }
@@ -79,14 +115,18 @@ class AtrisRepository(
         watchProgressDao.markCompleted(keyId, nowMs)
         val saved = watchlistDao.getByKey(sourceId, mediaId)
         if (saved != null) {
-            val updated = WatchlistTrackingPolicy.onEpisodeMarkedCompleted(
+            val allProgress = watchProgressDao.getAllProgressForMedia(sourceId, mediaId).map { it.toModel() }
+            val cachedPairs = decodeCachedReleasedPairs(saved.cachedReleasedEpisodesJson)
+            val updated = WatchlistTrackingPolicy.onEpisodeMarkedCompletedWithEpisodes(
                 item = saved.toModel(),
                 season = seasonNumber,
                 episode = episodeNumber,
                 releasedCount = null,
+                cachedReleased = cachedPairs,
+                progressList = allProgress,
                 nowMs = nowMs
             )
-            watchlistDao.upsert(updated.toEntity())
+            watchlistDao.upsert(updated.toEntity(saved.cachedReleasedEpisodesJson))
         }
     }
 
@@ -127,29 +167,29 @@ class AtrisRepository(
         }
         watchProgressDao.upsert(progress.toEntity())
 
-        if (completed) {
-            val saved = watchlistDao.getByKey(sourceId, mediaId)
-            if (saved != null) {
-                val updated = WatchlistTrackingPolicy.onEpisodeMarkedCompleted(
+        val saved = watchlistDao.getByKey(sourceId, mediaId)
+        if (saved != null) {
+            val allProgress = watchProgressDao.getAllProgressForMedia(sourceId, mediaId).map { it.toModel() }
+            val cachedPairs = decodeCachedReleasedPairs(saved.cachedReleasedEpisodesJson)
+            val updated = if (completed) {
+                WatchlistTrackingPolicy.onEpisodeMarkedCompletedWithEpisodes(
                     item = saved.toModel(),
                     season = seasonNumber,
                     episode = episodeNumber,
                     releasedCount = releasedCount,
+                    cachedReleased = cachedPairs,
+                    progressList = allProgress,
                     nowMs = nowMs
                 )
-                watchlistDao.upsert(updated.toEntity())
-            }
-        } else {
-            val saved = watchlistDao.getByKey(sourceId, mediaId)
-            if (saved != null) {
-                val remaining = watchProgressDao.getAllProgressForMedia(sourceId, mediaId).map { it.toModel() }
-                val updated = WatchlistTrackingPolicy.onEpisodeUnmarked(
+            } else {
+                WatchlistTrackingPolicy.onEpisodeUnmarkedWithEpisodes(
                     item = saved.toModel(),
-                    remainingProgress = remaining,
+                    remainingProgress = allProgress,
+                    cachedReleased = cachedPairs,
                     nowMs = nowMs
                 )
-                watchlistDao.upsert(updated.toEntity())
             }
+            watchlistDao.upsert(updated.toEntity(saved.cachedReleasedEpisodesJson))
         }
     }
 
@@ -166,14 +206,19 @@ class AtrisRepository(
         if (progress.isCompleted) {
             val saved = watchlistDao.getByKey(progress.sourceId, progress.mediaId)
             if (saved != null) {
-                val updated = WatchlistTrackingPolicy.onEpisodeMarkedCompleted(
+                val allProgress = watchProgressDao.getAllProgressForMedia(progress.sourceId, progress.mediaId)
+                    .map { it.toModel() }
+                val cachedPairs = decodeCachedReleasedPairs(saved.cachedReleasedEpisodesJson)
+                val updated = WatchlistTrackingPolicy.onEpisodeMarkedCompletedWithEpisodes(
                     item = saved.toModel(),
                     season = progress.seasonNumber,
                     episode = progress.episodeNumber,
                     releasedCount = null,
+                    cachedReleased = cachedPairs,
+                    progressList = allProgress,
                     nowMs = maxOf(progress.updatedAt, System.currentTimeMillis())
                 )
-                watchlistDao.upsert(updated.toEntity())
+                watchlistDao.upsert(updated.toEntity(saved.cachedReleasedEpisodesJson))
             }
         }
     }
@@ -203,7 +248,18 @@ class AtrisRepository(
         watchlistDao.getAll().map { it.toModel() }
 
     suspend fun upsertWatchlistItem(item: WatchlistItem) {
-        watchlistDao.upsert(item.toEntity())
+        val existing = watchlistDao.getByKey(item.sourceId, item.mediaId)
+        watchlistDao.upsert(item.toEntity(existing?.cachedReleasedEpisodesJson))
+    }
+
+    suspend fun saveWatchlistCachedEpisodes(sourceId: String, mediaId: String, pairs: List<Pair<Int, Int>>) {
+        val keyId = WatchlistEntity.buildKeyId(sourceId, mediaId)
+        watchlistDao.updateCachedReleasedEpisodes(keyId, encodeCachedReleasedPairs(pairs))
+    }
+
+    suspend fun getWatchlistCachedEpisodes(sourceId: String, mediaId: String): List<Pair<Int, Int>>? {
+        val existing = watchlistDao.getByKey(sourceId, mediaId) ?: return null
+        return decodeCachedReleasedPairs(existing.cachedReleasedEpisodesJson)
     }
 
     suspend fun removeFromWatchlist(sourceId: String, mediaId: String) {
