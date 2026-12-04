@@ -14,7 +14,7 @@ android {
         minSdk = 24
         targetSdk = 35
         versionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 1
-        versionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "0.1.4"
+        versionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "0.1.5"
     }
 
     val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
