@@ -153,12 +153,39 @@ pub struct MediaDetails {
     pub browser_playback_url: Option<String>,
 }
 
+fn default_stream_quality() -> String {
+    "Auto".to_string()
+}
+
+fn default_stream_format() -> StreamFormat {
+    StreamFormat::HLS
+}
+
+fn default_server_name() -> String {
+    "Default".to_string()
+}
+
+fn default_subtitle_format() -> SubtitleFormat {
+    SubtitleFormat::VTT
+}
+
+fn default_subtitle_language() -> String {
+    "und".to_string()
+}
+
+fn default_subtitle_label() -> String {
+    "Subtitle".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamSource {
     pub url: String,
+    #[serde(default = "default_stream_quality")]
     pub quality: String,
+    #[serde(default = "default_stream_format")]
     pub format: StreamFormat,
+    #[serde(default = "default_server_name")]
     pub server_name: String,
     #[serde(default)]
     pub audio_lang: Option<String>,
@@ -170,8 +197,11 @@ pub struct StreamSource {
 #[serde(rename_all = "camelCase")]
 pub struct SubtitleTrack {
     pub url: String,
+    #[serde(default = "default_subtitle_language")]
     pub language: String,
+    #[serde(default = "default_subtitle_label")]
     pub label: String,
+    #[serde(default = "default_subtitle_format")]
     pub format: SubtitleFormat,
     #[serde(default)]
     pub headers: HashMap<String, String>,
