@@ -786,7 +786,12 @@ pub async fn download_and_install_update(
     asset: UpdateAsset,
     target_version: String,
 ) -> Result<UpdateInstallOutcome, String> {
-    crate::updater::download_and_install_update(app_handle, asset, target_version).await
+    // Spawn on Tokio worker pool so WebView2's UI thread never constructs the updater future on its stack.
+    tauri::async_runtime::spawn(async move {
+        crate::updater::download_and_install_update(app_handle, asset, target_version).await
+    })
+    .await
+    .map_err(|e| format!("Update task failed unexpectedly: {e}"))?
 }
 
 #[tauri::command]
@@ -797,14 +802,19 @@ pub async fn push_update_to_tv(
     android_asset: UpdateAsset,
     target_version: String,
 ) -> Result<String, String> {
-    crate::updater::push_android_update_to_tv(
-        app_handle,
-        &state.storage,
-        &device_id,
-        android_asset,
-        target_version,
-    )
+    let storage = Arc::clone(&state.storage);
+    tauri::async_runtime::spawn(async move {
+        crate::updater::push_android_update_to_tv(
+            app_handle,
+            &storage,
+            &device_id,
+            android_asset,
+            target_version,
+        )
+        .await
+    })
     .await
+    .map_err(|e| format!("TV update push task failed unexpectedly: {e}"))?
 }
 
 #[tauri::command]
