@@ -86,6 +86,8 @@ pub struct UpdateProgressEvent {
     pub total_bytes: Option<u64>,
     pub percent: Option<f64>,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -483,7 +485,9 @@ async fn file_sha256_hex(path: &Path) -> Result<String, String> {
         .await
         .map_err(|e| format!("Failed to open file for SHA-256 check: {e}"))?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 65536];
+    // Heap-allocate the read buffer so the async state machine stays tiny and
+    // never triggers STATUS_STACK_OVERFLOW (0xc00000fd) on Windows MSVC UI/worker stacks.
+    let mut buf = vec![0u8; 65536];
     loop {
         let n = file
             .read(&mut buf)
@@ -499,6 +503,7 @@ async fn file_sha256_hex(path: &Path) -> Result<String, String> {
 
 fn emit_progress(
     app_handle: &AppHandle,
+    target: &str,
     stage: &str,
     downloaded_bytes: u64,
     total_bytes: Option<u64>,
@@ -515,6 +520,7 @@ fn emit_progress(
             total_bytes,
             percent,
             message: message.into(),
+            target: Some(target.to_string()),
         },
     );
 }
@@ -523,6 +529,7 @@ async fn download_and_verify_asset(
     app_handle: &AppHandle,
     asset: &UpdateAsset,
     current_version: &str,
+    target: &str,
 ) -> Result<(PathBuf, bool, String), String> {
     let validated_url = validate_download_url(&asset.url)?;
     let cache_dir = app_handle
@@ -539,7 +546,7 @@ async fn download_and_verify_asset(
 
     // Reuse cached file if it already exists and passes SHA-256 verification.
     if dest_path.exists() && !asset.sha256.trim().is_empty() {
-        if let Ok(existing_sha) = file_sha256_hex(&dest_path).await {
+        if let Ok(existing_sha) = Box::pin(file_sha256_hex(&dest_path)).await {
             if verify_sha256_hex(&existing_sha, &asset.sha256).is_ok() {
                 return Ok((dest_path, true, existing_sha));
             }
@@ -573,10 +580,13 @@ async fn download_and_verify_asset(
 
     let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
-    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut last_emit = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .unwrap_or_else(Instant::now);
 
     emit_progress(
         app_handle,
+        target,
         "downloading",
         0,
         total_bytes,
@@ -598,6 +608,7 @@ async fn download_and_verify_asset(
         if last_emit.elapsed() >= Duration::from_millis(120) {
             emit_progress(
                 app_handle,
+                target,
                 "downloading",
                 downloaded,
                 total_bytes,
@@ -614,6 +625,7 @@ async fn download_and_verify_asset(
 
     emit_progress(
         app_handle,
+        target,
         "verifying",
         downloaded,
         total_bytes,
@@ -624,7 +636,7 @@ async fn download_and_verify_asset(
     let has_expected_sha = !asset.sha256.trim().is_empty();
     if let Err(err) = verify_sha256_hex(&computed_sha, &asset.sha256) {
         let _ = tokio::fs::remove_file(&part_path).await;
-        emit_progress(app_handle, "error", downloaded, total_bytes, err.clone());
+        emit_progress(app_handle, target, "error", downloaded, total_bytes, err.clone());
         return Err(err);
     }
 
@@ -645,10 +657,12 @@ pub async fn download_and_install_update(
 ) -> Result<UpdateInstallOutcome, String> {
     let current_version = app_handle.package_info().version.to_string();
     let (dest_path, sha256_verified, _) =
-        download_and_verify_asset(&app_handle, &asset, &current_version).await?;
+        Box::pin(download_and_verify_asset(&app_handle, &asset, &current_version, "desktop"))
+            .await?;
 
     emit_progress(
         &app_handle,
+        "desktop",
         "installing",
         asset.size,
         Some(asset.size),
@@ -659,6 +673,7 @@ pub async fn download_and_install_update(
 
     emit_progress(
         &app_handle,
+        "desktop",
         "done",
         asset.size,
         Some(asset.size),
@@ -667,8 +682,11 @@ pub async fn download_and_install_update(
 
     if launched {
         let handle = app_handle.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_millis(600)).await;
+            if let Some(state) = handle.try_state::<crate::state::AppState>() {
+                let _ = state.mpv.stop();
+            }
             handle.exit(0);
         });
     }
@@ -701,9 +719,36 @@ fn launch_installer(path: &Path) -> Result<bool, String> {
                 .spawn()
                 .map_err(|e| format!("Failed to launch MSI installer: {e}"))?;
         } else {
-            std::process::Command::new(path)
-                .spawn()
-                .map_err(|e| format!("Failed to launch installer: {e}"))?;
+            match std::process::Command::new(path).spawn() {
+                Ok(_) => {}
+                Err(err) if err.raw_os_error() == Some(740) => {
+                    // ERROR_ELEVATION_REQUIRED: delegate to ShellExecuteW so Windows prompts UAC cleanly.
+                    use std::ffi::OsStr;
+                    use std::os::windows::ffi::OsStrExt;
+                    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+                    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+                    let op: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+                    let target: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+                    let res = unsafe {
+                        ShellExecuteW(
+                            std::ptr::null_mut(),
+                            op.as_ptr(),
+                            target.as_ptr(),
+                            std::ptr::null(),
+                            std::ptr::null(),
+                            SW_SHOWNORMAL,
+                        )
+                    };
+                    if (res as isize) <= 32 {
+                        return Err(format!(
+                            "Failed to launch elevated installer (ShellExecuteW code {})",
+                            res as isize
+                        ));
+                    }
+                }
+                Err(err) => return Err(format!("Failed to launch installer: {err}")),
+            }
         }
         return Ok(true);
     }
@@ -760,10 +805,12 @@ pub async fn push_android_update_to_tv(
 
     let current_version = app_handle.package_info().version.to_string();
     let (apk_path, _, computed_sha) =
-        download_and_verify_asset(&app_handle, &android_asset, &current_version).await?;
+        Box::pin(download_and_verify_asset(&app_handle, &android_asset, &current_version, "tv"))
+            .await?;
 
     emit_progress(
         &app_handle,
+        "tv",
         "pushing_tv",
         android_asset.size,
         Some(android_asset.size),
@@ -776,17 +823,18 @@ pub async fn push_android_update_to_tv(
         android_asset.sha256.trim().to_ascii_lowercase()
     };
 
-    let result = atris_sync::push_apk_update_to_tv(
+    let result = Box::pin(atris_sync::push_apk_update_to_tv(
         &device,
         &apk_path,
         &target_version,
         &effective_sha,
-    )
+    ))
     .await;
 
     match &result {
         Ok(msg) => emit_progress(
             &app_handle,
+            "tv",
             "done",
             android_asset.size,
             Some(android_asset.size),
@@ -794,6 +842,7 @@ pub async fn push_android_update_to_tv(
         ),
         Err(err) => emit_progress(
             &app_handle,
+            "tv",
             "error",
             android_asset.size,
             Some(android_asset.size),
@@ -904,5 +953,26 @@ mod tests {
         assert!(validate_download_url("https://evil.example.com/app.exe").is_err());
         assert!(validate_download_url("https://notgithub.com/app.exe").is_err());
         assert!(validate_download_url("file:///C:/temp/app.exe").is_err());
+    }
+
+    #[tokio::test]
+    async fn file_sha256_hex_uses_heap_buffer_and_keeps_future_small() {
+        let path = std::env::temp_dir().join(format!(
+            "atris_updater_sha_test_{}.bin",
+            std::process::id()
+        ));
+        let payload = b"atrisstream-updater-stack-safety-check";
+        tokio::fs::write(&path, payload).await.unwrap();
+
+        let fut = file_sha256_hex(&path);
+        let fut_size = std::mem::size_of_val(&fut);
+        assert!(
+            fut_size <= 4096,
+            "file_sha256_hex future grew too large ({fut_size} bytes); keep read buffer on heap to avoid Windows 0xc00000fd stack overflow"
+        );
+
+        let actual = fut.await.expect("sha256 should succeed");
+        let _ = tokio::fs::remove_file(&path).await;
+        assert_eq!(actual, compute_sha256_hex(payload));
     }
 }

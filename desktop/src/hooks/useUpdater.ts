@@ -87,6 +87,9 @@ export const useUpdaterStore = create<UpdaterStore>((set, get) => ({
   },
 
   setProgress: (event) => {
+    if (event.target === "tv" || event.stage === "pushing_tv") {
+      return;
+    }
     const nextStatus: UpdaterStatus =
       event.stage === "downloading"
         ? "downloading"

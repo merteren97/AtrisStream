@@ -298,6 +298,7 @@ export interface UpdateProgressEvent {
   totalBytes?: number | null;
   percent?: number | null;
   message: string;
+  target?: "desktop" | "tv" | string | null;
 }
 
 export interface UpdateInstallOutcome {

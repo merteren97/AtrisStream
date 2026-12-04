@@ -17,6 +17,8 @@ fn main() {
             "cargo:rustc-link-arg=/MANIFESTINPUT:{}",
             manifest_path.display()
         );
+        // Reserve 8 MiB stack on Windows MSVC binaries (default is 1 MiB, tight under WebView2 + Tauri IPC).
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     } else {
         tauri_build::build();
     }
