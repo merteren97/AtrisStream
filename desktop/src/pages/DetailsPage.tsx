@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -6,22 +6,28 @@ import {
   BookmarkCheck,
   CheckCircle2,
   Clock,
+  ExternalLink,
+  Globe,
   Play,
   Star,
 } from "lucide-react";
 import { usePreferences } from "../hooks/usePreferences";
+import { formatEpisodeTag } from "../lib/episodeFormat";
 import { api } from "../lib/tauri";
 import { useAppStore } from "../store/appStore";
 import type { Episode, WatchProgress } from "../types/models";
 
 export function DetailsPage() {
-  const { t } = usePreferences();
+  const { prefs, t } = usePreferences();
   const queryClient = useQueryClient();
   const target = useAppStore((s) => s.detailsTarget);
   const goBack = useAppStore((s) => s.goBackFromDetails);
   const openPlayer = useAppStore((s) => s.openPlayer);
 
   const [selectedSeason, setSelectedSeason] = useState<number>(1);
+  const initializedSeasonKeyRef = useRef<string | null>(null);
+  const [browserError, setBrowserError] = useState<string | null>(null);
+  const [openingBrowser, setOpeningBrowser] = useState(false);
 
   const { data: details, isLoading } = useQuery({
     queryKey: ["details", target?.sourceId, target?.mediaId, target?.mediaType],
@@ -30,7 +36,7 @@ export function DetailsPage() {
     enabled: Boolean(target),
   });
 
-  const { data: allProgress = [] } = useQuery({
+  const { data: allProgress = [], isLoading: isLoadingProgress } = useQuery({
     queryKey: ["allProgress", target?.sourceId, target?.mediaId],
     queryFn: () => api.getAllProgress(target!.sourceId, target!.mediaId),
     enabled: Boolean(target),
@@ -48,13 +54,55 @@ export function DetailsPage() {
     enabled: Boolean(target),
   });
 
-  useEffect(() => {
-    if (details?.seasons?.length) {
-      const preferredSeason =
-        latestProgress?.seasonNumber ?? details.seasons[0].seasonNumber;
-      setSelectedSeason(preferredSeason);
+  const highestCompleted = useMemo(() => {
+    let best: WatchProgress | null = null;
+    for (const p of allProgress) {
+      if (!p.isCompleted || p.episodeNumber == null) continue;
+      const s = p.seasonNumber ?? 1;
+      if (s <= 0) continue;
+      if (!best) {
+        best = p;
+      } else {
+        const bestS = best.seasonNumber ?? 1;
+        const bestE = best.episodeNumber ?? 0;
+        if (s > bestS || (s === bestS && p.episodeNumber > bestE)) {
+          best = p;
+        }
+      }
     }
-  }, [details, latestProgress?.seasonNumber]);
+    return best;
+  }, [allProgress]);
+
+  const activeResume = useMemo(() => {
+    let best: WatchProgress | null = null;
+    for (const p of allProgress) {
+      if (p.isCompleted || p.positionMs < 10_000) continue;
+      if (!best || p.updatedAt > best.updatedAt) {
+        best = p;
+      }
+    }
+    return best;
+  }, [allProgress]);
+
+  useEffect(() => {
+    if (!target || !details?.seasons?.length || isLoadingProgress) return;
+    const targetKey = `${target.sourceId}:${target.mediaId}`;
+    if (initializedSeasonKeyRef.current === targetKey) return;
+    initializedSeasonKeyRef.current = targetKey;
+
+    const firstNonZeroSeason =
+      details.seasons.find((s) => s.seasonNumber > 0)?.seasonNumber ??
+      details.seasons[0].seasonNumber;
+    const preferredSeason =
+      (activeResume?.seasonNumber && activeResume.seasonNumber > 0
+        ? activeResume.seasonNumber
+        : null) ??
+      (highestCompleted?.seasonNumber && highestCompleted.seasonNumber > 0
+        ? highestCompleted.seasonNumber
+        : null) ??
+      firstNonZeroSeason;
+    setSelectedSeason(preferredSeason);
+  }, [target, details, isLoadingProgress, activeResume, highestCompleted]);
 
   const currentSeasonObj = details?.seasons.find(
     (s) => s.seasonNumber === selectedSeason
@@ -85,6 +133,86 @@ export function DetailsPage() {
     );
   }, [details, selectedSeason, episodes]);
 
+  const anchorSeason = highestCompleted ? (highestCompleted.seasonNumber ?? 1) : null;
+  const anchorSeasonObj =
+    anchorSeason != null
+      ? details?.seasons.find((s) => s.seasonNumber === anchorSeason)
+      : undefined;
+
+  const { data: fetchedAnchorEpisodes = [] } = useQuery({
+    queryKey: ["episodes", target?.sourceId, target?.mediaId, anchorSeason],
+    queryFn: () =>
+      api.getEpisodes(target!.sourceId, target!.mediaId, anchorSeason!),
+    enabled:
+      Boolean(target) &&
+      Boolean(details) &&
+      anchorSeason != null &&
+      (anchorSeasonObj?.episodes.length ?? 0) === 0,
+  });
+
+  const anchorEpisodes: Episode[] = useMemo(() => {
+    if (anchorSeasonObj && anchorSeasonObj.episodes.length > 0) {
+      return anchorSeasonObj.episodes;
+    }
+    return fetchedAnchorEpisodes;
+  }, [anchorSeasonObj, fetchedAnchorEpisodes]);
+
+  const hasNextInAnchor = useMemo(() => {
+    if (!highestCompleted || anchorSeason == null) return false;
+    const we = highestCompleted.episodeNumber ?? 0;
+    return anchorEpisodes.some(
+      (e) =>
+        e.isReleased !== false &&
+        e.seasonNumber === anchorSeason &&
+        e.episodeNumber > we
+    );
+  }, [highestCompleted, anchorSeason, anchorEpisodes]);
+
+  const nextSeasonObj = useMemo(() => {
+    if (!details || anchorSeason == null) return undefined;
+    return details.seasons
+      .filter((s) => s.seasonNumber > anchorSeason)
+      .sort((a, b) => a.seasonNumber - b.seasonNumber)[0];
+  }, [details, anchorSeason]);
+
+  const nextSeasonNum = nextSeasonObj?.seasonNumber ?? null;
+
+  const { data: fetchedNextSeasonEpisodes = [] } = useQuery({
+    queryKey: ["episodes", target?.sourceId, target?.mediaId, nextSeasonNum],
+    queryFn: () =>
+      api.getEpisodes(target!.sourceId, target!.mediaId, nextSeasonNum!),
+    enabled:
+      Boolean(target) &&
+      Boolean(details) &&
+      Boolean(highestCompleted) &&
+      !hasNextInAnchor &&
+      nextSeasonNum != null &&
+      (nextSeasonObj?.episodes.length ?? 0) === 0,
+  });
+
+  const nextSeasonEpisodes: Episode[] = useMemo(() => {
+    if (nextSeasonObj && nextSeasonObj.episodes.length > 0) {
+      return nextSeasonObj.episodes;
+    }
+    return fetchedNextSeasonEpisodes;
+  }, [nextSeasonObj, fetchedNextSeasonEpisodes]);
+
+  const mergedEpisodesForPlayer = useMemo(() => {
+    const seen = new Set<string>();
+    const result: Episode[] = [];
+    for (const ep of [...allLoadedEpisodes, ...anchorEpisodes, ...nextSeasonEpisodes]) {
+      const key = `${ep.seasonNumber}_${ep.episodeNumber}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(ep);
+      }
+    }
+    result.sort(
+      (a, b) => a.seasonNumber - b.seasonNumber || a.episodeNumber - b.episodeNumber
+    );
+    return result;
+  }, [allLoadedEpisodes, anchorEpisodes, nextSeasonEpisodes]);
+
   const releasedEpisodeCount = useMemo(
     () => allLoadedEpisodes.filter((e) => e.isReleased !== false).length,
     [allLoadedEpisodes]
@@ -101,9 +229,9 @@ export function DetailsPage() {
         year: details!.year,
         rating: details!.rating,
         addedAt: Date.now(),
-        knownEpisodeCount: releasedEpisodeCount,
-        lastWatchedSeason: latestProgress?.seasonNumber ?? null,
-        lastWatchedEpisode: latestProgress?.episodeNumber ?? null,
+        knownEpisodeCount: 0,
+        lastWatchedSeason: highestCompleted?.seasonNumber ?? null,
+        lastWatchedEpisode: highestCompleted?.episodeNumber ?? null,
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -156,16 +284,12 @@ export function DetailsPage() {
     const isEpisodic = details.seasons.length > 0;
 
     if (!isEpisodic) {
-      if (
-        latestProgress &&
-        !latestProgress.isCompleted &&
-        latestProgress.positionMs >= 10_000
-      ) {
+      if (activeResume) {
         return {
           label: t.details.resume,
           seasonNumber: null,
           episodeNumber: null,
-          resumePositionMs: latestProgress.positionMs,
+          resumePositionMs: activeResume.positionMs,
         };
       }
       return {
@@ -176,49 +300,111 @@ export function DetailsPage() {
       };
     }
 
-    if (latestProgress) {
-      if (!latestProgress.isCompleted && latestProgress.positionMs >= 10_000) {
-        return {
-          label: `${t.details.resume} S${latestProgress.seasonNumber ?? 1} E${latestProgress.episodeNumber ?? 1}`,
-          seasonNumber: latestProgress.seasonNumber ?? 1,
-          episodeNumber: latestProgress.episodeNumber ?? 1,
-          resumePositionMs: latestProgress.positionMs,
-        };
-      }
-      if (latestProgress.isCompleted) {
-        const allEps = details.seasons.flatMap((s) => s.episodes);
-        const idx = allEps.findIndex(
-          (e) =>
-            e.seasonNumber === latestProgress.seasonNumber &&
-            e.episodeNumber === latestProgress.episodeNumber
-        );
-        const nextEp =
-          idx >= 0
-            ? allEps.slice(idx + 1).find((e) => e.isReleased !== false)
-            : undefined;
-        if (nextEp) {
-          return {
-            label: `${t.details.nextEpisode} S${nextEp.seasonNumber} E${nextEp.episodeNumber}`,
-            seasonNumber: nextEp.seasonNumber,
-            episodeNumber: nextEp.episodeNumber,
-            resumePositionMs: 0,
-          };
-        }
-      }
+    if (activeResume) {
+      const tag = formatEpisodeTag(
+        activeResume.seasonNumber,
+        activeResume.episodeNumber,
+        details.type,
+        prefs.language
+      );
+      return {
+        label: tag ? `${t.details.resume} ${tag}` : t.details.resume,
+        seasonNumber: activeResume.seasonNumber ?? 1,
+        episodeNumber: activeResume.episodeNumber ?? 1,
+        resumePositionMs: activeResume.positionMs,
+      };
     }
 
-    const firstEp =
-      details.seasons[0]?.episodes.find((e) => e.isReleased !== false) ??
-      episodes.find((e) => e.isReleased !== false);
+    if (highestCompleted) {
+      const ws = highestCompleted.seasonNumber ?? 1;
+      const we = highestCompleted.episodeNumber ?? 0;
+      const candidateEps = [...anchorEpisodes, ...nextSeasonEpisodes]
+        .filter((e) => e.isReleased !== false && e.seasonNumber > 0)
+        .sort((a, b) =>
+          a.seasonNumber !== b.seasonNumber
+            ? a.seasonNumber - b.seasonNumber
+            : a.episodeNumber - b.episodeNumber
+        );
+      const nextEp = candidateEps.find(
+        (e) =>
+          e.seasonNumber > ws || (e.seasonNumber === ws && e.episodeNumber > we)
+      );
+      if (nextEp) {
+        const tag = formatEpisodeTag(
+          nextEp.seasonNumber,
+          nextEp.episodeNumber,
+          details.type,
+          prefs.language
+        );
+        return {
+          label: tag ? `${t.details.nextEpisode} ${tag}` : t.details.nextEpisode,
+          seasonNumber: nextEp.seasonNumber,
+          episodeNumber: nextEp.episodeNumber,
+          resumePositionMs: 0,
+        };
+      }
+      return {
+        label: t.details.caughtUp,
+        seasonNumber: ws,
+        episodeNumber: we,
+        resumePositionMs: 0,
+      };
+    }
+
+    const firstSeasonObj =
+      details.seasons.find((s) => s.seasonNumber > 0) ?? details.seasons[0];
+    const firstSeasonPool =
+      (firstSeasonObj?.episodes.length ?? 0) > 0
+        ? firstSeasonObj!.episodes
+        : selectedSeason === firstSeasonObj?.seasonNumber
+          ? episodes
+          : [];
+    const firstEp = firstSeasonPool.find((e) => e.isReleased !== false);
+    const firstTag = firstEp
+      ? formatEpisodeTag(
+          firstEp.seasonNumber,
+          firstEp.episodeNumber,
+          details.type,
+          prefs.language
+        )
+      : null;
     return {
-      label: firstEp
-        ? `${t.details.play} S${firstEp.seasonNumber} E${firstEp.episodeNumber}`
-        : t.details.play,
-      seasonNumber: firstEp?.seasonNumber ?? 1,
+      label: firstTag ? `${t.details.play} ${firstTag}` : t.details.play,
+      seasonNumber: firstEp?.seasonNumber ?? firstSeasonObj?.seasonNumber ?? 1,
       episodeNumber: firstEp?.episodeNumber ?? 1,
       resumePositionMs: 0,
     };
-  }, [details, latestProgress, episodes, t]);
+  }, [
+    details,
+    activeResume,
+    highestCompleted,
+    anchorEpisodes,
+    nextSeasonEpisodes,
+    selectedSeason,
+    episodes,
+    prefs.language,
+    t,
+  ]);
+
+  const browserPlaybackUrl = details?.browserPlaybackUrl?.trim() || null;
+  const hasValidBrowserPlayback = Boolean(
+    browserPlaybackUrl && browserPlaybackUrl.startsWith("https://")
+  );
+  const isPreviewBrowserOnly =
+    Boolean(details) && details!.seasons.length === 0 && hasValidBrowserPlayback;
+
+  const handleWatchInBrowser = async () => {
+    if (!browserPlaybackUrl || !hasValidBrowserPlayback) return;
+    setBrowserError(null);
+    setOpeningBrowser(true);
+    try {
+      await api.openExternalUrl(browserPlaybackUrl);
+    } catch (err) {
+      setBrowserError(`${t.details.browserOpenError}: ${String(err)}`);
+    } finally {
+      setOpeningBrowser(false);
+    }
+  };
 
   if (!target) return null;
 
@@ -305,7 +491,7 @@ export function DetailsPage() {
 
             {/* Primary Actions */}
             <div className="flex flex-wrap items-center gap-3 pt-2">
-              {smartCta && (
+              {smartCta && !isPreviewBrowserOnly && (
                 <button
                   onClick={() =>
                     openPlayer({
@@ -317,13 +503,30 @@ export function DetailsPage() {
                       seasonNumber: smartCta.seasonNumber,
                       episodeNumber: smartCta.episodeNumber,
                       resumePositionMs: smartCta.resumePositionMs,
-                      episodes: allLoadedEpisodes,
+                      episodes: mergedEpisodesForPlayer,
+                      seasons: details.seasons,
                     })
                   }
                   className="flex items-center gap-2 rounded-xl bg-[#38BDF8] px-6 py-2.5 text-sm font-semibold text-[#0B0E14] shadow-lg shadow-[#38BDF8]/25 transition-transform hover:scale-[1.02]"
                 >
                   <Play className="h-4 w-4 fill-current" />
                   <span>{smartCta.label}</span>
+                </button>
+              )}
+
+              {hasValidBrowserPlayback && (
+                <button
+                  type="button"
+                  onClick={handleWatchInBrowser}
+                  disabled={openingBrowser}
+                  className={
+                    isPreviewBrowserOnly
+                      ? "flex items-center gap-2 rounded-xl bg-[#38BDF8] px-6 py-2.5 text-sm font-semibold text-[#0B0E14] shadow-lg shadow-[#38BDF8]/25 transition-transform hover:scale-[1.02] disabled:opacity-50"
+                      : "flex items-center gap-2 rounded-xl border border-[#38BDF8]/50 bg-[#38BDF8]/15 px-5 py-2.5 text-sm font-semibold text-[#38BDF8] transition-colors hover:bg-[#38BDF8]/25 disabled:opacity-50"
+                  }
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  <span>{t.details.watchInBrowser}</span>
                 </button>
               )}
 
@@ -362,6 +565,18 @@ export function DetailsPage() {
                 </span>
               </button>
             </div>
+
+            {hasValidBrowserPlayback && (
+              <div className="space-y-1.5 pt-1">
+                <div className="inline-flex items-center gap-2 rounded-full border border-[#38BDF8]/25 bg-[#1C2331]/80 px-3 py-1 text-xs text-[#94A3B8]">
+                  <Globe className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" />
+                  <span>{t.details.browserPreviewNotice}</span>
+                </div>
+                {browserError && (
+                  <p className="text-xs text-rose-400">{browserError}</p>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -410,7 +625,8 @@ export function DetailsPage() {
                   episodeTitle: ep.title,
                   // Replaying a completed episode starts from 0ms
                   resumePositionMs: isCompleted ? 0 : (prog?.positionMs ?? 0),
-                  episodes: allLoadedEpisodes,
+                  episodes: mergedEpisodesForPlayer,
+                  seasons: details.seasons,
                 });
               };
 

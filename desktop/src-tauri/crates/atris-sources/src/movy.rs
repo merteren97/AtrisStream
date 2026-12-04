@@ -253,6 +253,7 @@ impl MovyProvider {
                     cast,
                     runtime_minutes,
                     seasons,
+                    browser_playback_url: None,
                 });
             }
         }
@@ -315,6 +316,7 @@ impl MovyProvider {
             cast: Vec::new(),
             runtime_minutes: json_i32(details, "duration"),
             seasons,
+            browser_playback_url: None,
         })
     }
 
@@ -384,6 +386,7 @@ impl MovyProvider {
             cast: Vec::new(),
             runtime_minutes: None,
             seasons,
+            browser_playback_url: None,
         })
     }
 

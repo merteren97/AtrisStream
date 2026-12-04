@@ -258,6 +258,7 @@ pub fn parse_reanime_details(root: &Value, id: &str, episodes: Vec<Episode>) -> 
         cast: Vec::new(),
         runtime_minutes: int_field(info, &["duration", "episode_duration", "episodeDuration"]),
         seasons,
+        browser_playback_url: None,
     }
 }
 

@@ -149,6 +149,8 @@ pub struct MediaDetails {
     pub runtime_minutes: Option<i32>,
     #[serde(default)]
     pub seasons: Vec<Season>,
+    #[serde(default)]
+    pub browser_playback_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -218,6 +220,78 @@ pub struct InstalledSource {
     #[serde(default)]
     pub raw_config: Option<String>,
     pub added_at: i64,
+    #[serde(default)]
+    pub repo_url: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub playback_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceRepository {
+    pub url: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub homepage: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    pub added_at: i64,
+    pub last_synced_at: i64,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RepoSourceInstallState {
+    NotInstalled,
+    Installed,
+    UpdateAvailable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoCatalogSource {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    pub version: String,
+    pub driver_type: SourceDriverType,
+    pub manifest_url: String,
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub supported_types: Vec<MediaType>,
+    #[serde(default)]
+    pub languages: Vec<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub playback_mode: Option<String>,
+    #[serde(default)]
+    pub min_app_version: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    pub install_state: RepoSourceInstallState,
+    #[serde(default)]
+    pub installed_version: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceRepositoryView {
+    pub repository: SourceRepository,
+    pub sources: Vec<RepoCatalogSource>,
+    pub update_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -287,6 +361,8 @@ pub struct WatchlistItem {
     #[serde(default)]
     pub has_new_episode: bool,
     #[serde(default)]
+    pub unwatched_ahead_count: i32,
+    #[serde(default)]
     pub last_checked_at: i64,
 }
 
@@ -325,7 +401,7 @@ pub struct AppPreferences {
     pub primary_tv_source_id: String,
     #[serde(default = "default_primary_anime_source_id")]
     pub primary_anime_source_id: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub track_series_new_episodes: bool,
 }
 
@@ -341,7 +417,7 @@ impl Default for AppPreferences {
             primary_movie_source_id: default_primary_movie_source_id(),
             primary_tv_source_id: default_primary_tv_source_id(),
             primary_anime_source_id: default_primary_anime_source_id(),
-            track_series_new_episodes: false,
+            track_series_new_episodes: true,
         }
     }
 }
@@ -376,6 +452,8 @@ pub struct SyncPayload {
     pub watch_progress: Vec<WatchProgress>,
     #[serde(default)]
     pub watchlist: Vec<WatchlistItem>,
+    #[serde(default)]
+    pub repositories: Vec<SourceRepository>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -450,9 +528,80 @@ mod tests {
         assert_eq!(prefs.subtitle_appearance.text_color_argb, 0xFFFFFFFF);
         assert_eq!(prefs.subtitle_appearance.background_color_argb, 0x80000000);
         assert_eq!(prefs.subtitle_appearance.edge_type, 1);
+        assert!(prefs.track_series_new_episodes);
 
         let json = serde_json::to_string(&prefs).unwrap();
         let decoded: AppPreferences = serde_json::from_str(&json).unwrap();
         assert_eq!(prefs, decoded);
+
+        // Legacy AppPreferences JSON without trackSeriesNewEpisodes defaults to true
+        let legacy_prefs_json = r#"{
+            "playerEngine": "libmpv",
+            "hardwareDecoding": true,
+            "preferredQuality": "Auto",
+            "preferredSubtitleLang": "tr",
+            "language": "tr",
+            "subtitleAppearance": {
+                "fontSizeSp": 20.0,
+                "textColorArgb": 4294967295,
+                "backgroundColorArgb": 2147483648,
+                "edgeType": 1
+            }
+        }"#;
+        let decoded_legacy: AppPreferences = serde_json::from_str(legacy_prefs_json).unwrap();
+        assert!(decoded_legacy.track_series_new_episodes);
+    }
+
+    #[test]
+    fn watchlist_item_backward_compatible_json_defaults_unwatched_ahead_count() {
+        let legacy_json = r#"{
+            "mediaId": "1396",
+            "sourceId": "builtin_movy_sx",
+            "type": "TV",
+            "title": "Breaking Bad",
+            "addedAt": 1000,
+            "knownEpisodeCount": 62,
+            "hasNewEpisode": false,
+            "lastCheckedAt": 2000
+        }"#;
+        let item: WatchlistItem = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(item.unwatched_ahead_count, 0);
+        assert_eq!(item.known_episode_count, 62);
+    }
+
+    #[test]
+    fn media_details_deserializes_browser_playback_url() {
+        let json = r#"{
+            "id": "tt1234",
+            "sourceId": "test_src",
+            "title": "Browser Movie",
+            "type": "MOVIE",
+            "browserPlaybackUrl": "https://example.com/watch/tt1234"
+        }"#;
+        let details: MediaDetails = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            details.browser_playback_url.as_deref(),
+            Some("https://example.com/watch/tt1234")
+        );
+
+        let legacy_json = r#"{
+            "id": "tt1234",
+            "sourceId": "test_src",
+            "title": "Legacy Movie",
+            "type": "MOVIE"
+        }"#;
+        let legacy: MediaDetails = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.browser_playback_url, None);
+    }
+
+    #[test]
+    fn sync_payload_backward_compatible_without_repositories() {
+        let legacy_sync_json = r#"{
+            "sources": [],
+            "watchProgress": [],
+            "watchlist": []
+        }"#;
+        let payload: SyncPayload = serde_json::from_str(legacy_sync_json).unwrap();
+        assert!(payload.repositories.is_empty());
     }
 }

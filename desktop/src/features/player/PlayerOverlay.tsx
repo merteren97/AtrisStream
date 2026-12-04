@@ -277,8 +277,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     closePlayer();
   }, [closePlayer, persistProgress, useLibmpv]);
 
-  // Next episode resolution
-  const nextEpisode = useMemo(() => {
+  // Next episode resolution (supports cross-season rollover)
+  const nextInSession = useMemo(() => {
     if (!session.episodes?.length || session.episodeNumber == null) return null;
     const idx = session.episodes.findIndex(
       (e) =>
@@ -293,6 +293,55 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     }
     return null;
   }, [session.episodes, session.seasonNumber, session.episodeNumber]);
+
+  const nextSeasonNumber = useMemo(() => {
+    if (!session.seasons?.length || session.seasonNumber == null) return null;
+    const current = session.seasonNumber;
+    const next = session.seasons
+      .filter((s) => s.seasonNumber > current)
+      .sort((a, b) => a.seasonNumber - b.seasonNumber)[0];
+    return next?.seasonNumber ?? null;
+  }, [session.seasons, session.seasonNumber]);
+
+  const nextSeasonObj = useMemo(
+    () =>
+      nextSeasonNumber != null
+        ? session.seasons?.find((s) => s.seasonNumber === nextSeasonNumber)
+        : undefined,
+    [session.seasons, nextSeasonNumber]
+  );
+
+  const { data: fetchedNextSeasonEpisodes = [] } = useQuery({
+    queryKey: ["episodes", session.sourceId, session.mediaId, nextSeasonNumber],
+    queryFn: () =>
+      api.getEpisodes(session.sourceId, session.mediaId, nextSeasonNumber!),
+    enabled:
+      !nextInSession &&
+      nextSeasonNumber != null &&
+      (nextSeasonObj?.episodes.length ?? 0) === 0,
+  });
+
+  const nextSeasonEpisodes = useMemo(() => {
+    if (nextSeasonObj && nextSeasonObj.episodes.length > 0) {
+      return nextSeasonObj.episodes;
+    }
+    return fetchedNextSeasonEpisodes;
+  }, [nextSeasonObj, fetchedNextSeasonEpisodes]);
+
+  const nextEpisode = useMemo(() => {
+    if (nextInSession) return nextInSession;
+    return nextSeasonEpisodes.find((e) => e.isReleased !== false) ?? null;
+  }, [nextInSession, nextSeasonEpisodes]);
+
+  const mergedEpisodes = useMemo(() => {
+    const base = session.episodes ?? [];
+    if (nextSeasonEpisodes.length === 0) return base;
+    const seen = new Set(base.map((e) => `${e.seasonNumber}_${e.episodeNumber}`));
+    const additions = nextSeasonEpisodes.filter(
+      (e) => !seen.has(`${e.seasonNumber}_${e.episodeNumber}`)
+    );
+    return additions.length > 0 ? [...base, ...additions] : base;
+  }, [session.episodes, nextSeasonEpisodes]);
 
   const handleNextEpisode = useCallback(async () => {
     if (!nextEpisode) return;
@@ -325,8 +374,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       episodeNumber: nextEpisode.episodeNumber,
       episodeTitle: nextEpisode.title,
       resumePositionMs: 0,
+      episodes: mergedEpisodes,
     });
-  }, [nextEpisode, openPlayer, queryClient, session, useLibmpv]);
+  }, [mergedEpisodes, nextEpisode, openPlayer, queryClient, session, useLibmpv]);
 
   const allSubtitlesRef = useRef(allSubtitles);
   allSubtitlesRef.current = allSubtitles;

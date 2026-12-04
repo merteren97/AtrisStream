@@ -14,6 +14,7 @@ import type {
   PairedDevice,
   PlayerCapabilities,
   SourceHealthResult,
+  SourceRepositoryView,
   SourceSearchResult,
   StreamResult,
   SubtitleAppearance,
@@ -37,6 +38,35 @@ export const api = {
     invoke<void>("set_source_enabled", { id, enabled }),
   removeSource: (id: string) => invoke<boolean>("remove_source", { id }),
   testSource: (id: string) => invoke<SourceHealthResult>("test_source", { id }),
+
+  // Source Repositories & External URL
+  getSourceRepositories: () =>
+    invoke<SourceRepositoryView[]>("get_source_repositories"),
+  addSourceRepository: (url: string) =>
+    invoke<SourceRepositoryView>("add_source_repository", { url }),
+  refreshSourceRepository: (url: string) =>
+    invoke<SourceRepositoryView>("refresh_source_repository", { url }),
+  refreshAllSourceRepositories: () =>
+    invoke<SourceRepositoryView[]>("refresh_all_source_repositories"),
+  removeSourceRepository: (url: string, removeInstalledSources: boolean) =>
+    invoke<boolean>("remove_source_repository", {
+      url,
+      removeInstalledSources,
+    }),
+  installSourceFromRepo: (repoUrl: string, sourceId: string) =>
+    invoke<InstalledSource>("install_source_from_repo", {
+      repoUrl,
+      sourceId,
+    }),
+  updateSourceFromRepo: (repoUrl: string, sourceId: string) =>
+    invoke<InstalledSource>("update_source_from_repo", {
+      repoUrl,
+      sourceId,
+    }),
+  updateAllSourcesFromRepo: (repoUrl: string) =>
+    invoke<InstalledSource[]>("update_all_sources_from_repo", { repoUrl }),
+  openExternalUrl: (url: string) =>
+    invoke<void>("open_external_url", { url }),
 
   // Media Catalog
   getHome: (sourceId?: string) =>

@@ -7,6 +7,7 @@ import com.atrishub.atrisstream.core.database.AtrisDatabase
 import com.atrishub.atrisstream.core.database.repository.AtrisRepository
 import com.atrishub.atrisstream.core.model.InstalledSource
 import com.atrishub.atrisstream.core.model.MediaType
+import com.atrishub.atrisstream.core.model.SourceRepository
 import com.atrishub.atrisstream.core.model.WatchProgress
 import com.atrishub.atrisstream.core.model.WatchlistItem
 import com.atrishub.atrisstream.core.sourceengine.SourceManager
@@ -44,7 +45,8 @@ import java.util.concurrent.ConcurrentHashMap
 data class SyncPayload(
     val sources: List<InstalledSource> = emptyList(),
     val watchProgress: List<WatchProgress> = emptyList(),
-    val watchlist: List<WatchlistItem> = emptyList()
+    val watchlist: List<WatchlistItem> = emptyList(),
+    val repositories: List<SourceRepository> = emptyList()
 )
 
 @Serializable
@@ -149,7 +151,12 @@ object LanSyncMerger {
             if (candidate.isBuiltIn) continue
             val existing = byId[candidate.id]
             if (existing?.isBuiltIn == true) continue
-            val shouldTakeIncoming = existing == null || candidate.addedAt > existing.addedAt
+            val shouldTakeIncoming = when {
+                existing == null -> true
+                candidate.addedAt > existing.addedAt -> true
+                SourceManager.compareSemver(candidate.version, existing.version) > 0 -> true
+                else -> false
+            }
             if (shouldTakeIncoming) {
                 byId[candidate.id] = candidate
                 toUpsert += candidate
@@ -170,7 +177,8 @@ object LanSyncMerger {
             byKey[WatchlistKey(item.sourceId, item.mediaId)] = item
         }
         val toUpsert = mutableListOf<WatchlistItem>()
-        for (candidate in incoming) {
+        for (rawCandidate in incoming) {
+            val candidate = sanitizeWatchlistCandidate(rawCandidate)
             val key = WatchlistKey(candidate.sourceId, candidate.mediaId)
             val existing = byKey[key]
             val shouldTakeIncoming = existing == null ||
@@ -184,6 +192,47 @@ object LanSyncMerger {
         return MergeOutcome(
             toUpsert = toUpsert,
             merged = byKey.values.toList()
+        )
+    }
+
+    private fun sanitizeWatchlistCandidate(item: WatchlistItem): WatchlistItem {
+        val isPremiereS1E1 = item.latestAvailableSeason == 1 && item.latestAvailableEpisode == 1
+        if (item.lastWatchedEpisode == null &&
+            item.hasNewEpisode &&
+            (item.lastCheckedAt == 0L || (item.knownEpisodeCount > 0 && !isPremiereS1E1))
+        ) {
+            return item.copy(
+                hasNewEpisode = false,
+                latestAvailableSeason = null,
+                latestAvailableEpisode = null,
+                unwatchedAheadCount = 0
+            )
+        }
+        return item
+    }
+
+    fun mergeRepositories(
+        local: List<SourceRepository>,
+        incoming: List<SourceRepository>
+    ): MergeOutcome<SourceRepository> {
+        val byUrl = LinkedHashMap<String, SourceRepository>()
+        for (repo in local) {
+            byUrl[repo.url] = repo
+        }
+        val toUpsert = mutableListOf<SourceRepository>()
+        for (candidate in incoming) {
+            val existing = byUrl[candidate.url]
+            val shouldTakeIncoming = existing == null ||
+                candidate.lastSyncedAt > existing.lastSyncedAt ||
+                (candidate.lastSyncedAt == existing.lastSyncedAt && candidate.addedAt > existing.addedAt)
+            if (shouldTakeIncoming) {
+                byUrl[candidate.url] = candidate
+                toUpsert += candidate
+            }
+        }
+        return MergeOutcome(
+            toUpsert = toUpsert,
+            merged = byUrl.values.toList()
         )
     }
 }
@@ -450,10 +499,12 @@ class LanPasteServer(
         val localSources = repository?.observeAllSources()?.first().orEmpty()
         val localWatchProgress = readAllWatchProgress()
         val localWatchlist = repository?.observeWatchlist()?.first().orEmpty()
+        val localRepositories = repository?.getSourceRepositories().orEmpty()
 
         val progressMerge = LanSyncMerger.mergeWatchProgress(localWatchProgress, incoming.watchProgress)
         val sourceMerge = LanSyncMerger.mergeSources(localSources, incoming.sources)
         val watchlistMerge = LanSyncMerger.mergeWatchlist(localWatchlist, incoming.watchlist)
+        val repoMerge = LanSyncMerger.mergeRepositories(localRepositories, incoming.repositories)
 
         if (repository != null) {
             for (progress in progressMerge.toUpsert) {
@@ -465,15 +516,19 @@ class LanPasteServer(
             for (item in watchlistMerge.toUpsert) {
                 repository.upsertWatchlistItem(item)
             }
+            for (repo in repoMerge.toUpsert) {
+                repository.upsertSourceRepository(repo)
+            }
         }
 
         val responsePayload = SyncPayload(
             sources = repository?.observeAllSources()?.first() ?: sourceMerge.merged,
             watchProgress = repository?.getAllWatchProgress() ?: progressMerge.merged,
-            watchlist = repository?.observeWatchlist()?.first() ?: watchlistMerge.merged
+            watchlist = repository?.observeWatchlist()?.first() ?: watchlistMerge.merged,
+            repositories = repository?.getSourceRepositories() ?: repoMerge.merged
         )
 
-        _lastStatusMessage.value = "Synced (${progressMerge.toUpsert.size} progress, ${sourceMerge.toUpsert.size} sources, ${watchlistMerge.toUpsert.size} watchlist)"
+        _lastStatusMessage.value = "Synced (${progressMerge.toUpsert.size} progress, ${sourceMerge.toUpsert.size} sources, ${watchlistMerge.toUpsert.size} watchlist, ${repoMerge.toUpsert.size} repos)"
         writeJsonResponse(client, 200, "OK", json.encodeToString(responsePayload))
     }
 

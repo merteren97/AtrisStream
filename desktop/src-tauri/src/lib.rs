@@ -121,6 +121,15 @@ pub fn run() {
             commands::check_for_updates,
             commands::download_and_install_update,
             commands::push_update_to_tv,
+            commands::get_source_repositories,
+            commands::add_source_repository,
+            commands::refresh_source_repository,
+            commands::refresh_all_source_repositories,
+            commands::remove_source_repository,
+            commands::install_source_from_repo,
+            commands::update_source_from_repo,
+            commands::update_all_sources_from_repo,
+            commands::open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AtrisStream Desktop");

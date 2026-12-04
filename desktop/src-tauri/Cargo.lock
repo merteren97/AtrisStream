@@ -162,6 +162,7 @@ dependencies = [
  "base64 0.22.1",
  "cbc",
  "chrono",
+ "hex",
  "hmac",
  "pbkdf2",
  "regex",

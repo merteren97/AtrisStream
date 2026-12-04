@@ -3,6 +3,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, Trash2 } from "lucide-react";
 import { MediaCardView } from "../components/MediaCardView";
 import { usePreferences } from "../hooks/usePreferences";
+import {
+  formatNewEpisodeBadge,
+  formatWatchedSubtitle,
+} from "../lib/episodeFormat";
 import { api } from "../lib/tauri";
 import { useAppStore } from "../store/appStore";
 import type { WatchlistItem } from "../types/models";
@@ -73,8 +77,6 @@ export function WatchlistPage() {
         return items;
     }
   }, [items, filter]);
-
-  const epPrefix = prefs.language === "en" ? "E" : "B";
 
   return (
     <div className="space-y-6 pb-12">
@@ -160,18 +162,16 @@ export function WatchlistPage() {
       ) : (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-5">
           {filteredItems.map((item) => {
-            const latestEp =
-              item.latestAvailableEpisode ?? item.latestEpisodeCount ?? 0;
-            const highlightBadge = item.hasNewEpisode
-              ? latestEp > 0
-                ? `${t.watchlist.newEpisodeBadge} · ${epPrefix}${latestEp}`
-                : t.watchlist.newEpisodeBadge
-              : null;
-
-            const watchedSubtitle =
-              item.lastWatchedEpisode != null && item.lastWatchedEpisode > 0
-                ? `${epPrefix}${item.lastWatchedEpisode} ${t.watchlist.watchedProgress}`
-                : null;
+            const highlightBadge = formatNewEpisodeBadge(
+              item,
+              t.watchlist.newEpisodeBadge,
+              prefs.language
+            );
+            const watchedSubtitle = formatWatchedSubtitle(
+              item,
+              t.watchlist.watchedProgress,
+              prefs.language
+            );
 
             return (
               <div

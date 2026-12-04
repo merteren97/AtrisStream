@@ -16,5 +16,9 @@ data class InstalledSourceEntity(
     val supportedTypesJson: String,
     val languagesJson: String,
     val rawConfig: String?,
-    val addedAt: Long
+    val addedAt: Long,
+    val repoUrl: String? = null,
+    val sha256: String? = null,
+    val status: String? = null,
+    val playbackMode: String? = null
 )

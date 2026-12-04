@@ -85,17 +85,23 @@ export function MediaCardView({
           <span className="rounded-md bg-[#0B0E14]/80 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#38BDF8] backdrop-blur-sm">
             {type}
           </span>
-          {highlightBadge && (
-            <span className="rounded-md bg-emerald-400 px-1.5 py-0.5 text-[10px] font-bold text-[#0B0E14] shadow-md shadow-emerald-400/30">
-              {highlightBadge}
-            </span>
-          )}
           {episodeBadge && (
             <span className="rounded-md bg-[#818CF8]/90 px-1.5 py-0.5 text-[10px] font-bold text-[#0B0E14]">
               {episodeBadge}
             </span>
           )}
         </div>
+
+        {highlightBadge && (
+          <div className="absolute left-2 right-2 top-8 flex">
+            <span
+              title={highlightBadge}
+              className="max-w-full truncate whitespace-nowrap rounded-md bg-emerald-400 px-1.5 py-0.5 text-[10px] font-bold text-[#0B0E14] shadow-md shadow-emerald-400/30"
+            >
+              {highlightBadge}
+            </span>
+          </div>
+        )}
 
         {/* Rating or Context Menu button */}
         <div className="absolute right-2 top-2 flex items-center gap-1">

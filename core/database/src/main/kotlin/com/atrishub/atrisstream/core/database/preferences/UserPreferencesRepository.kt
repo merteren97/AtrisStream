@@ -130,7 +130,7 @@ class UserPreferencesRepository(
         const val DEFAULT_PRIMARY_MOVIE_SOURCE_ID = "builtin_movy_sx"
         const val DEFAULT_PRIMARY_TV_SOURCE_ID = "builtin_movy_sx"
         const val DEFAULT_PRIMARY_ANIME_SOURCE_ID = "builtin_reanime"
-        const val DEFAULT_TRACK_SERIES_NEW_EPISODES = false
+        const val DEFAULT_TRACK_SERIES_NEW_EPISODES = true
 
         val KEY_APP_LANGUAGE = stringPreferencesKey("app_language")
         val KEY_PREFERRED_QUALITY = stringPreferencesKey("preferred_quality")

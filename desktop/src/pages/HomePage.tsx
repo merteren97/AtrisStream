@@ -1,9 +1,13 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Info, Play, RefreshCw, Sparkles } from "lucide-react";
 import { HorizontalRow } from "../components/HorizontalRow";
 import { MediaCardView } from "../components/MediaCardView";
 import { usePreferences } from "../hooks/usePreferences";
+import {
+  formatNewEpisodeBadge,
+  formatWatchedSubtitle,
+} from "../lib/episodeFormat";
 import { api } from "../lib/tauri";
 import { useAppStore } from "../store/appStore";
 import type { WatchProgress } from "../types/models";
@@ -42,7 +46,17 @@ export function HomePage() {
     queryFn: api.getWatchlist,
   });
 
+  const prevTrackSeriesRef = useRef<boolean | undefined>(undefined);
+
   useEffect(() => {
+    if (
+      prevTrackSeriesRef.current !== undefined &&
+      prevTrackSeriesRef.current !== prefs.trackSeriesNewEpisodes
+    ) {
+      lastHomeWatchlistRefreshAt = 0;
+    }
+    prevTrackSeriesRef.current = prefs.trackSeriesNewEpisodes;
+
     const now = Date.now();
     if (now - lastHomeWatchlistRefreshAt < WATCHLIST_REFRESH_THROTTLE_MS) {
       return;
@@ -56,7 +70,7 @@ export function HomePage() {
       .catch(() => {
         // Best-effort background refresh
       });
-  }, [queryClient]);
+  }, [queryClient, prefs.trackSeriesNewEpisodes]);
 
   const newEpisodeItems = watchlist.filter((item) => item.hasNewEpisode);
 
@@ -89,6 +103,8 @@ export function HomePage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
       queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+      queryClient.invalidateQueries({ queryKey: ["allProgress"] });
+      queryClient.invalidateQueries({ queryKey: ["latestProgress"] });
     },
   });
 
@@ -167,13 +183,16 @@ export function HomePage() {
       {newEpisodeItems.length > 0 && (
         <HorizontalRow title={t.home.newEpisodesInWatchlist}>
           {newEpisodeItems.map((item) => {
-            const epNum =
-              item.latestAvailableEpisode ?? item.latestEpisodeCount ?? 0;
-            const epPrefix = prefs.language === "en" ? "E" : "B";
-            const badge =
-              epNum > 0
-                ? `${t.home.newEpisodeShort} · ${epPrefix}${epNum}`
-                : t.home.newEpisodeShort;
+            const badge = formatNewEpisodeBadge(
+              item,
+              t.home.newEpisodeShort,
+              prefs.language
+            );
+            const watchedSubtitle = formatWatchedSubtitle(
+              item,
+              t.watchlist.watchedProgress,
+              prefs.language
+            );
 
             return (
               <MediaCardView
@@ -183,6 +202,7 @@ export function HomePage() {
                 type={item.type}
                 year={item.year}
                 rating={item.rating}
+                subtitle={watchedSubtitle}
                 highlightBadge={badge}
                 onClick={() =>
                   openDetails({

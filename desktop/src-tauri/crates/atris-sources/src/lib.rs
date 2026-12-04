@@ -17,4 +17,7 @@ pub use json_manifest::{JsonManifestProvider, JsonSourceManifestConfig};
 pub use movy::MovyProvider;
 pub use provider::{MediaProvider, SourceError};
 pub use reanime::ReAnimeProvider;
-pub use source_manager::SourceManager;
+pub use source_manager::{
+    compare_semver, validate_remote_source_url, verify_sha256, SourceManager, MAX_PLUGIN_BYTES,
+    MAX_REPO_INDEX_BYTES,
+};

@@ -9,6 +9,7 @@ import com.atrishub.atrisstream.core.model.MediaDetails
 import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.core.model.WatchProgress
 import com.atrishub.atrisstream.core.model.WatchlistItem
+import com.atrishub.atrisstream.core.model.WatchlistTrackingPolicy
 import com.atrishub.atrisstream.core.sourceengine.SourceManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -148,38 +149,48 @@ class DetailsViewModel(
             if (isSavedToWatchlist.value) {
                 repository.removeFromWatchlist(sourceId, mediaId)
             } else {
-                val allEpisodes = details.seasons
-                    .flatMap { it.episodes }
-                    .ifEmpty { _uiState.value.episodes }
-                val releasedEpisodes = allEpisodes.filter { it.isReleased }
-                val releasedCount = releasedEpisodes.size
-                val latestReleased = releasedEpisodes.maxWithOrNull(
-                    compareBy<Episode>({ it.seasonNumber }, { it.episodeNumber })
+                val hasCompleteSeasonEpisodes = if (details.seasons.isNotEmpty()) {
+                    details.seasons.all { it.episodes.isNotEmpty() }
+                } else {
+                    _uiState.value.episodes.isNotEmpty()
+                }
+                val allEpisodes = if (hasCompleteSeasonEpisodes) {
+                    details.seasons
+                        .flatMap { it.episodes }
+                        .ifEmpty { _uiState.value.episodes }
+                } else {
+                    emptyList()
+                }
+                val releasedPairs = WatchlistTrackingPolicy.normalizeReleasedEpisodes(allEpisodes)
+                val progressList = _uiState.value.episodeProgressMap.values.toList()
+                val highestCompleted = WatchlistTrackingPolicy.highestCompletedEpisode(progressList)
+                val nowMs = System.currentTimeMillis()
+                val baseItem = WatchlistItem(
+                    mediaId = details.id,
+                    sourceId = details.sourceId,
+                    type = details.type,
+                    title = details.title,
+                    posterUrl = details.posterUrl,
+                    year = details.year,
+                    rating = details.rating,
+                    addedAt = nowMs,
+                    lastWatchedSeason = highestCompleted?.first,
+                    lastWatchedEpisode = highestCompleted?.second
                 )
-                val highestCompleted = _uiState.value.episodeProgressMap.values
-                    .filter { it.isCompleted && it.seasonNumber != null && it.episodeNumber != null }
-                    .maxWithOrNull(compareBy<WatchProgress>({ it.seasonNumber ?: 0 }, { it.episodeNumber ?: 0 }))
-                val latest = highestCompleted ?: _uiState.value.latestProgress
-
-                repository.upsertWatchlistItem(
-                    WatchlistItem(
-                        mediaId = details.id,
-                        sourceId = details.sourceId,
-                        type = details.type,
-                        title = details.title,
-                        posterUrl = details.posterUrl,
-                        year = details.year,
-                        rating = details.rating,
-                        addedAt = System.currentTimeMillis(),
-                        lastWatchedSeason = latest?.seasonNumber,
-                        lastWatchedEpisode = latest?.episodeNumber,
-                        knownEpisodeCount = releasedCount,
-                        latestAvailableSeason = latestReleased?.seasonNumber,
-                        latestAvailableEpisode = latestReleased?.episodeNumber,
-                        latestEpisodeCount = releasedCount,
-                        hasNewEpisode = false
+                val itemToSave = if (releasedPairs.isNotEmpty()) {
+                    WatchlistTrackingPolicy.evaluateWatchlistFromCachedPairs(
+                        item = baseItem,
+                        releasedPairs = releasedPairs,
+                        progressList = progressList,
+                        nowMs = 0L
                     )
-                )
+                } else {
+                    baseItem
+                }
+                repository.upsertWatchlistItem(itemToSave)
+                if (releasedPairs.isNotEmpty()) {
+                    repository.saveWatchlistCachedEpisodes(details.sourceId, details.id, releasedPairs)
+                }
             }
         }
     }

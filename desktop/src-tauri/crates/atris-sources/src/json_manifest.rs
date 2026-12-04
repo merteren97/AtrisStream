@@ -476,6 +476,7 @@ impl MediaProvider for JsonManifestProvider {
             cast: Vec::new(),
             runtime_minutes: None,
             seasons,
+            browser_playback_url: None,
         })
     }
 

@@ -1,11 +1,17 @@
 package com.atrishub.atrisstream.core.sourceengine
 
 import com.atrishub.atrisstream.core.database.repository.AtrisRepository
+import com.atrishub.atrisstream.core.model.Episode
 import com.atrishub.atrisstream.core.model.InstalledSource
 import com.atrishub.atrisstream.core.model.MediaProvider
 import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.core.model.ProviderManifest
+import com.atrishub.atrisstream.core.model.RepoCatalogSource
+import com.atrishub.atrisstream.core.model.RepoSourceInstallState
+import com.atrishub.atrisstream.core.model.Season
 import com.atrishub.atrisstream.core.model.SourceDriverType
+import com.atrishub.atrisstream.core.model.SourceRepository
+import com.atrishub.atrisstream.core.model.SourceRepositoryView
 import com.atrishub.atrisstream.core.model.WatchlistTrackingPolicy
 import com.atrishub.atrisstream.core.network.AtrisNetworkClient
 import com.atrishub.atrisstream.core.sourceengine.animex.AnimeXProvider
@@ -27,6 +33,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.Closeable
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 data class SourceHealthResult(
@@ -126,18 +133,16 @@ class SourceManager(
                 semaphore.withPermit {
                     runCatching {
                         val provider = getProvider(item.sourceId) ?: return@withPermit false
-                        val details = provider.getDetails(item.mediaId, item.type)
-                        val episodes = if (details.seasons.isNotEmpty()) {
-                            details.seasons.flatMap { season ->
-                                season.episodes.ifEmpty {
-                                    runCatching { provider.getEpisodes(item.mediaId, season.seasonNumber) }
-                                        .getOrDefault(emptyList())
-                                }
-                            }
-                        } else {
-                            runCatching { provider.getEpisodes(item.mediaId, 1) }.getOrDefault(emptyList())
-                        }
                         val progressList = repository.getAllProgressForMedia(item.sourceId, item.mediaId)
+                        val anchor = WatchlistTrackingPolicy.highestCompletedEpisode(progressList)
+                            ?: item.lastWatchedEpisode?.let { (item.lastWatchedSeason ?: 1) to it }
+                        val episodes = fetchRelevantEpisodesForWatchlist(
+                            provider = provider,
+                            mediaId = item.mediaId,
+                            mediaType = item.type,
+                            anchorSeason = anchor?.first,
+                            anchorEpisode = anchor?.second
+                        )
                         val updated = WatchlistTrackingPolicy.evaluateWatchlistUpdate(
                             item = item,
                             releasedEpisodes = episodes,
@@ -147,8 +152,13 @@ class SourceManager(
                         if (updated != item) {
                             repository.upsertWatchlistItem(updated)
                         }
+                        val pairs = WatchlistTrackingPolicy.normalizeReleasedEpisodes(episodes)
+                        repository.saveWatchlistCachedEpisodes(item.sourceId, item.mediaId, pairs)
                         updated.hasNewEpisode && !item.hasNewEpisode
-                    }.getOrDefault(false)
+                    }.getOrElse { err ->
+                        if (err is CancellationException) throw err
+                        false
+                    }
                 }
             }
         }.awaitAll()
@@ -156,22 +166,271 @@ class SourceManager(
         results.count { it }
     }
 
+    private suspend fun getSeasonEpisodesStrict(
+        provider: MediaProvider,
+        mediaId: String,
+        season: Season
+    ): List<Episode> {
+        if (season.episodes.isNotEmpty()) return season.episodes
+        return provider.getEpisodes(mediaId, season.seasonNumber)
+    }
+
+    private suspend fun fetchRelevantEpisodesForWatchlist(
+        provider: MediaProvider,
+        mediaId: String,
+        mediaType: MediaType,
+        anchorSeason: Int?,
+        anchorEpisode: Int?
+    ): List<Episode> {
+        val details = provider.getDetails(mediaId, mediaType)
+        val seasons = details.seasons
+            .filter { it.seasonNumber > 0 }
+            .sortedBy { it.seasonNumber }
+
+        if (seasons.isEmpty()) {
+            return provider.getEpisodes(mediaId, 1)
+        }
+
+        val episodes = mutableListOf<Episode>()
+        val ws = anchorSeason?.takeIf { it > 0 }
+        if (ws != null) {
+            val idx = seasons.indexOfFirst { it.seasonNumber == ws }
+            if (idx >= 0) {
+                val seasonEps = getSeasonEpisodesStrict(provider, mediaId, seasons[idx])
+                val anchorEp = anchorEpisode ?: 0
+                val hasNextInSameSeason = seasonEps.any {
+                    it.isReleased && it.seasonNumber == ws && it.episodeNumber > anchorEp
+                }
+                episodes += seasonEps
+                if (!hasNextInSameSeason && idx + 1 < seasons.size) {
+                    episodes += getSeasonEpisodesStrict(provider, mediaId, seasons[idx + 1])
+                }
+            } else {
+                val nextSeason = seasons.firstOrNull { it.seasonNumber > ws }
+                if (nextSeason != null) {
+                    episodes += getSeasonEpisodesStrict(provider, mediaId, nextSeason)
+                }
+            }
+        } else {
+            episodes += getSeasonEpisodesStrict(provider, mediaId, seasons.first())
+        }
+
+        return episodes
+    }
+
+    private suspend fun fetchTextWithLimit(url: String, maxBytes: Int): String {
+        val content = networkClient.getText(url)
+        val byteSize = content.toByteArray(Charsets.UTF_8).size
+        require(byteSize <= maxBytes) {
+            "Response size ($byteSize bytes) exceeds limit of $maxBytes bytes for $url"
+        }
+        return content
+    }
+
     suspend fun addSourceFromUrl(url: String): Result<List<InstalledSource>> = runCatching {
         val trimmedUrl = url.trim()
-        require(trimmedUrl.startsWith("http://") || trimmedUrl.startsWith("https://")) {
-            "Invalid source URL: $url"
+        validateRemoteSourceUrl(trimmedUrl)
+        val content = fetchTextWithLimit(trimmedUrl, MAX_REPO_INDEX_BYTES)
+        val kind = detectSourceKind(trimmedUrl, content)
+        if (kind != DetectedSourceKind.REPO_INDEX) {
+            val byteSize = content.toByteArray(Charsets.UTF_8).size
+            require(byteSize <= MAX_PLUGIN_BYTES) {
+                "Plugin size ($byteSize bytes) exceeds limit of $MAX_PLUGIN_BYTES bytes for $trimmedUrl"
+            }
         }
-        val content = networkClient.getText(trimmedUrl)
+        val nowMs = System.currentTimeMillis()
+        if (kind == DetectedSourceKind.REPO_INDEX) {
+            val dto = parseRepoIndex(content)
+            val repoRecord = SourceRepository(
+                url = trimmedUrl,
+                name = dto.name?.trim()?.takeIf { it.isNotEmpty() } ?: deriveRepoName(trimmedUrl),
+                description = dto.description?.trim()?.takeIf { it.isNotEmpty() },
+                homepage = dto.homepage?.trim()?.takeIf { it.isNotEmpty() },
+                version = dto.version?.trim()?.takeIf { it.isNotEmpty() },
+                addedAt = nowMs,
+                lastSyncedAt = nowMs,
+                lastError = null
+            )
+            repository.upsertSourceRepository(repoRecord, content)
+        }
         val parsed = parseSourcesFromContent(
             url = trimmedUrl,
             content = content,
-            fetchChild = { childUrl -> networkClient.getText(childUrl) }
+            fetchChild = { childUrl ->
+                validateRemoteSourceUrl(childUrl)
+                fetchTextWithLimit(childUrl, MAX_PLUGIN_BYTES)
+            },
+            nowMs = nowMs
         )
         require(parsed.isNotEmpty()) { "No valid sources found at $trimmedUrl" }
         for (source in parsed) {
             repository.upsertSource(source)
+            providerCache.remove(source.id)?.let { cached ->
+                runCatching { (cached.provider as? Closeable)?.close() }
+            }
         }
         parsed
+    }
+
+    suspend fun getSourceRepositories(): List<SourceRepositoryView> {
+        val repos = repository.getSourceRepositoriesWithCache()
+        val installedMap = repository.getAllSources().associateBy { it.id }
+        return repos.map { (repo, cachedJson) ->
+            buildRepositoryView(repo, cachedJson, installedMap)
+        }
+    }
+
+    suspend fun addSourceRepository(url: String): Result<SourceRepositoryView> = runCatching {
+        val trimmed = url.trim()
+        validateRemoteSourceUrl(trimmed)
+        val existing = repository.getSourceRepositoryByUrl(trimmed)?.first
+        val content = fetchTextWithLimit(trimmed, MAX_REPO_INDEX_BYTES)
+        val dto = parseRepoIndex(content)
+        val now = System.currentTimeMillis()
+        val repo = SourceRepository(
+            url = trimmed,
+            name = dto.name?.trim()?.takeIf { it.isNotEmpty() } ?: deriveRepoName(trimmed),
+            description = dto.description?.trim()?.takeIf { it.isNotEmpty() },
+            homepage = dto.homepage?.trim()?.takeIf { it.isNotEmpty() },
+            version = dto.version?.trim()?.takeIf { it.isNotEmpty() },
+            addedAt = existing?.addedAt ?: now,
+            lastSyncedAt = now,
+            lastError = null
+        )
+        repository.upsertSourceRepository(repo, content)
+        val installedMap = repository.getAllSources().associateBy { it.id }
+        buildRepositoryView(repo, content, installedMap)
+    }
+
+    suspend fun refreshSourceRepository(url: String): Result<SourceRepositoryView> = runCatching {
+        val trimmed = url.trim()
+        validateRemoteSourceUrl(trimmed)
+        val existingPair = repository.getSourceRepositoryByUrl(trimmed)
+            ?: throw NoSuchElementException("Repository not found: $trimmed")
+        var repo = existingPair.first
+        val existingCached = existingPair.second
+
+        val cachedToUse: String? = try {
+            val content = fetchTextWithLimit(trimmed, MAX_REPO_INDEX_BYTES)
+            val dto = parseRepoIndex(content)
+            repo = repo.copy(
+                name = dto.name?.trim()?.takeIf { it.isNotEmpty() } ?: repo.name,
+                description = dto.description?.trim()?.takeIf { it.isNotEmpty() },
+                homepage = dto.homepage?.trim()?.takeIf { it.isNotEmpty() },
+                version = dto.version?.trim()?.takeIf { it.isNotEmpty() },
+                lastSyncedAt = System.currentTimeMillis(),
+                lastError = null
+            )
+            repository.upsertSourceRepository(repo, content)
+            content
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            repo = repo.copy(lastError = e.message ?: e::class.simpleName ?: "Sync failed")
+            repository.upsertSourceRepository(repo, existingCached)
+            existingCached
+        }
+
+        val installedMap = repository.getAllSources().associateBy { it.id }
+        buildRepositoryView(repo, cachedToUse, installedMap)
+    }
+
+    suspend fun removeSourceRepository(url: String, removeInstalledSources: Boolean = false): Boolean {
+        val trimmed = url.trim()
+        if (removeInstalledSources) {
+            val matchingIds = repository.getAllSources()
+                .filter { !it.isBuiltIn && it.repoUrl == trimmed }
+                .map { it.id }
+            repository.deleteSourcesByRepoUrl(trimmed)
+            for (id in matchingIds) {
+                providerCache.remove(id)?.let { cached ->
+                    runCatching { (cached.provider as? Closeable)?.close() }
+                }
+            }
+        }
+        return repository.deleteSourceRepository(trimmed)
+    }
+
+    suspend fun installSourceFromRepo(repoUrl: String, sourceId: String): Result<InstalledSource> = runCatching {
+        val trimmedRepo = repoUrl.trim()
+        validateRemoteSourceUrl(trimmedRepo)
+
+        var entry = repository.getSourceRepositoryByUrl(trimmedRepo)
+            ?.second
+            ?.let { runCatching { parseRepoIndex(it) }.getOrNull() }
+            ?.let { findRepoEntry(it, sourceId) }
+
+        if (entry == null) {
+            val refreshed = refreshSourceRepository(trimmedRepo).getOrThrow()
+            refreshed.repository.lastError?.let { throw IllegalStateException(it) }
+            entry = repository.getSourceRepositoryByUrl(trimmedRepo)
+                ?.second
+                ?.let { runCatching { parseRepoIndex(it) }.getOrNull() }
+                ?.let { findRepoEntry(it, sourceId) }
+        }
+
+        val resolvedEntry = entry
+            ?: throw NoSuchElementException("Source '$sourceId' not found in repository $trimmedRepo")
+
+        val manifestUrl = (resolvedEntry.manifestUrl ?: resolvedEntry.scriptUrl ?: resolvedEntry.url)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: throw IllegalArgumentException("Repository entry '$sourceId' is missing manifestUrl")
+
+        validateRemoteSourceUrl(manifestUrl)
+        val content = fetchTextWithLimit(manifestUrl, MAX_PLUGIN_BYTES)
+        resolvedEntry.sha256?.trim()?.takeIf { it.isNotEmpty() }?.let { expectedHash ->
+            verifySha256(content, expectedHash)
+        }
+
+        val now = System.currentTimeMillis()
+        val parsed = parseSourcesFromContent(
+            url = manifestUrl,
+            content = content,
+            fetchChild = { childUrl ->
+                validateRemoteSourceUrl(childUrl)
+                fetchTextWithLimit(childUrl, MAX_PLUGIN_BYTES)
+            },
+            nowMs = now
+        ).firstOrNull() ?: throw IllegalArgumentException("Failed to parse plugin from $manifestUrl")
+
+        require(parsed.id == sourceId) {
+            "Manifest id '${parsed.id}' does not match requested source '$sourceId'"
+        }
+
+        val existing = repository.getSourceById(parsed.id)
+        if (existing != null && existing.isBuiltIn) {
+            throw IllegalArgumentException("Cannot overwrite built-in source '${parsed.id}'")
+        }
+
+        val finalSource = parsed.copy(
+            enabled = existing?.enabled ?: true,
+            addedAt = now,
+            repoUrl = trimmedRepo,
+            sha256 = resolvedEntry.sha256?.trim()?.takeIf { it.isNotEmpty() },
+            status = resolvedEntry.status?.trim()?.takeIf { it.isNotEmpty() },
+            playbackMode = resolvedEntry.playbackMode?.trim()?.takeIf { it.isNotEmpty() }
+        )
+
+        repository.upsertSource(finalSource)
+        providerCache.remove(finalSource.id)?.let { cached ->
+            runCatching { (cached.provider as? Closeable)?.close() }
+        }
+        finalSource
+    }
+
+    suspend fun updateAllSourcesFromRepo(repoUrl: String): Result<List<InstalledSource>> = runCatching {
+        val trimmedRepo = repoUrl.trim()
+        val view = refreshSourceRepository(trimmedRepo).getOrThrow()
+        view.repository.lastError?.let { throw IllegalStateException(it) }
+
+        val updated = mutableListOf<InstalledSource>()
+        for (cat in view.sources) {
+            if (cat.installState == RepoSourceInstallState.UPDATE_AVAILABLE) {
+                updated += installSourceFromRepo(trimmedRepo, cat.id).getOrThrow()
+            }
+        }
+        updated
     }
 
     suspend fun setSourceEnabled(id: String, enabled: Boolean) {
@@ -282,8 +541,11 @@ class SourceManager(
 
     @Serializable
     internal data class RepoIndexDto(
+        val schemaVersion: Int? = null,
         val name: String? = null,
+        val description: String? = null,
         val version: String? = null,
+        val homepage: String? = null,
         val sources: List<RepoEntryDto> = emptyList()
     )
 
@@ -291,13 +553,19 @@ class SourceManager(
     internal data class RepoEntryDto(
         val id: String? = null,
         val name: String? = null,
+        val description: String? = null,
         val version: String? = null,
         val driverType: String? = null,
         val manifestUrl: String? = null,
         val scriptUrl: String? = null,
         val url: String? = null,
-        val supportedTypes: List<String>? = null,
-        val languages: List<String>? = null
+        val iconUrl: String? = null,
+        val supportedTypes: List<String> = emptyList(),
+        val languages: List<String> = emptyList(),
+        val status: String? = null,
+        val playbackMode: String? = null,
+        val minAppVersion: String? = null,
+        val sha256: String? = null
     )
 
     internal enum class DetectedSourceKind {
@@ -307,9 +575,174 @@ class SourceManager(
     }
 
     companion object {
+        const val MAX_REPO_INDEX_BYTES = 2 * 1024 * 1024
+        const val MAX_PLUGIN_BYTES = 512 * 1024
+
         private val json = Json {
             ignoreUnknownKeys = true
             isLenient = true
+        }
+
+        fun validateRemoteSourceUrl(url: String) {
+            val trimmed = url.trim()
+            if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() || it.isISOControl() }) {
+                throw IllegalArgumentException("Invalid source URL: $url")
+            }
+            if (trimmed.startsWith("https://")) {
+                val host = trimmed.removePrefix("https://").substringBefore('/')
+                if (host.isEmpty() || host.startsWith('.')) {
+                    throw IllegalArgumentException("Invalid HTTPS host in URL: $url")
+                }
+                return
+            }
+            if (trimmed.startsWith("http://")) {
+                val hostPort = trimmed.removePrefix("http://").substringBefore('/')
+                val host = hostPort.substringBefore(':')
+                if (host == "localhost" || host == "127.0.0.1") {
+                    return
+                }
+            }
+            throw IllegalArgumentException(
+                "URL must use https:// (or http://localhost / http://127.0.0.1 for local dev): $url"
+            )
+        }
+
+        fun compareSemver(a: String, b: String): Int {
+            fun parse(s: String): Triple<Long, Long, Long> {
+                val core = s.trim()
+                    .trimStart('v', 'V')
+                    .substringBefore('-')
+                    .substringBefore('+')
+                val parts = core.split('.').map { it.toLongOrNull() ?: 0L }
+                return Triple(
+                    parts.getOrElse(0) { 0L },
+                    parts.getOrElse(1) { 0L },
+                    parts.getOrElse(2) { 0L }
+                )
+            }
+            val pa = parse(a)
+            val pb = parse(b)
+            return compareValuesBy(pa, pb, { it.first }, { it.second }, { it.third })
+        }
+
+        fun verifySha256(content: String, expectedHex: String) {
+            val expected = expectedHex.trim()
+            require(expected.isNotEmpty()) { "Empty SHA-256 expectation" }
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(content.toByteArray(Charsets.UTF_8))
+            val actual = digest.joinToString("") { "%02x".format(it) }
+            if (!actual.equals(expected, ignoreCase = true)) {
+                throw IllegalArgumentException(
+                    "SHA-256 integrity check failed: expected $expected, got $actual"
+                )
+            }
+        }
+
+        internal fun parseRepoIndex(content: String): RepoIndexDto {
+            val obj = runCatching { json.parseToJsonElement(content.trim()) as? JsonObject }.getOrNull()
+                ?: throw IllegalArgumentException("Repository index must be a JSON object")
+            require(obj.containsKey("sources")) { "Repository index missing 'sources' array" }
+            return json.decodeFromString(RepoIndexDto.serializer(), content.trim())
+        }
+
+        private fun resolveEntryId(entry: RepoEntryDto): String? {
+            entry.id?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+            val url = entry.manifestUrl ?: entry.scriptUrl ?: entry.url ?: return null
+            val file = url.substringAfterLast('/').substringBefore('?')
+            val stem = file.removeSuffix(".js").removeSuffix(".json").trim()
+            return stem.takeIf { it.isNotEmpty() }
+        }
+
+        private fun findRepoEntry(dto: RepoIndexDto, sourceId: String): RepoEntryDto? =
+            dto.sources.firstOrNull { resolveEntryId(it) == sourceId }
+
+        private fun parseDriverType(raw: String?, manifestUrl: String): SourceDriverType =
+            when (raw?.trim()?.uppercase()) {
+                "JSON_MANIFEST" -> SourceDriverType.JSON_MANIFEST
+                "JS_PLUGIN" -> SourceDriverType.JS_PLUGIN
+                "BUILTIN" -> SourceDriverType.BUILTIN
+                else -> {
+                    val path = manifestUrl.substringBefore('?').lowercase()
+                    if (path.endsWith(".json")) SourceDriverType.JSON_MANIFEST else SourceDriverType.JS_PLUGIN
+                }
+            }
+
+        private fun parseMediaTypes(raw: List<String>): List<MediaType> =
+            raw.mapNotNull { runCatching { MediaType.valueOf(it.trim().uppercase()) }.getOrNull() }
+                .ifEmpty { listOf(MediaType.MOVIE, MediaType.TV) }
+
+        private fun deriveRepoName(url: String): String =
+            url.removePrefix("https://")
+                .removePrefix("http://")
+                .substringBefore('/')
+                .takeIf { it.isNotEmpty() }
+                ?: "Custom Repository"
+
+        internal fun buildRepositoryView(
+            repository: SourceRepository,
+            cachedIndexJson: String?,
+            installedMap: Map<String, InstalledSource>
+        ): SourceRepositoryView {
+            val sources = mutableListOf<RepoCatalogSource>()
+            var updateCount = 0
+
+            if (!cachedIndexJson.isNullOrBlank()) {
+                val dto = runCatching { parseRepoIndex(cachedIndexJson) }.getOrNull()
+                if (dto != null) {
+                    for (entry in dto.sources) {
+                        val id = resolveEntryId(entry) ?: continue
+                        val manifestUrl = (entry.manifestUrl ?: entry.scriptUrl ?: entry.url)?.trim().orEmpty()
+                        if (manifestUrl.isEmpty()) continue
+                        val version = entry.version?.trim()?.takeIf { it.isNotEmpty() } ?: "1.0.0"
+                        val name = entry.name?.trim()?.takeIf { it.isNotEmpty() } ?: id
+                        val driverType = parseDriverType(entry.driverType, manifestUrl)
+
+                        val inst = installedMap[id]
+                        val installState: RepoSourceInstallState
+                        val installedVersion: String?
+                        val enabled: Boolean?
+                        if (inst != null) {
+                            installedVersion = inst.version
+                            enabled = inst.enabled
+                            if (compareSemver(version, inst.version) > 0) {
+                                updateCount += 1
+                                installState = RepoSourceInstallState.UPDATE_AVAILABLE
+                            } else {
+                                installState = RepoSourceInstallState.INSTALLED
+                            }
+                        } else {
+                            installState = RepoSourceInstallState.NOT_INSTALLED
+                            installedVersion = null
+                            enabled = null
+                        }
+
+                        sources += RepoCatalogSource(
+                            id = id,
+                            name = name,
+                            description = entry.description,
+                            version = version,
+                            driverType = driverType,
+                            manifestUrl = manifestUrl,
+                            iconUrl = entry.iconUrl,
+                            supportedTypes = parseMediaTypes(entry.supportedTypes),
+                            languages = entry.languages.ifEmpty { listOf("en") },
+                            status = entry.status,
+                            playbackMode = entry.playbackMode,
+                            minAppVersion = entry.minAppVersion,
+                            sha256 = entry.sha256,
+                            installState = installState,
+                            installedVersion = installedVersion,
+                            enabled = enabled
+                        )
+                    }
+                }
+            }
+
+            return SourceRepositoryView(
+                repository = repository,
+                sources = sources,
+                updateCount = updateCount
+            )
         }
 
         internal fun detectSourceKind(url: String, content: String): DetectedSourceKind {
@@ -346,12 +779,24 @@ class SourceManager(
         ): List<InstalledSource> {
             return when (detectSourceKind(url, content)) {
                 DetectedSourceKind.REPO_INDEX -> {
-                    val repo = json.decodeFromString(RepoIndexDto.serializer(), content)
+                    val repo = parseRepoIndex(content)
                     val installed = mutableListOf<InstalledSource>()
                     for (entry in repo.sources) {
-                        val childUrl = entry.manifestUrl ?: entry.scriptUrl ?: entry.url ?: continue
+                        val childUrl = (entry.manifestUrl ?: entry.scriptUrl ?: entry.url)?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: continue
                         val childContent = fetchChild(childUrl)
-                        installed += parseSourcesFromContent(childUrl, childContent, fetchChild, nowMs)
+                        entry.sha256?.trim()?.takeIf { it.isNotEmpty() }?.let { expected ->
+                            verifySha256(childContent, expected)
+                        }
+                        val childSources = parseSourcesFromContent(childUrl, childContent, fetchChild, nowMs)
+                        installed += childSources.map { child ->
+                            child.copy(
+                                repoUrl = url,
+                                sha256 = entry.sha256?.trim()?.takeIf { it.isNotEmpty() },
+                                status = entry.status?.trim()?.takeIf { it.isNotEmpty() },
+                                playbackMode = entry.playbackMode?.trim()?.takeIf { it.isNotEmpty() }
+                            )
+                        }
                     }
                     installed
                 }
@@ -367,9 +812,7 @@ class SourceManager(
                             driverType = SourceDriverType.JSON_MANIFEST,
                             enabled = true,
                             isBuiltIn = false,
-                            supportedTypes = config.supportedTypes.mapNotNull {
-                                runCatching { MediaType.valueOf(it.uppercase()) }.getOrNull()
-                            }.ifEmpty { listOf(MediaType.MOVIE, MediaType.TV) },
+                            supportedTypes = parseMediaTypes(config.supportedTypes),
                             languages = config.languages.ifEmpty { listOf("en") },
                             rawConfig = content,
                             addedAt = nowMs
