@@ -35,7 +35,7 @@ data class MediaCard(
 @Serializable
 data class HomeSection(
     val title: String,
-    val items: List<MediaCard>
+    val items: List<MediaCard> = emptyList()
 )
 
 /**
@@ -43,9 +43,9 @@ data class HomeSection(
  */
 @Serializable
 data class PagedResult<T>(
-    val items: List<T>,
+    val items: List<T> = emptyList(),
     val page: Int,
-    val hasNextPage: Boolean
+    val hasNextPage: Boolean = false
 )
 
 /**

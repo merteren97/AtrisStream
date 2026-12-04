@@ -182,6 +182,43 @@ class JsPluginProvider(
             function httpPost(url, body, headersJson) {
                 return atrisHttp.post(url, body, "application/json", headersJson || "{}");
             }
+            if (typeof globalThis.atob === 'undefined') {
+                globalThis.atob = function(input) {
+                    var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+                    var str = String(input).replace(/[\t\n\f\r ]+/g, '').replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+                    if (str.length % 4 === 1) throw new Error('Invalid base64 string');
+                    var out = '';
+                    for (var i = 0; i < str.length; i += 4) {
+                        var c0 = chars.indexOf(str.charAt(i));
+                        var c1 = chars.indexOf(str.charAt(i + 1));
+                        var c2 = i + 2 < str.length ? chars.indexOf(str.charAt(i + 2)) : -1;
+                        var c3 = i + 3 < str.length ? chars.indexOf(str.charAt(i + 3)) : -1;
+                        if (c0 < 0 || c1 < 0) throw new Error('Invalid base64 character');
+                        out += String.fromCharCode((c0 << 2) | (c1 >> 4));
+                        if (c2 >= 0) out += String.fromCharCode(((c1 & 15) << 4) | (c2 >> 2));
+                        if (c3 >= 0) out += String.fromCharCode(((c2 & 3) << 6) | c3);
+                    }
+                    return out;
+                };
+            }
+            if (typeof globalThis.btoa === 'undefined') {
+                globalThis.btoa = function(input) {
+                    var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+                    var str = String(input);
+                    var out = '';
+                    for (var i = 0; i < str.length; i += 3) {
+                        var b0 = str.charCodeAt(i);
+                        var b1 = i + 1 < str.length ? str.charCodeAt(i + 1) : -1;
+                        var b2 = i + 2 < str.length ? str.charCodeAt(i + 2) : -1;
+                        if (b0 > 255 || b1 > 255 || b2 > 255) throw new Error('btoa: character out of range');
+                        out += chars.charAt(b0 >> 2);
+                        out += chars.charAt(((b0 & 3) << 4) | (b1 >= 0 ? (b1 >> 4) : 0));
+                        out += b1 >= 0 ? chars.charAt(((b1 & 15) << 2) | (b2 >= 0 ? (b2 >> 6) : 0)) : '=';
+                        out += b2 >= 0 ? chars.charAt(b2 & 63) : '=';
+                    }
+                    return out;
+                };
+            }
         """.trimIndent()
 
         private val MANIFEST_REGEX = Regex(

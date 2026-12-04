@@ -15,7 +15,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
-const JS_MEMORY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
+const JS_MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 const JS_TIMEOUT_SECS: u64 = 15;
 
 const HTTP_SHIM: &str = r#"
@@ -24,6 +24,43 @@ function httpGet(url, headersJson) {
 }
 function httpPost(url, body, headersJson) {
     return atrisHttp.post(url, body, "application/json", headersJson || "{}");
+}
+if (typeof globalThis.atob === 'undefined') {
+    globalThis.atob = function(input) {
+        var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+        var str = String(input).replace(/[\t\n\f\r ]+/g, '').replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+        if (str.length % 4 === 1) throw new Error('Invalid base64 string');
+        var out = '';
+        for (var i = 0; i < str.length; i += 4) {
+            var c0 = chars.indexOf(str.charAt(i));
+            var c1 = chars.indexOf(str.charAt(i + 1));
+            var c2 = i + 2 < str.length ? chars.indexOf(str.charAt(i + 2)) : -1;
+            var c3 = i + 3 < str.length ? chars.indexOf(str.charAt(i + 3)) : -1;
+            if (c0 < 0 || c1 < 0) throw new Error('Invalid base64 character');
+            out += String.fromCharCode((c0 << 2) | (c1 >> 4));
+            if (c2 >= 0) out += String.fromCharCode(((c1 & 15) << 4) | (c2 >> 2));
+            if (c3 >= 0) out += String.fromCharCode(((c2 & 3) << 6) | c3);
+        }
+        return out;
+    };
+}
+if (typeof globalThis.btoa === 'undefined') {
+    globalThis.btoa = function(input) {
+        var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+        var str = String(input);
+        var out = '';
+        for (var i = 0; i < str.length; i += 3) {
+            var b0 = str.charCodeAt(i);
+            var b1 = i + 1 < str.length ? str.charCodeAt(i + 1) : -1;
+            var b2 = i + 2 < str.length ? str.charCodeAt(i + 2) : -1;
+            if (b0 > 255 || b1 > 255 || b2 > 255) throw new Error('btoa: character out of range');
+            out += chars.charAt(b0 >> 2);
+            out += chars.charAt(((b0 & 3) << 4) | (b1 >= 0 ? (b1 >> 4) : 0));
+            out += b1 >= 0 ? chars.charAt(((b1 & 15) << 2) | (b2 >= 0 ? (b2 >> 6) : 0)) : '=';
+            out += b2 >= 0 ? chars.charAt(b2 & 63) : '=';
+        }
+        return out;
+    };
 }
 "#;
 
@@ -152,8 +189,18 @@ impl JsPluginProvider {
                                 *guard = Instant::now();
                             }
                             let res = ctx.with(|ctx| {
-                                ctx.eval::<String, _>(expression.as_str())
-                                    .map_err(|e| SourceError::Plugin(format!("QuickJS eval error: {e}")))
+                                ctx.eval::<String, _>(expression.as_str()).map_err(|e| {
+                                    let detail = if matches!(e, rquickjs::Error::Exception) {
+                                        let caught = ctx.catch();
+                                        caught
+                                            .as_exception()
+                                            .and_then(|ex| ex.message())
+                                            .unwrap_or_else(|| format!("{e}"))
+                                    } else {
+                                        format!("{e}")
+                                    };
+                                    SourceError::Plugin(format!("QuickJS eval error: {detail}"))
+                                })
                             });
                             let _ = reply.send(res);
                         }
@@ -452,5 +499,65 @@ mod tests {
             details.browser_playback_url.as_deref(),
             Some("https://example.com/player/abc")
         );
+    }
+
+    #[tokio::test]
+    async fn js_plugin_base64_polyfills_and_stream_defaults_with_headers() {
+        use atris_core::SubtitleFormat;
+        let script = r#"
+            var manifest = { id: "b64-test", name: "B64 Test", version: "1.0.0", baseUrl: "https://example.com" };
+            function getStreams(mediaId, type, season, episode) {
+                var encoded = btoa("hello-world?a=1&b=2");
+                var decoded = atob(encoded);
+                var decodedStd = atob("aGVsbG8td29ybGQ/YT0xJmI9Mg==");
+                return {
+                    streams: [
+                        {
+                            url: "https://cdn.example.com/" + decoded + "/" + decodedStd + ".m3u8",
+                            headers: {
+                                Referer: "https://embed.example.com/",
+                                Origin: "https://embed.example.com"
+                            }
+                        }
+                    ],
+                    subtitles: [
+                        {
+                            url: "https://cdn.example.com/sub.vtt"
+                        }
+                    ]
+                };
+            }
+        "#;
+        let manifest = JsPluginProvider::extract_manifest(script, "https://example.com/b64.js");
+        let provider = JsPluginProvider::new(manifest, script.to_string(), HttpClient::new());
+        let res = provider
+            .get_streams("m1", MediaType::MOVIE, None, None)
+            .await
+            .unwrap();
+
+        assert_eq!(res.streams.len(), 1);
+        let s = &res.streams[0];
+        assert_eq!(
+            s.url,
+            "https://cdn.example.com/hello-world?a=1&b=2/hello-world?a=1&b=2.m3u8"
+        );
+        assert_eq!(s.quality, "Auto");
+        assert_eq!(s.format, StreamFormat::HLS);
+        assert_eq!(s.server_name, "Default");
+        assert_eq!(
+            s.headers.get("Referer").map(String::as_str),
+            Some("https://embed.example.com/")
+        );
+        assert_eq!(
+            s.headers.get("Origin").map(String::as_str),
+            Some("https://embed.example.com")
+        );
+
+        assert_eq!(res.subtitles.len(), 1);
+        let sub = &res.subtitles[0];
+        assert_eq!(sub.url, "https://cdn.example.com/sub.vtt");
+        assert_eq!(sub.format, SubtitleFormat::VTT);
+        assert_eq!(sub.language, "und");
+        assert_eq!(sub.label, "Subtitle");
     }
 }
