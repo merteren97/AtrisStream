@@ -12,8 +12,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.Security
@@ -24,8 +28,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,6 +39,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -323,12 +330,19 @@ fun AtrisApp(container: AppContainer) {
     }
 
     val shouldShowUpdateDialog = when (val st = updateState) {
-        is UpdateUiState.Available -> !isPlayerRoute && currentRoute != Screen.Settings.route
+        UpdateUiState.Idle,
+        UpdateUiState.Checking,
+        is UpdateUiState.UpToDate -> false
+        is UpdateUiState.Available,
         is UpdateUiState.Downloading,
         is UpdateUiState.Verifying,
-        is UpdateUiState.PermissionRequired -> !isPlayerRoute && currentRoute != Screen.Settings.route
+        is UpdateUiState.PermissionRequired,
+        is UpdateUiState.Installing,
+        is UpdateUiState.AwaitingUserConfirmation,
+        UpdateUiState.Installed,
+        is UpdateUiState.Error -> !isPlayerRoute && currentRoute != Screen.Settings.route
         is UpdateUiState.ReadyToInstall -> st.fromLan || (!isPlayerRoute && currentRoute != Screen.Settings.route)
-        else -> false
+        is UpdateUiState.SigningConflict -> st.release.fromLan || (!isPlayerRoute && currentRoute != Screen.Settings.route)
     }
 
     if (shouldShowUpdateDialog) {
@@ -351,6 +365,8 @@ private fun UpdatePromptDialog(
     val context = LocalContext.current
     val primaryFocus = remember { FocusRequester() }
     val canDismiss = state !is UpdateUiState.Downloading && state !is UpdateUiState.Verifying
+    var showSettingsFallback by remember(state) { mutableStateOf(false) }
+    var showUninstallFallback by remember(state) { mutableStateOf(false) }
 
     LaunchedEffect(state::class) {
         runCatching { primaryFocus.requestFocus() }
@@ -358,21 +374,31 @@ private fun UpdatePromptDialog(
 
     Dialog(
         onDismissRequest = {
-            if (canDismiss) updateManager.dismissPrompt()
+            if (canDismiss) {
+                if (state is UpdateUiState.Installing || state is UpdateUiState.AwaitingUserConfirmation) {
+                    updateManager.cancelInstalling()
+                } else {
+                    updateManager.dismissPrompt()
+                }
+            }
         },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Column(
             modifier = Modifier
                 .padding(horizontal = 32.dp)
-                .widthIn(min = 520.dp, max = 640.dp)
+                .widthIn(min = 520.dp, max = 660.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(AtrisColors.Surface)
                 .border(1.5.dp, AtrisColors.AccentCyan.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                .verticalScroll(rememberScrollState())
                 .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             when (state) {
+                UpdateUiState.Idle,
+                UpdateUiState.Checking,
+                is UpdateUiState.UpToDate -> Unit
                 is UpdateUiState.Available -> {
                     Text(
                         text = stringResource(R.string.update_available_title, state.release.version),
@@ -485,6 +511,13 @@ private fun UpdatePromptDialog(
                         text = stringResource(R.string.update_permission_required),
                         style = MaterialTheme.typography.bodyMedium
                     )
+                    if (showSettingsFallback) {
+                        Text(
+                            text = stringResource(R.string.update_unknown_sources_fallback),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AtrisColors.Warning
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
@@ -504,14 +537,149 @@ private fun UpdatePromptDialog(
                             isPrimary = true,
                             modifier = Modifier.focusRequester(primaryFocus),
                             onClick = {
-                                runCatching {
+                                val opened = runCatching {
                                     context.startActivity(updateManager.createUnknownSourcesIntent(context))
+                                }.isSuccess
+                                if (!opened) {
+                                    showSettingsFallback = true
                                 }
                             }
                         )
                     }
                 }
-                else -> Unit
+                is UpdateUiState.Installing,
+                is UpdateUiState.AwaitingUserConfirmation -> {
+                    Text(
+                        text = stringResource(R.string.update_installing),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = AtrisColors.AccentCyan
+                    )
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(4.dp),
+                        color = AtrisColors.AccentCyan,
+                        trackColor = AtrisColors.CardBorder
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
+                    ) {
+                        TvFocusButton(
+                            text = stringResource(R.string.action_cancel),
+                            icon = Icons.Default.Close,
+                            modifier = Modifier.focusRequester(primaryFocus),
+                            onClick = { updateManager.cancelInstalling() }
+                        )
+                    }
+                }
+                is UpdateUiState.SigningConflict -> {
+                    val releaseUrl = state.release.releaseUrl?.takeIf { it.isNotBlank() }
+                        ?: "https://github.com/merteren97/AtrisStream/releases/latest"
+                    Text(
+                        text = stringResource(R.string.update_signing_conflict_title),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = AtrisColors.Warning
+                    )
+                    Text(
+                        text = stringResource(R.string.update_signing_conflict_desc),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (!state.installedCertSha256.isNullOrBlank() || !state.incomingCertSha256.isNullOrBlank()) {
+                        Text(
+                            text = stringResource(
+                                R.string.update_signing_conflict_certs,
+                                state.installedCertSha256?.take(12) ?: "—",
+                                state.incomingCertSha256?.take(12) ?: "—"
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AtrisColors.TextSecondary
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.update_signing_conflict_keep_data_warning),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = AtrisColors.Warning
+                    )
+                    Text(
+                        text = stringResource(R.string.update_signing_conflict_backup_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AtrisColors.TextSecondary
+                    )
+                    Text(
+                        text = releaseUrl,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AtrisColors.AccentCyan
+                    )
+                    if (showUninstallFallback) {
+                        Text(
+                            text = stringResource(R.string.update_uninstall_failed),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AtrisColors.Error
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
+                    ) {
+                        TvFocusButton(
+                            text = stringResource(R.string.update_later),
+                            onClick = { updateManager.dismissPrompt() }
+                        )
+                        TvFocusButton(
+                            text = stringResource(R.string.update_uninstall_old),
+                            icon = Icons.Default.Delete,
+                            isPrimary = true,
+                            modifier = Modifier.focusRequester(primaryFocus),
+                            onClick = {
+                                val opened = runCatching {
+                                    context.startActivity(updateManager.createUninstallIntent(context))
+                                }.isSuccess
+                                if (!opened) {
+                                    showUninstallFallback = true
+                                }
+                            }
+                        )
+                    }
+                }
+                UpdateUiState.Installed -> {
+                    Text(
+                        text = stringResource(R.string.update_installed),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = AtrisColors.Success
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
+                    ) {
+                        TvFocusButton(
+                            text = stringResource(R.string.update_close),
+                            icon = Icons.Default.Close,
+                            isPrimary = true,
+                            modifier = Modifier.focusRequester(primaryFocus),
+                            onClick = { updateManager.dismissPrompt() }
+                        )
+                    }
+                }
+                is UpdateUiState.Error -> {
+                    Text(
+                        text = stringResource(R.string.update_error, state.message),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = AtrisColors.Error
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
+                    ) {
+                        TvFocusButton(
+                            text = stringResource(R.string.update_close),
+                            icon = Icons.Default.Close,
+                            isPrimary = true,
+                            modifier = Modifier.focusRequester(primaryFocus),
+                            onClick = { updateManager.dismissPrompt() }
+                        )
+                    }
+                }
             }
         }
     }

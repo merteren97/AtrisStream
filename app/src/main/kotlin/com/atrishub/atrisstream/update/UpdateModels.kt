@@ -1,5 +1,6 @@
 package com.atrishub.atrisstream.update
 
+import android.content.Intent
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.io.File
@@ -10,7 +11,8 @@ data class UpdateAsset(
     val url: String = "",
     val sha256: String? = null,
     val size: Long? = null,
-    val versionCode: Int? = null
+    val versionCode: Int? = null,
+    val signingCertSha256: String? = null
 )
 
 @Serializable
@@ -36,7 +38,8 @@ data class GitHubAssetDto(
     val browserDownloadUrl: String = "",
     val size: Long = 0L,
     @SerialName("content_type")
-    val contentType: String? = null
+    val contentType: String? = null,
+    val digest: String? = null
 )
 
 @Serializable
@@ -65,6 +68,7 @@ data class UpdateReleaseInfo(
     val sha256: String?,
     val sizeBytes: Long?,
     val versionCode: Int?,
+    val signingCertSha256: String? = null,
     val fromLan: Boolean = false
 )
 
@@ -89,5 +93,19 @@ sealed interface UpdateUiState {
         val apkFile: File,
         val release: UpdateReleaseInfo
     ) : UpdateUiState
+    data class Installing(val release: UpdateReleaseInfo) : UpdateUiState
+    data class AwaitingUserConfirmation(
+        val confirmIntent: Intent,
+        val apkFile: File,
+        val release: UpdateReleaseInfo
+    ) : UpdateUiState
+    data class SigningConflict(
+        val apkFile: File,
+        val release: UpdateReleaseInfo,
+        val installedCertSha256: String?,
+        val incomingCertSha256: String?,
+        val reason: String? = null
+    ) : UpdateUiState
+    data object Installed : UpdateUiState
     data class Error(val message: String) : UpdateUiState
 }

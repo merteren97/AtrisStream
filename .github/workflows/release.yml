@@ -30,6 +30,7 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      version_code: ${{ steps.meta.outputs.version_code }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -54,8 +55,35 @@ jobs:
           fi
 
           TAG="v${VERSION}"
+          VERSION_CODE=$(python3 - "$VERSION" <<'PY'
+          import re, sys
+          version = sys.argv[1].strip()
+          m = re.match(r'^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$', version)
+          if not m:
+              raise SystemExit(f"Invalid SemVer: {version}")
+          major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+          prerelease = m.group(4) or ""
+          if not (0 <= minor <= 99 and 0 <= patch <= 99):
+              raise SystemExit(f"minor/patch out of 0..99 range: {version}")
+          if not prerelease:
+              channel_offset = 900
+          else:
+              parts = prerelease.split('.')
+              label = parts[0].lower()
+              num = 0
+              for p in parts[1:]:
+                  if p.isdigit():
+                      num = int(p)
+                      break
+              clamped = max(0, min(299, num))
+              base = {"alpha": 0, "beta": 300, "rc": 600}.get(label, 0)
+              channel_offset = base + clamped
+          print(major * 10_000_000 + minor * 100_000 + patch * 1_000 + channel_offset)
+          PY
+          )
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
 
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             if gh release view "$TAG" >/dev/null 2>&1; then
@@ -81,6 +109,8 @@ jobs:
   build-android:
     needs: prepare-release
     runs-on: ubuntu-latest
+    outputs:
+      android_cert_sha256: ${{ steps.verify_apk.outputs.android_cert_sha256 }}
 
     steps:
       - name: Checkout repository
@@ -96,13 +126,23 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Decode optional Android release keystore
+      - name: Decode Android release keystore
         id: keystore
-        if: ${{ env.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release-keystore.jks"
+          set -euo pipefail
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required signing secret: $var"
+              exit 1
+            fi
+          done
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/release-keystore.jks"
+          keytool -list -keystore "$RUNNER_TEMP/release-keystore.jks" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null
           echo "path=$RUNNER_TEMP/release-keystore.jks" >> "$GITHUB_OUTPUT"
 
       - name: Run unit tests
@@ -117,8 +157,32 @@ jobs:
         run: |
           ./gradlew :app:assembleRelease \
             -PappVersionName="${{ needs.prepare-release.outputs.version }}" \
-            -PappVersionCode="${{ github.run_number }}" \
+            -PappVersionCode="${{ needs.prepare-release.outputs.version_code }}" \
             --stacktrace
+
+      - name: Verify Release APK Signature
+        id: verify_apk
+        run: |
+          set -euo pipefail
+          EXPECTED_CERT_SHA256="daa29c07470f2f45dd343c648604376301faf0f01d2265d9fc8d1b1c7b7de5d6"
+          APK_SRC=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          APKSIGNER=$(ls -1 "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under ANDROID_HOME/build-tools"
+            exit 1
+          fi
+          CERT_INFO=$("$APKSIGNER" verify --verbose --print-certs "$APK_SRC")
+          echo "$CERT_INFO"
+          if echo "$CERT_INFO" | grep -qi "CN=Android Debug"; then
+            echo "::error::Release APK is signed with a debug certificate!"
+            exit 1
+          fi
+          CERT_SHA256=$(echo "$CERT_INFO" | grep -i "Signer #1 certificate SHA-256 digest:" | head -n 1 | awk -F': ' '{print tolower($2)}' | tr -d '[:space:]')
+          if [ "$CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::Release APK cert SHA-256 ($CERT_SHA256) does not match expected ($EXPECTED_CERT_SHA256)"
+            exit 1
+          fi
+          echo "android_cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Rename Release APK
         run: |
@@ -284,7 +348,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare-release.outputs.tag }}
           VERSION: ${{ needs.prepare-release.outputs.version }}
-          VERSION_CODE: ${{ github.run_number }}
+          VERSION_CODE: ${{ needs.prepare-release.outputs.version_code }}
+          ANDROID_CERT_SHA256: ${{ needs.build-android.outputs.android_cert_sha256 }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -304,12 +369,13 @@ jobs:
           tag = os.environ["TAG"]
           version = os.environ["VERSION"]
           version_code = int(os.environ["VERSION_CODE"])
+          android_cert_sha256 = os.environ["ANDROID_CERT_SHA256"].strip().lower()
           repo = os.environ["REPO"]
           release_notes = os.environ.get("RELEASE_NOTES", "")
           published_at = os.environ["PUBLISHED_AT"]
           release_url = f"https://github.com/{repo}/releases/tag/{tag}"
 
-          def asset_entry(filename, include_version_code=False):
+          def asset_entry(filename, include_android_meta=False):
               with open(filename, "rb") as f:
                   sha = hashlib.sha256(f.read()).hexdigest()
               size = os.path.getsize(filename)
@@ -320,8 +386,10 @@ jobs:
                   "sha256": sha,
                   "size": size,
               }
-              if include_version_code:
+              if include_android_meta:
                   entry["versionCode"] = version_code
+                  if android_cert_sha256:
+                      entry["signingCertSha256"] = android_cert_sha256
               return entry
 
           assets = {}
@@ -330,7 +398,7 @@ jobs:
                   continue
               lower = fname.lower()
               if lower.endswith(".apk"):
-                  assets["androidTv"] = asset_entry(fname, include_version_code=True)
+                  assets["androidTv"] = asset_entry(fname, include_android_meta=True)
               elif lower.endswith(".exe"):
                   assets["windowsX64Nsis"] = asset_entry(fname)
               elif lower.endswith(".msi"):

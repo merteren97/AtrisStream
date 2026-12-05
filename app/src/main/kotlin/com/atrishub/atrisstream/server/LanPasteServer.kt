@@ -4,13 +4,17 @@ import android.content.Context
 import android.os.Build
 import com.atrishub.atrisstream.BuildConfig
 import com.atrishub.atrisstream.core.database.AtrisDatabase
+import com.atrishub.atrisstream.core.database.preferences.UserPreferencesRepository
 import com.atrishub.atrisstream.core.database.repository.AtrisRepository
 import com.atrishub.atrisstream.core.model.InstalledSource
 import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.core.model.SourceRepository
+import com.atrishub.atrisstream.core.model.SubtitleAppearance
 import com.atrishub.atrisstream.core.model.WatchProgress
 import com.atrishub.atrisstream.core.model.WatchlistItem
 import com.atrishub.atrisstream.core.sourceengine.SourceManager
+import com.atrishub.atrisstream.update.ApkCompatibilityResult
+import com.atrishub.atrisstream.update.ApkPackageInspector
 import com.atrishub.atrisstream.update.AppUpdateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +34,7 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.net.BindException
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
@@ -55,7 +60,9 @@ data class LanInfoResponse(
     val version: String,
     val deviceName: String,
     val protocol: Int,
-    val versionCode: Int = 1
+    val versionCode: Int = 1,
+    val packageId: String = "com.atrishub.atrisstream",
+    val signingCertSha256: String? = null
 )
 
 @Serializable
@@ -79,7 +86,45 @@ data class PairResponse(
 
 @Serializable
 data class LanErrorResponse(
-    val error: String
+    val error: String,
+    val code: String? = null,
+    val installedCertSha256: String? = null,
+    val incomingCertSha256: String? = null
+)
+
+@Serializable
+data class LanBackupPreferences(
+    val appLanguage: String? = null,
+    val preferredQuality: String? = null,
+    val preferredSubtitleLang: String? = null,
+    val subtitleAppearance: SubtitleAppearance? = null,
+    val primaryMovieSourceId: String? = null,
+    val primaryTvSourceId: String? = null,
+    val primaryAnimeSourceId: String? = null,
+    val trackSeriesNewEpisodes: Boolean? = null
+)
+
+@Serializable
+data class LanBackupPayload(
+    val version: Int = 1,
+    val exportedAt: Long = 0L,
+    val appVersion: String = "",
+    val packageId: String = "",
+    val sources: List<InstalledSource> = emptyList(),
+    val watchProgress: List<WatchProgress> = emptyList(),
+    val watchlist: List<WatchlistItem> = emptyList(),
+    val repositories: List<SourceRepository> = emptyList(),
+    val preferences: LanBackupPreferences? = null
+)
+
+@Serializable
+data class LanRestoreResponse(
+    val status: String = "ok",
+    val sourcesRestored: Int = 0,
+    val repositoriesRestored: Int = 0,
+    val watchlistRestored: Int = 0,
+    val watchProgressRestored: Int = 0,
+    val preferencesRestored: Boolean = false
 )
 
 data class MergeOutcome<T>(
@@ -249,7 +294,8 @@ class LanPasteServer(
     private val database: AtrisDatabase? = null,
     context: Context? = null,
     private val port: Int = DEFAULT_PORT,
-    private val appUpdateManager: AppUpdateManager? = null
+    private val appUpdateManager: AppUpdateManager? = null,
+    private val preferencesRepository: UserPreferencesRepository? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverSocket: ServerSocket? = null
@@ -284,7 +330,11 @@ class LanPasteServer(
         _pairingPin.value = generatePin()
         acceptJob = scope.launch {
             try {
-                val socket = ServerSocket(port)
+                val socket = try {
+                    ServerSocket(port)
+                } catch (e: BindException) {
+                    if (port == DEFAULT_PORT) ServerSocket(0) else throw e
+                }
                 serverSocket = socket
                 val boundPort = socket.localPort
                 val ip = getLocalIpAddress() ?: "127.0.0.1"
@@ -356,8 +406,22 @@ class LanPasteServer(
                     return@withContext
                 }
 
-                val contentLength = (headers["content-length"]?.toIntOrNull() ?: 0)
-                    .coerceIn(0, MAX_BODY_BYTES)
+                val maxAllowedBody = if (method == "POST" && path == "/api/v1/restore") {
+                    MAX_BACKUP_BYTES
+                } else {
+                    MAX_BODY_BYTES
+                }
+                val rawContentLength = headers["content-length"]?.toLongOrNull() ?: 0L
+                if (rawContentLength > maxAllowedBody) {
+                    writeJsonResponse(
+                        client,
+                        413,
+                        "Payload Too Large",
+                        json.encodeToString(LanErrorResponse("Request body exceeds maximum size"))
+                    )
+                    return@withContext
+                }
+                val contentLength = rawContentLength.toInt().coerceAtLeast(0)
                 val body = if (contentLength > 0) {
                     val buffer = ByteArray(contentLength)
                     var totalRead = 0
@@ -384,7 +448,11 @@ class LanPasteServer(
                             version = APP_VERSION,
                             deviceName = getDeviceName(),
                             protocol = SYNC_PROTOCOL_VERSION,
-                            versionCode = BuildConfig.VERSION_CODE
+                            versionCode = BuildConfig.VERSION_CODE,
+                            packageId = appContext?.packageName ?: "com.atrishub.atrisstream",
+                            signingCertSha256 = appContext?.let {
+                                ApkPackageInspector.getInstalledSigningCertSha256(it)
+                            }
                         )
                         writeJsonResponse(client, 200, "OK", json.encodeToString(info))
                     }
@@ -393,6 +461,12 @@ class LanPasteServer(
                     }
                     method == "POST" && path == "/api/v1/sync" -> {
                         handleSync(client, headers, body)
+                    }
+                    method == "GET" && path == "/api/v1/backup" -> {
+                        handleBackup(client, headers)
+                    }
+                    method == "POST" && path == "/api/v1/restore" -> {
+                        handleRestore(client, headers, body)
                     }
                     else -> {
                         writeHttpResponse(client, 404, "Not Found", "text/plain", "Not Found")
@@ -532,6 +606,165 @@ class LanPasteServer(
         writeJsonResponse(client, 200, "OK", json.encodeToString(responsePayload))
     }
 
+    private suspend fun handleBackup(
+        client: Socket,
+        headers: Map<String, String>
+    ) {
+        val token = headers["x-atris-token"]
+        if (token.isNullOrBlank() || token !in authorizedTokens) {
+            writeJsonResponse(
+                client,
+                401,
+                "Unauthorized",
+                json.encodeToString(LanErrorResponse("Unauthorized"))
+            )
+            return
+        }
+
+        val prefsSnapshot = preferencesRepository?.let { repo ->
+            LanBackupPreferences(
+                appLanguage = repo.appLanguage.first(),
+                preferredQuality = repo.preferredQuality.first(),
+                preferredSubtitleLang = repo.preferredSubtitleLang.first(),
+                subtitleAppearance = repo.subtitleAppearance.first(),
+                primaryMovieSourceId = repo.primaryMovieSourceId.first(),
+                primaryTvSourceId = repo.primaryTvSourceId.first(),
+                primaryAnimeSourceId = repo.primaryAnimeSourceId.first(),
+                trackSeriesNewEpisodes = repo.trackSeriesNewEpisodes.first()
+            )
+        }
+
+        val payload = LanBackupPayload(
+            version = 1,
+            exportedAt = System.currentTimeMillis(),
+            appVersion = APP_VERSION,
+            packageId = appContext?.packageName ?: "com.atrishub.atrisstream",
+            sources = repository?.observeAllSources()?.first().orEmpty(),
+            watchProgress = readAllWatchProgress(),
+            watchlist = repository?.observeWatchlist()?.first().orEmpty(),
+            repositories = repository?.getSourceRepositories().orEmpty(),
+            preferences = prefsSnapshot
+        )
+
+        _lastStatusMessage.value = "Exported backup (${payload.sources.size} sources, ${payload.watchProgress.size} progress)"
+        writeJsonResponse(
+            client,
+            200,
+            "OK",
+            json.encodeToString(payload),
+            extraHeaders = mapOf(
+                "Content-Disposition" to "attachment; filename=\"atrisstream-backup.json\""
+            )
+        )
+    }
+
+    private suspend fun handleRestore(
+        client: Socket,
+        headers: Map<String, String>,
+        body: String
+    ) {
+        val token = headers["x-atris-token"]
+        if (token.isNullOrBlank() || token !in authorizedTokens) {
+            writeJsonResponse(
+                client,
+                401,
+                "Unauthorized",
+                json.encodeToString(LanErrorResponse("Unauthorized"))
+            )
+            return
+        }
+
+        val incoming = runCatching { json.decodeFromString<LanBackupPayload>(body) }.getOrNull()
+        if (incoming == null) {
+            writeJsonResponse(
+                client,
+                400,
+                "Bad Request",
+                json.encodeToString(LanErrorResponse("Invalid backup payload"))
+            )
+            return
+        }
+
+        val localRepositories = repository?.getSourceRepositories().orEmpty()
+        val localSources = repository?.observeAllSources()?.first().orEmpty()
+        val localWatchlist = repository?.observeWatchlist()?.first().orEmpty()
+        val localWatchProgress = readAllWatchProgress()
+
+        val repoMerge = LanSyncMerger.mergeRepositories(
+            localRepositories,
+            incoming.repositories.filter { it.url.isNotBlank() }
+        )
+        val sourceMerge = LanSyncMerger.mergeSources(
+            localSources,
+            incoming.sources.filter { !it.isBuiltIn && it.id.isNotBlank() }
+        )
+        val watchlistMerge = LanSyncMerger.mergeWatchlist(
+            localWatchlist,
+            incoming.watchlist.filter { it.sourceId.isNotBlank() && it.mediaId.isNotBlank() }
+        )
+        val progressMerge = LanSyncMerger.mergeWatchProgress(
+            localWatchProgress,
+            incoming.watchProgress.filter { it.sourceId.isNotBlank() && it.mediaId.isNotBlank() }
+        )
+
+        // Merge repositories, sources, watchlist, then watchProgress in order to respect WatchlistTrackingPolicy.
+        if (repository != null) {
+            for (repo in repoMerge.toUpsert) {
+                repository.upsertSourceRepository(repo)
+            }
+            for (source in sourceMerge.toUpsert) {
+                repository.upsertSource(source)
+            }
+            for (item in watchlistMerge.toUpsert) {
+                repository.upsertWatchlistItem(item)
+            }
+            for (progress in progressMerge.toUpsert) {
+                repository.upsertWatchProgress(progress)
+            }
+        }
+
+        var prefsRestored = false
+        val incomingPrefs = incoming.preferences
+        if (preferencesRepository != null && incomingPrefs != null) {
+            incomingPrefs.appLanguage?.takeIf { it.isNotBlank() }?.let {
+                preferencesRepository.setAppLanguage(it)
+            }
+            incomingPrefs.preferredQuality?.takeIf { it.isNotBlank() }?.let {
+                preferencesRepository.setPreferredQuality(it)
+            }
+            incomingPrefs.preferredSubtitleLang?.takeIf { it.isNotBlank() }?.let {
+                preferencesRepository.setPreferredSubtitleLang(it)
+            }
+            incomingPrefs.subtitleAppearance?.let {
+                preferencesRepository.setSubtitleAppearance(it)
+            }
+            incomingPrefs.primaryMovieSourceId?.takeIf { it.isNotBlank() }?.let {
+                preferencesRepository.setPrimaryMovieSourceId(it)
+            }
+            incomingPrefs.primaryTvSourceId?.takeIf { it.isNotBlank() }?.let {
+                preferencesRepository.setPrimaryTvSourceId(it)
+            }
+            incomingPrefs.primaryAnimeSourceId?.takeIf { it.isNotBlank() }?.let {
+                preferencesRepository.setPrimaryAnimeSourceId(it)
+            }
+            incomingPrefs.trackSeriesNewEpisodes?.let {
+                preferencesRepository.setTrackSeriesNewEpisodes(it)
+            }
+            prefsRestored = true
+        }
+
+        val summary = LanRestoreResponse(
+            status = "ok",
+            sourcesRestored = sourceMerge.toUpsert.size,
+            repositoriesRestored = repoMerge.toUpsert.size,
+            watchlistRestored = watchlistMerge.toUpsert.size,
+            watchProgressRestored = progressMerge.toUpsert.size,
+            preferencesRestored = prefsRestored
+        )
+        _lastStatusMessage.value = "Restored backup (${summary.sourcesRestored} sources, ${summary.watchProgressRestored} progress, ${summary.watchlistRestored} watchlist)"
+        writeJsonResponse(client, 200, "OK", json.encodeToString(summary))
+    }
+
     private fun handleApkUpload(
         client: Socket,
         headers: Map<String, String>,
@@ -544,6 +777,23 @@ class LanPasteServer(
                 401,
                 "Unauthorized",
                 json.encodeToString(LanErrorResponse("Unauthorized"))
+            )
+            return
+        }
+
+        val incomingVersionCode = headers["x-atris-version-code"]?.trim()?.toLongOrNull()
+        val currentVersionCode = (appUpdateManager?.currentVersionCode ?: BuildConfig.VERSION_CODE).toLong()
+        if (incomingVersionCode != null && incomingVersionCode < currentVersionCode) {
+            writeJsonResponse(
+                client,
+                409,
+                "Conflict",
+                json.encodeToString(
+                    LanErrorResponse(
+                        error = "Cannot downgrade from versionCode $currentVersionCode to $incomingVersionCode",
+                        code = "VERSION_DOWNGRADE"
+                    )
+                )
             )
             return
         }
@@ -624,13 +874,17 @@ class LanPasteServer(
         }
 
         val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-        if (!AppUpdateManager.isSha256Match(expectedSha, actualSha)) {
+        if (!AppUpdateManager.isRequiredSha256Match(expectedSha, actualSha)) {
             partFile.delete()
             writeJsonResponse(
                 client,
                 400,
                 "Bad Request",
-                json.encodeToString(LanErrorResponse("SHA-256 mismatch"))
+                json.encodeToString(
+                    LanErrorResponse(
+                        if (expectedSha.isNullOrBlank()) "Missing or mismatched X-Atris-Sha256" else "SHA-256 mismatch"
+                    )
+                )
             )
             return
         }
@@ -639,6 +893,91 @@ class LanPasteServer(
         if (!partFile.renameTo(finalFile)) {
             partFile.copyTo(finalFile, overwrite = true)
             partFile.delete()
+        }
+
+        if (appContext != null && appUpdateManager != null) {
+            when (val compatibility = appUpdateManager.inspectApkForInstall(appContext, finalFile)) {
+                is ApkCompatibilityResult.Compatible -> Unit
+                is ApkCompatibilityResult.SigningConflict -> {
+                    finalFile.delete()
+                    writeJsonResponse(
+                        client,
+                        409,
+                        "Conflict",
+                        json.encodeToString(
+                            LanErrorResponse(
+                                error = "APK signing certificate does not match installed app",
+                                code = "SIGNATURE_MISMATCH",
+                                installedCertSha256 = compatibility.installedCertSha256s.firstOrNull(),
+                                incomingCertSha256 = compatibility.incomingCertSha256s.firstOrNull()
+                            )
+                        )
+                    )
+                    return
+                }
+                is ApkCompatibilityResult.PackageMismatch -> {
+                    finalFile.delete()
+                    writeJsonResponse(
+                        client,
+                        409,
+                        "Conflict",
+                        json.encodeToString(
+                            LanErrorResponse(
+                                error = "Package ID mismatch: expected ${compatibility.expectedPackage}, got ${compatibility.actualPackage}",
+                                code = "PACKAGE_MISMATCH"
+                            )
+                        )
+                    )
+                    return
+                }
+                is ApkCompatibilityResult.DowngradeBlocked -> {
+                    finalFile.delete()
+                    writeJsonResponse(
+                        client,
+                        409,
+                        "Conflict",
+                        json.encodeToString(
+                            LanErrorResponse(
+                                error = "Cannot downgrade from versionCode ${compatibility.installedVersionCode} to ${compatibility.incomingVersionCode}",
+                                code = "VERSION_DOWNGRADE"
+                            )
+                        )
+                    )
+                    return
+                }
+                is ApkCompatibilityResult.ExpectedCertMismatch -> {
+                    finalFile.delete()
+                    writeJsonResponse(
+                        client,
+                        409,
+                        "Conflict",
+                        json.encodeToString(
+                            LanErrorResponse(
+                                error = "APK signing certificate does not match expected release certificate",
+                                code = "SIGNATURE_MISMATCH",
+                                installedCertSha256 = compatibility.expectedCertSha256,
+                                incomingCertSha256 = compatibility.incomingCertSha256s.firstOrNull()
+                            )
+                        )
+                    )
+                    return
+                }
+                is ApkCompatibilityResult.InvalidApk -> {
+                    finalFile.delete()
+                    writeJsonResponse(
+                        client,
+                        400,
+                        "Bad Request",
+                        json.encodeToString(
+                            LanErrorResponse(
+                                error = compatibility.reason,
+                                code = "INVALID_APK"
+                            )
+                        )
+                    )
+                    return
+                }
+            }
         }
 
         appUpdateManager?.onLanApkReceived(
@@ -723,9 +1062,10 @@ class LanPasteServer(
         socket: Socket,
         code: Int,
         reason: String,
-        jsonBody: String
+        jsonBody: String,
+        extraHeaders: Map<String, String> = emptyMap()
     ) {
-        writeHttpResponse(socket, code, reason, "application/json; charset=utf-8", jsonBody)
+        writeHttpResponse(socket, code, reason, "application/json; charset=utf-8", jsonBody, extraHeaders)
     }
 
     private fun writeHttpResponse(
@@ -733,13 +1073,17 @@ class LanPasteServer(
         code: Int,
         reason: String,
         contentType: String,
-        body: String
+        body: String,
+        extraHeaders: Map<String, String> = emptyMap()
     ) {
         val bodyBytes = body.toByteArray(StandardCharsets.UTF_8)
         val header = buildString {
             append("HTTP/1.1 $code $reason\r\n")
             append("Content-Type: $contentType\r\n")
             append("Content-Length: ${bodyBytes.size}\r\n")
+            for ((k, v) in extraHeaders) {
+                append("$k: $v\r\n")
+            }
             append("Connection: close\r\n\r\n")
         }.toByteArray(StandardCharsets.UTF_8)
 
@@ -767,8 +1111,16 @@ class LanPasteServer(
                 .card { width:100%; max-width:460px; background:#141923; border:1px solid #263145; border-radius:16px; padding:24px; box-shadow:0 20px 50px rgba(0,0,0,.5); }
                 h1 { margin:0 0 8px; font-size:22px; color:#38BDF8; }
                 p { margin:0 0 20px; color:#94A3B8; font-size:14px; line-height:1.5; }
-                input[type=url] { width:100%; box-sizing:border-box; padding:14px; border-radius:10px; border:1px solid #334155; background:#0B0E14; color:#F8FAFC; font-size:15px; margin-bottom:14px; }
+                input[type=url], input[type=text], input[type=file] { width:100%; box-sizing:border-box; padding:14px; border-radius:10px; border:1px solid #334155; background:#0B0E14; color:#F8FAFC; font-size:15px; margin-bottom:14px; }
                 button { width:100%; padding:14px; border-radius:10px; border:none; background:#38BDF8; color:#0B0E14; font-weight:700; font-size:15px; cursor:pointer; }
+                button.secondary { background:#1E293B; color:#E2E8F0; border:1px solid #334155; margin-top:8px; }
+                button:disabled { opacity:.5; cursor:not-allowed; }
+                .divider { border:none; border-top:1px solid #263145; margin:22px 0; }
+                h2 { margin:0 0 8px; font-size:17px; color:#E2E8F0; }
+                .row { display:flex; gap:8px; }
+                .row input { margin-bottom:0; flex:1; }
+                .row button { width:auto; padding:0 18px; }
+                .hidden { display:none; }
                 .msg { padding:12px; border-radius:10px; margin-bottom:16px; font-size:14px; }
                 .ok { background:rgba(34,197,94,.15); border:1px solid #22C55E; color:#86EFAC; }
                 .err { background:rgba(239,68,68,.15); border:1px solid #EF4444; color:#FCA5A5; }
@@ -785,8 +1137,103 @@ class LanPasteServer(
                   <input type="url" name="url" placeholder="https://example.com/source.json" required autofocus />
                   <button type="submit">Send to TV</button>
                 </form>
+
+                <hr class="divider" />
+                <h2>Backup &amp; Restore</h2>
+                <p>Enter the 6-digit pairing PIN shown on your TV to export or restore your library, sources, and preferences.</p>
+                <div id="backup-status"></div>
+                <div id="pair-box" class="row">
+                  <input type="text" id="pin-input" maxlength="6" inputmode="numeric" placeholder="6-digit PIN" />
+                  <button type="button" id="pair-btn" onclick="pairDevice()">Pair</button>
+                </div>
+                <div id="backup-actions" class="hidden">
+                  <button type="button" onclick="downloadBackup()">Download Backup JSON</button>
+                  <input type="file" id="restore-file" accept=".json,application/json" style="margin-top:12px;" />
+                  <button type="button" class="secondary" onclick="uploadRestore()">Upload &amp; Restore JSON</button>
+                </div>
+
                 <div class="footer">Powered by <a href="https://atrishub.com" target="_blank">atrishub.com</a></div>
               </div>
+              <script>
+                let authToken = null;
+                function showBackupMsg(text, ok) {
+                  const el = document.getElementById('backup-status');
+                  el.className = 'msg ' + (ok ? 'ok' : 'err');
+                  el.textContent = text;
+                }
+                async function pairDevice() {
+                  const pin = document.getElementById('pin-input').value.trim();
+                  if (!pin) { showBackupMsg('Please enter the 6-digit PIN.', false); return; }
+                  try {
+                    const res = await fetch('/api/v1/pair', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ pin, deviceName: 'Web Browser' })
+                    });
+                    const data = await res.json();
+                    if (!res.ok) { showBackupMsg(data.error || 'Pairing failed', false); return; }
+                    authToken = data.token;
+                    document.getElementById('pair-box').classList.add('hidden');
+                    document.getElementById('backup-actions').classList.remove('hidden');
+                    showBackupMsg('Paired with ' + (data.deviceName || 'TV') + '.', true);
+                  } catch (e) {
+                    showBackupMsg('Pairing error: ' + e.message, false);
+                  }
+                }
+                async function downloadBackup() {
+                  if (!authToken) { showBackupMsg('Pair first.', false); return; }
+                  try {
+                    const res = await fetch('/api/v1/backup', {
+                      headers: { 'X-Atris-Token': authToken }
+                    });
+                    if (!res.ok) {
+                      const err = await res.json().catch(() => ({}));
+                      showBackupMsg(err.error || 'Backup failed', false);
+                      return;
+                    }
+                    const blob = await res.blob();
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'atrisstream-backup.json';
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    URL.revokeObjectURL(url);
+                    showBackupMsg('Backup downloaded.', true);
+                  } catch (e) {
+                    showBackupMsg('Download error: ' + e.message, false);
+                  }
+                }
+                async function uploadRestore() {
+                  if (!authToken) { showBackupMsg('Pair first.', false); return; }
+                  const fileInput = document.getElementById('restore-file');
+                  const file = fileInput.files && fileInput.files[0];
+                  if (!file) { showBackupMsg('Select a backup JSON file first.', false); return; }
+                  try {
+                    const text = await file.text();
+                    const res = await fetch('/api/v1/restore', {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        'X-Atris-Token': authToken
+                      },
+                      body: text
+                    });
+                    const data = await res.json();
+                    if (!res.ok) { showBackupMsg(data.error || 'Restore failed', false); return; }
+                    showBackupMsg(
+                      'Restored ' + data.sourcesRestored + ' sources, ' +
+                      data.repositoriesRestored + ' repos, ' +
+                      data.watchlistRestored + ' watchlist, ' +
+                      data.watchProgressRestored + ' progress.',
+                      true
+                    );
+                  } catch (e) {
+                    showBackupMsg('Restore error: ' + e.message, false);
+                  }
+                }
+              </script>
             </body>
             </html>
         """.trimIndent()
@@ -813,6 +1260,7 @@ class LanPasteServer(
         const val SYNC_PROTOCOL_VERSION = 1
         val APP_VERSION: String get() = BuildConfig.VERSION_NAME
         private const val MAX_BODY_BYTES = 4 * 1024 * 1024
+        private const val MAX_BACKUP_BYTES = 16 * 1024 * 1024
         private const val MAX_APK_BYTES = 200L * 1024 * 1024
         private const val MAX_HEADER_LINE_BYTES = 8 * 1024
         private const val PREFS_NAME = "atris_lan_sync"

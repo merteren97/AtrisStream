@@ -554,12 +554,12 @@ export function SettingsPage() {
                         {dev.host}:{dev.port}
                       </p>
                       {push?.state === "success" && (
-                        <p className="mt-0.5 text-xs text-emerald-400">
+                        <p className="mt-0.5 whitespace-pre-line text-xs text-emerald-400">
                           {push.message || t.updates.tvPushSuccess}
                         </p>
                       )}
                       {push?.state === "error" && (
-                        <p className="mt-0.5 text-xs text-rose-400">
+                        <p className="mt-0.5 whitespace-pre-line text-xs text-rose-400">
                           {push.message}
                         </p>
                       )}

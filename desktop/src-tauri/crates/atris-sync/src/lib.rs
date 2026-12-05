@@ -260,10 +260,53 @@ pub async fn send_source_url_to_tv(host: &str, port: u16, url: &str) -> Result<S
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TvInfoResponse {
+    pub app: String,
+    pub version: String,
+    #[serde(default)]
+    pub device_name: String,
+    #[serde(default)]
+    pub protocol: u32,
+    #[serde(default)]
+    pub version_code: u64,
+    #[serde(default)]
+    pub package_id: Option<String>,
+    #[serde(default)]
+    pub signing_cert_sha256: Option<String>,
+}
+
+pub async fn fetch_tv_info(device: &PairedDevice) -> Result<TvInfoResponse, String> {
+    let client = build_http_client()?;
+    let url = format!("http://{}:{}/api/v1/info", device.host, device.port);
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach TV ({}) at {}:{}: {e}", device.name, device.host, device.port))?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        let msg = resp
+            .json::<ApiErrorResponse>()
+            .await
+            .ok()
+            .and_then(|e| e.error)
+            .unwrap_or_else(|| format!("TV info check failed with HTTP {status}"));
+        return Err(msg);
+    }
+
+    resp.json::<TvInfoResponse>()
+        .await
+        .map_err(|e| format!("Invalid /api/v1/info payload from TV ({}): {e}", device.name))
+}
+
 pub async fn push_apk_update_to_tv(
     device: &PairedDevice,
     apk_path: &std::path::Path,
     version: &str,
+    version_code: Option<u64>,
     sha256: &str,
 ) -> Result<String, String> {
     let apk_bytes = tokio::fs::read(apk_path)
@@ -283,6 +326,9 @@ pub async fn push_apk_update_to_tv(
         .header("X-Atris-Version", version.trim())
         .header("Content-Type", "application/vnd.android.package-archive");
 
+    if let Some(vc) = version_code {
+        req = req.header("X-Atris-Version-Code", vc.to_string());
+    }
     if !sha256.trim().is_empty() {
         req = req.header("X-Atris-Sha256", sha256.trim());
     }
@@ -298,11 +344,19 @@ pub async fn push_apk_update_to_tv(
     if !status.is_success() {
         if let Ok(err_body) = serde_json::from_str::<ApiErrorResponse>(&text) {
             if let Some(msg) = err_body.error {
-                return Err(msg);
+                return Err(if status == reqwest::StatusCode::CONFLICT {
+                    format!("TV update conflict (HTTP 409): {msg}")
+                } else {
+                    msg
+                });
             }
         }
         return Err(if text.trim().is_empty() {
-            format!("TV rejected APK update with HTTP {status}")
+            if status == reqwest::StatusCode::CONFLICT {
+                "TV rejected APK update due to package/signing conflict (HTTP 409).".to_string()
+            } else {
+                format!("TV rejected APK update with HTTP {status}")
+            }
         } else {
             text
         });
@@ -313,4 +367,48 @@ pub async fn push_apk_update_to_tv(
     } else {
         text
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tv_info_response_deserializes_legacy_and_extended_payloads() {
+        let legacy_json = r#"{
+            "app": "AtrisStream",
+            "version": "0.1.6",
+            "deviceName": "Living Room TV",
+            "protocol": 1,
+            "versionCode": 8
+        }"#;
+        let legacy: TvInfoResponse =
+            serde_json::from_str(legacy_json).expect("legacy v0.1.6 /api/v1/info should parse");
+        assert_eq!(legacy.version, "0.1.6");
+        assert_eq!(legacy.version_code, 8);
+        assert_eq!(legacy.package_id, None);
+        assert_eq!(legacy.signing_cert_sha256, None);
+
+        let extended_json = r#"{
+            "app": "AtrisStream",
+            "version": "0.1.7",
+            "deviceName": "Living Room TV",
+            "protocol": 1,
+            "versionCode": 107900,
+            "packageId": "com.atrishub.atrisstream",
+            "signingCertSha256": "daa29c07470f2f45dd343c648604376301faf0f01d2265d9fc8d1b1c7b7de5d6"
+        }"#;
+        let extended: TvInfoResponse =
+            serde_json::from_str(extended_json).expect("extended /api/v1/info should parse");
+        assert_eq!(extended.version, "0.1.7");
+        assert_eq!(extended.version_code, 107900);
+        assert_eq!(
+            extended.package_id.as_deref(),
+            Some("com.atrishub.atrisstream")
+        );
+        assert_eq!(
+            extended.signing_cert_sha256.as_deref(),
+            Some("daa29c07470f2f45dd343c648604376301faf0f01d2265d9fc8d1b1c7b7de5d6")
+        );
+    }
 }

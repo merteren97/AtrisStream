@@ -104,10 +104,22 @@ class SettingsViewModel(
         updateManager.installApk(context, apkFile, release)
     }
 
-    fun openUnknownSourcesSettings(context: Context) {
+    fun openUnknownSourcesSettings(context: Context): Boolean =
         runCatching {
             context.startActivity(updateManager.createUnknownSourcesIntent(context))
-        }
+        }.isSuccess
+
+    fun uninstallApp(context: Context): Boolean =
+        runCatching {
+            context.startActivity(updateManager.createUninstallIntent(context))
+        }.isSuccess
+
+    fun dismissUpdateState() {
+        updateManager.dismissPrompt()
+    }
+
+    fun cancelInstalling() {
+        updateManager.cancelInstalling()
     }
 
     class Factory(

@@ -1,11 +1,13 @@
 package com.atrishub.atrisstream.update
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import androidx.core.content.FileProvider
+import androidx.core.content.IntentCompat
 import com.atrishub.atrisstream.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -29,11 +32,17 @@ class AppUpdateManager(
     context: Context,
     private val okHttpClient: OkHttpClient,
     val currentVersion: String = BuildConfig.VERSION_NAME,
-    val currentVersionCode: Int = BuildConfig.VERSION_CODE
+    val currentVersionCode: Int = BuildConfig.VERSION_CODE,
+    val expectedReleaseCertSha256: String = BuildConfig.EXPECTED_RELEASE_CERT_SHA256
 ) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     val updatesDir: File = File(appContext.cacheDir, UPDATES_DIR_NAME).apply { mkdirs() }
+
+    private var pendingInstallFile: File? = null
+    private var pendingInstallRelease: UpdateReleaseInfo? = null
+    private var lastReadyState: UpdateUiState.ReadyToInstall? = null
+    private var activeSessionId: Int? = null
 
     private val _state = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val state: StateFlow<UpdateUiState> = _state.asStateFlow()
@@ -111,8 +120,9 @@ class AppUpdateManager(
         if (current is UpdateUiState.Downloading || current is UpdateUiState.Verifying) {
             return
         }
-        if (release.downloadUrl.isBlank()) {
-            _state.value = UpdateUiState.Error("Missing APK download URL")
+        val validationError = validateRemoteReleaseForDownload(release)
+        if (validationError != null) {
+            _state.value = UpdateUiState.Error(validationError)
             return
         }
 
@@ -147,6 +157,9 @@ class AppUpdateManager(
                 okHttpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         throw IOException("Download failed (HTTP ${response.code})")
+                    }
+                    if (!validateDownloadUrl(response.request.url.toString())) {
+                        throw IOException("Untrusted APK redirect URL")
                     }
                     val body = response.body ?: throw IOException("Empty APK response body")
                     val totalBytes = body.contentLength().takeIf { it > 0L } ?: initialTotal
@@ -185,7 +198,7 @@ class AppUpdateManager(
 
                 _state.value = UpdateUiState.Verifying(release)
                 val actualSha = digest.digest().toHexString()
-                if (!isSha256Match(release.sha256, actualSha)) {
+                if (!isRequiredSha256Match(release.sha256, actualSha)) {
                     partFile.delete()
                     throw IOException("SHA-256 verification failed")
                 }
@@ -201,11 +214,13 @@ class AppUpdateManager(
 
         result.fold(
             onSuccess = { apkFile ->
-                _state.value = UpdateUiState.ReadyToInstall(
+                val readyState = UpdateUiState.ReadyToInstall(
                     apkFile = apkFile,
                     release = release,
                     fromLan = false
                 )
+                lastReadyState = readyState
+                _state.value = readyState
             },
             onFailure = { err ->
                 _state.value = UpdateUiState.Error(err.message ?: "Download failed")
@@ -234,11 +249,27 @@ class AppUpdateManager(
             versionCode = null,
             fromLan = true
         )
-        _state.value = UpdateUiState.ReadyToInstall(
+        val readyState = UpdateUiState.ReadyToInstall(
             apkFile = apkFile,
             release = release,
             fromLan = true
         )
+        lastReadyState = readyState
+        _state.value = readyState
+    }
+
+    fun inspectApkForInstall(
+        context: Context,
+        apkFile: File,
+        release: UpdateReleaseInfo? = null
+    ): ApkCompatibilityResult {
+        val expectedCert = if (release?.fromLan == true) {
+            release.signingCertSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        } else {
+            release?.signingCertSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+                ?: expectedReleaseCertSha256.trim().lowercase().takeIf { it.isNotEmpty() }
+        }
+        return ApkPackageInspector.inspectAndCompare(context, apkFile, expectedCert)
     }
 
     fun installApk(
@@ -251,42 +282,166 @@ class AppUpdateManager(
             return false
         }
 
+        val effectiveRelease = release ?: UpdateReleaseInfo(
+            version = currentVersion,
+            tag = "v$currentVersion",
+            releaseNotes = "",
+            releaseUrl = null,
+            publishedAt = null,
+            downloadUrl = "",
+            fileName = apkFile.name,
+            sha256 = null,
+            sizeBytes = apkFile.length(),
+            versionCode = null
+        )
+        lastReadyState = UpdateUiState.ReadyToInstall(
+            apkFile = apkFile,
+            release = effectiveRelease,
+            fromLan = effectiveRelease.fromLan
+        )
+
+        when (val compatibility = inspectApkForInstall(context, apkFile, effectiveRelease)) {
+            is ApkCompatibilityResult.InvalidApk -> {
+                _state.value = UpdateUiState.Error(compatibility.reason)
+                return false
+            }
+            is ApkCompatibilityResult.PackageMismatch -> {
+                _state.value = UpdateUiState.Error(
+                    "Package ID mismatch (${compatibility.actualPackage})"
+                )
+                return false
+            }
+            is ApkCompatibilityResult.DowngradeBlocked -> {
+                _state.value = UpdateUiState.Error(
+                    "Cannot downgrade from versionCode ${compatibility.installedVersionCode} to ${compatibility.incomingVersionCode}"
+                )
+                return false
+            }
+            is ApkCompatibilityResult.ExpectedCertMismatch -> {
+                _state.value = UpdateUiState.Error(
+                    "APK signing certificate does not match expected release key"
+                )
+                return false
+            }
+            is ApkCompatibilityResult.SigningConflict -> {
+                _state.value = UpdateUiState.SigningConflict(
+                    apkFile = apkFile,
+                    release = effectiveRelease,
+                    installedCertSha256 = compatibility.installedCertSha256s.firstOrNull(),
+                    incomingCertSha256 = compatibility.incomingCertSha256s.firstOrNull()
+                )
+                return false
+            }
+            ApkCompatibilityResult.Compatible -> Unit
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()
         ) {
-            val fallbackRelease = release ?: UpdateReleaseInfo(
-                version = currentVersion,
-                tag = "v$currentVersion",
-                releaseNotes = "",
-                releaseUrl = null,
-                publishedAt = null,
-                downloadUrl = "",
-                fileName = apkFile.name,
-                sha256 = null,
-                sizeBytes = apkFile.length(),
-                versionCode = null
-            )
-            _state.value = UpdateUiState.PermissionRequired(apkFile, fallbackRelease)
+            _state.value = UpdateUiState.PermissionRequired(apkFile, effectiveRelease)
             return false
         }
 
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            apkFile
-        )
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, APK_MIME_TYPE)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
         return runCatching {
-            context.startActivity(intent)
+            pendingInstallFile = apkFile
+            pendingInstallRelease = effectiveRelease
+            activeSessionId = AppInstallSessionManager.installApk(context, apkFile)
+            _state.value = UpdateUiState.Installing(effectiveRelease)
             true
         }.getOrElse { err ->
+            activeSessionId = null
             _state.value = UpdateUiState.Error(err.message ?: "Unable to start installer")
             false
         }
     }
+
+    fun onInstallSessionResult(intent: Intent) {
+        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+        if (activeSessionId != null && sessionId != -1 && sessionId != activeSessionId) {
+            return
+        }
+
+        val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+        val confirmIntent = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)
+
+        when (status) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                val apkFile = pendingInstallFile
+                val release = pendingInstallRelease
+                if (confirmIntent != null && apkFile != null && release != null) {
+                    _state.value = UpdateUiState.AwaitingUserConfirmation(
+                        confirmIntent = confirmIntent,
+                        apkFile = apkFile,
+                        release = release
+                    )
+                } else {
+                    activeSessionId = null
+                    _state.value = UpdateUiState.Error(message ?: "Missing user confirmation intent")
+                }
+            }
+            PackageInstaller.STATUS_SUCCESS -> {
+                activeSessionId = null
+                pendingInstallFile = null
+                pendingInstallRelease = null
+                lastReadyState = null
+                cleanOldApks(keepFile = null)
+                _state.value = UpdateUiState.Installed
+            }
+            PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                activeSessionId = null
+                _state.value = lastReadyState ?: UpdateUiState.Idle
+            }
+            PackageInstaller.STATUS_FAILURE_CONFLICT,
+            PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> {
+                activeSessionId = null
+                val apkFile = pendingInstallFile
+                val release = pendingInstallRelease
+                if (apkFile != null && release != null) {
+                    _state.value = UpdateUiState.SigningConflict(
+                        apkFile = apkFile,
+                        release = release,
+                        installedCertSha256 = ApkPackageInspector.getInstalledSigningCertSha256(appContext),
+                        incomingCertSha256 = ApkPackageInspector.inspectApk(appContext, apkFile)
+                            ?.signingCertSha256s
+                            ?.firstOrNull(),
+                        reason = message
+                    )
+                } else {
+                    _state.value = UpdateUiState.Error(message ?: "Package installation conflict")
+                }
+            }
+            else -> {
+                activeSessionId = null
+                _state.value = UpdateUiState.Error(message ?: "Installation failed (status $status)")
+            }
+        }
+    }
+
+    fun consumePendingConfirmation(activity: Activity): Boolean {
+        val current = _state.value as? UpdateUiState.AwaitingUserConfirmation ?: return false
+        _state.value = UpdateUiState.Installing(current.release)
+        return runCatching {
+            activity.startActivity(current.confirmIntent)
+            true
+        }.getOrElse { err ->
+            activeSessionId = null
+            _state.value = UpdateUiState.Error(err.message ?: "Unable to launch installer confirmation")
+            false
+        }
+    }
+
+    fun cancelInstalling() {
+        activeSessionId?.let { AppInstallSessionManager.abandonSession(appContext, it) }
+        activeSessionId = null
+        _state.value = lastReadyState ?: UpdateUiState.Idle
+    }
+
+    fun createUninstallIntent(context: Context): Intent =
+        Intent(
+            Intent.ACTION_DELETE,
+            Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     fun createUnknownSourcesIntent(context: Context): Intent =
         Intent(
@@ -373,6 +528,9 @@ class AppUpdateManager(
             val candidateVersion = manifest.version.ifBlank {
                 manifest.tag.removePrefix("v").removePrefix("V")
             }
+            if (asset.versionCode != null && asset.versionCode < currentVersionCode) {
+                return ManifestParseResult(validManifest = true, release = null)
+            }
             val isNewerBySemVer = SemVer.isNewer(candidateVersion, currentVersion)
             val isNewerByCode = asset.versionCode != null &&
                 asset.versionCode > currentVersionCode &&
@@ -395,6 +553,7 @@ class AppUpdateManager(
                     sha256 = asset.sha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
                     sizeBytes = asset.size,
                     versionCode = asset.versionCode,
+                    signingCertSha256 = asset.signingCertSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
                     fromLan = false
                 )
             )
@@ -430,6 +589,12 @@ class AppUpdateManager(
                     it.name.startsWith("AtrisStream-AndroidTV", ignoreCase = true)
             } ?: apkAssets.firstOrNull() ?: return null
 
+            val assetSha256 = preferredAsset.digest
+                ?.trim()
+                ?.removePrefix("sha256:")
+                ?.lowercase()
+                ?.takeIf { it.isNotEmpty() }
+
             return UpdateReleaseInfo(
                 version = candidateVersion,
                 tag = dto.tagName.ifBlank { "v$candidateVersion" },
@@ -438,7 +603,7 @@ class AppUpdateManager(
                 publishedAt = dto.publishedAt,
                 downloadUrl = preferredAsset.browserDownloadUrl,
                 fileName = preferredAsset.name,
-                sha256 = null,
+                sha256 = assetSha256,
                 sizeBytes = preferredAsset.size.takeIf { it > 0L },
                 versionCode = null,
                 fromLan = false
@@ -465,6 +630,29 @@ class AppUpdateManager(
             val cleanExpected = expected?.trim()?.lowercase()
             if (cleanExpected.isNullOrEmpty()) return true
             return cleanExpected == actual.trim().lowercase()
+        }
+
+        fun isRequiredSha256Match(expected: String?, actual: String): Boolean {
+            val cleanExpected = expected?.trim()?.lowercase()
+            if (cleanExpected.isNullOrEmpty()) return false
+            return cleanExpected == actual.trim().lowercase()
+        }
+
+        fun validateDownloadUrl(rawUrl: String): Boolean {
+            val url = rawUrl.trim().toHttpUrlOrNull() ?: return false
+            if (!url.isHttps) return false
+            val host = url.host.lowercase()
+            return host == "github.com" ||
+                host == "objects.githubusercontent.com" ||
+                host == "release-assets.githubusercontent.com" ||
+                host.endsWith(".githubusercontent.com")
+        }
+
+        fun validateRemoteReleaseForDownload(release: UpdateReleaseInfo): String? {
+            if (release.downloadUrl.isBlank()) return "Missing APK download URL"
+            if (!validateDownloadUrl(release.downloadUrl)) return "Untrusted APK download URL"
+            if (release.sha256.isNullOrBlank()) return "Missing expected SHA-256 checksum"
+            return null
         }
 
         fun sanitizeFileName(raw: String): String {

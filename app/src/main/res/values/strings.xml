@@ -161,5 +161,16 @@
     <string name="update_retry_install">Retry Install</string>
     <string name="update_skip_version">Skip This Version</string>
     <string name="update_later">Later</string>
+    <string name="update_close">Close</string>
+    <string name="update_installing">Installing update… Please follow any system prompts.</string>
+    <string name="update_installed">Update installed successfully.</string>
+    <string name="update_signing_conflict_title">App Signature Mismatch</string>
+    <string name="update_signing_conflict_desc">This update is signed with a different certificate than the installed version. Android cannot update over it directly; you must uninstall the current version first.</string>
+    <string name="update_signing_conflict_certs">Installed cert: %1$s… | New cert: %2$s…</string>
+    <string name="update_signing_conflict_keep_data_warning">IMPORTANT: On Android 10+, do NOT select &quot;Keep app data&quot; when uninstalling — keeping old data causes the new install to fail.</string>
+    <string name="update_signing_conflict_backup_hint">Before uninstalling: back up your library or settings via Desktop Sync / LAN if needed, and note the release URL below so you can reinstall on TV:</string>
+    <string name="update_uninstall_old">Uninstall Old Version</string>
+    <string name="update_uninstall_failed">Could not open uninstall prompt automatically. Please uninstall AtrisStream from Android TV Settings &gt; Apps.</string>
+    <string name="update_unknown_sources_fallback">Could not open Settings automatically on this TV. Open Settings &gt; Apps &gt; Security &amp; Restrictions &gt; Unknown Sources (or Special App Access &gt; Install unknown apps) and enable it for AtrisStream.</string>
     <string name="update_error">Update error: %1$s</string>
 </resources>

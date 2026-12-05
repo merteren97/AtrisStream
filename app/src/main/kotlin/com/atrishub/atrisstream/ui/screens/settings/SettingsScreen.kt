@@ -18,6 +18,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.OpenInBrowser
@@ -29,6 +31,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -360,7 +365,9 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
                             updateState is UpdateUiState.Error,
                         enabled = updateState !is UpdateUiState.Checking &&
                             updateState !is UpdateUiState.Downloading &&
-                            updateState !is UpdateUiState.Verifying,
+                            updateState !is UpdateUiState.Verifying &&
+                            updateState !is UpdateUiState.Installing &&
+                            updateState !is UpdateUiState.AwaitingUserConfirmation,
                         onClick = { viewModel.checkForUpdates() }
                     )
 
@@ -446,17 +453,29 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
                             )
                         }
                         is UpdateUiState.PermissionRequired -> {
+                            var showSettingsFallback by remember(st) { mutableStateOf(false) }
                             Text(
                                 text = stringResource(R.string.update_permission_required),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = AtrisColors.Warning
                             )
+                            if (showSettingsFallback) {
+                                Text(
+                                    text = stringResource(R.string.update_unknown_sources_fallback),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AtrisColors.Warning
+                                )
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 TvFocusButton(
                                     text = stringResource(R.string.update_allow_unknown_apps),
                                     icon = Icons.Default.Security,
                                     isPrimary = true,
-                                    onClick = { viewModel.openUnknownSourcesSettings(context) }
+                                    onClick = {
+                                        if (!viewModel.openUnknownSourcesSettings(context)) {
+                                            showSettingsFallback = true
+                                        }
+                                    }
                                 )
                                 TvFocusButton(
                                     text = stringResource(R.string.update_retry_install),
@@ -464,6 +483,102 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
                                     onClick = { viewModel.installApk(context, st.apkFile, st.release) }
                                 )
                             }
+                        }
+                        is UpdateUiState.Installing,
+                        is UpdateUiState.AwaitingUserConfirmation -> {
+                            Text(
+                                text = stringResource(R.string.update_installing),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AtrisColors.AccentCyan
+                            )
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(4.dp),
+                                color = AtrisColors.AccentCyan,
+                                trackColor = AtrisColors.CardBorder
+                            )
+                            TvFocusButton(
+                                text = stringResource(R.string.action_cancel),
+                                icon = Icons.Default.Close,
+                                onClick = { viewModel.cancelInstalling() }
+                            )
+                        }
+                        is UpdateUiState.SigningConflict -> {
+                            var showUninstallFallback by remember(st) { mutableStateOf(false) }
+                            val releaseUrl = st.release.releaseUrl?.takeIf { it.isNotBlank() }
+                                ?: "https://github.com/merteren97/AtrisStream/releases/latest"
+                            Text(
+                                text = stringResource(R.string.update_signing_conflict_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = AtrisColors.Warning
+                            )
+                            Text(
+                                text = stringResource(R.string.update_signing_conflict_desc),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            if (!st.installedCertSha256.isNullOrBlank() || !st.incomingCertSha256.isNullOrBlank()) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.update_signing_conflict_certs,
+                                        st.installedCertSha256?.take(12) ?: "—",
+                                        st.incomingCertSha256?.take(12) ?: "—"
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AtrisColors.TextSecondary
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.update_signing_conflict_keep_data_warning),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = AtrisColors.Warning
+                            )
+                            Text(
+                                text = stringResource(R.string.update_signing_conflict_backup_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AtrisColors.TextSecondary
+                            )
+                            Text(
+                                text = releaseUrl,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AtrisColors.AccentCyan
+                            )
+                            if (showUninstallFallback) {
+                                Text(
+                                    text = stringResource(R.string.update_uninstall_failed),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AtrisColors.Error
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                TvFocusButton(
+                                    text = stringResource(R.string.update_uninstall_old),
+                                    icon = Icons.Default.Delete,
+                                    isPrimary = true,
+                                    onClick = {
+                                        if (!viewModel.uninstallApp(context)) {
+                                            showUninstallFallback = true
+                                        }
+                                    }
+                                )
+                                TvFocusButton(
+                                    text = stringResource(R.string.update_close),
+                                    icon = Icons.Default.Close,
+                                    onClick = { viewModel.dismissUpdateState() }
+                                )
+                            }
+                        }
+                        is UpdateUiState.Installed -> {
+                            Text(
+                                text = stringResource(R.string.update_installed),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AtrisColors.Success
+                            )
+                            TvFocusButton(
+                                text = stringResource(R.string.update_close),
+                                icon = Icons.Default.Close,
+                                onClick = { viewModel.dismissUpdateState() }
+                            )
                         }
                         is UpdateUiState.Error -> {
                             Text(

@@ -277,6 +277,7 @@ export interface UpdateAsset {
   sha256: string;
   size: number;
   versionCode?: number | null;
+  signingCertSha256?: string | null;
 }
 
 export interface UpdateCheckResult {

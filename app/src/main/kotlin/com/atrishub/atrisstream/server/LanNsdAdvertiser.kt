@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import com.atrishub.atrisstream.BuildConfig
 
 /**
  * Registers the TV's LAN sync HTTP server via Android's [NsdManager] so
@@ -24,10 +25,16 @@ class LanNsdAdvertiser(private val context: Context) {
             runCatching {
                 val manager = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
                 val modelName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android TV"
+                val pkg = context.packageName
+                val servicePrefix = if (pkg.endsWith(".debug")) "AtrisStream-Debug" else "AtrisStream"
                 val serviceInfo = NsdServiceInfo().apply {
-                    serviceName = "AtrisStream-$modelName"
+                    serviceName = "$servicePrefix-$modelName"
                     serviceType = SERVICE_TYPE
                     setPort(port)
+                    runCatching {
+                        setAttribute("packageId", pkg)
+                        setAttribute("version", BuildConfig.VERSION_NAME)
+                    }
                 }
                 val listener = object : NsdManager.RegistrationListener {
                     override fun onServiceRegistered(info: NsdServiceInfo) = Unit
