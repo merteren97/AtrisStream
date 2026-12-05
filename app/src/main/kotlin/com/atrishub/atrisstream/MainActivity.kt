@@ -8,9 +8,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.atrishub.atrisstream.ui.AtrisApp
 import com.atrishub.atrisstream.ui.theme.AtrisStreamTheme
+import com.atrishub.atrisstream.update.UpdateUiState
 import com.atrishub.atrisstream.util.LocaleHelper
+import kotlinx.coroutines.launch
 
 /**
  * Main entry point for AtrisStream on Android TV / Google TV.
@@ -19,6 +24,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val container = (application as AtrisApplication).container
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                container.updateManager.state.collect { updateState ->
+                    if (updateState is UpdateUiState.AwaitingUserConfirmation) {
+                        container.updateManager.consumePendingConfirmation(this@MainActivity)
+                    }
+                }
+            }
+        }
 
         setContent {
             val appLanguage by container.preferencesRepository.appLanguage.collectAsState(initial = "system")

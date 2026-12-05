@@ -13,7 +13,7 @@ Thank you for your interest in contributing to **AtrisStream**!
    - `:core:source-engine` implements `MediaProvider` drivers (`BUILTIN`, `JSON_MANIFEST`, `JS_PLUGIN`).
    - `:feature:player` handles Media3 ExoPlayer and playback UI.
    - `:app` wires everything via `AppContainer` and hosts TV screens.
-4. Ensure `./gradlew test` and `./gradlew assembleDebug` pass before opening a pull request.
+4. Ensure `./gradlew test` and `./gradlew assembleDebug` pass before opening a pull request. (Note: debug builds use `applicationIdSuffix = ".debug"` so they install alongside release builds; pass `-PallowDebugReleaseSigning=true` if running `assembleRelease` locally for R8 verification without a release keystore.)
 
 ## Creating Source Plugins (Resources / Kaynaklar)
 

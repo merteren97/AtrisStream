@@ -45,7 +45,7 @@ jobs:
         run: ./gradlew test --stacktrace
 
       - name: Build Debug & Release APKs (R8 verification)
-        run: ./gradlew assembleDebug assembleRelease --stacktrace
+        run: ./gradlew assembleDebug assembleRelease -PallowDebugReleaseSigning=true --stacktrace
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4

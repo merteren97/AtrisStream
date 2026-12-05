@@ -67,6 +67,7 @@ class AppContainer(context: Context) {
         repository = repository,
         database = database,
         context = appContext,
-        appUpdateManager = updateManager
+        appUpdateManager = updateManager,
+        preferencesRepository = preferencesRepository
     )
 }

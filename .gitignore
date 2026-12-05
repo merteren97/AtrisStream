@@ -17,6 +17,7 @@ release/
 
 # Gradle files
 .gradle/
+.kotlin/
 build/
 */build/
 */*/build/
@@ -37,6 +38,7 @@ captures/
 # Keystore files
 *.jks
 *.keystore
+keystore.properties
 
 # Log Files
 *.log

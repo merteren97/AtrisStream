@@ -161,5 +161,16 @@
     <string name="update_retry_install">Kurulumu Tekrar Dene</string>
     <string name="update_skip_version">Bu Sürümü Atla</string>
     <string name="update_later">Daha Sonra</string>
+    <string name="update_close">Kapat</string>
+    <string name="update_installing">Güncelleme yükleniyor… Lütfen sistem yönergelerini takip edin.</string>
+    <string name="update_installed">Güncelleme başarıyla yüklendi.</string>
+    <string name="update_signing_conflict_title">Uygulama İmzası Uyuşmazlığı</string>
+    <string name="update_signing_conflict_desc">Bu güncelleme yüklü sürümden farklı bir sertifika ile imzalanmış. Android doğrudan üzerine güncelleme yapamaz; önce mevcut sürümü kaldırmanız gerekir.</string>
+    <string name="update_signing_conflict_certs">Yüklü sertifika: %1$s… | Yeni sertifika: %2$s…</string>
+    <string name="update_signing_conflict_keep_data_warning">ÖNEMLİ: Android 10+ cihazlarda kaldırırken &quot;Uygulama verilerini koru&quot; seçeneğini İŞARETLEMEYİN — eski verileri korumak yeni kurulumun başarısız olmasına yol açar.</string>
+    <string name="update_signing_conflict_backup_hint">Kaldırmadan önce: gerekirse Masaüstü Eşitleme (Desktop Sync) veya LAN üzerinden verilerinizi yedekleyin ve TV\'ye yeniden kurabilmek için aşağıdaki sürüm adresini not edin:</string>
+    <string name="update_uninstall_old">Eski Sürümü Kaldır</string>
+    <string name="update_uninstall_failed">Kaldırma ekranı otomatik açılamadı. Lütfen AtrisStream\'i Android TV Ayarlar &gt; Uygulamalar bölümünden kaldırın.</string>
+    <string name="update_unknown_sources_fallback">Bu TV\'de Ayarlar otomatik açılamadı. Ayarlar &gt; Uygulamalar &gt; Güvenlik ve Kısıtlamalar &gt; Bilinmeyen Kaynaklar (veya Özel Uygulama Erişimi &gt; Bilinmeyen uygulamaları yükle) yolundan AtrisStream için izin verin.</string>
     <string name="update_error">Güncelleme hatası: %1$s</string>
 </resources>

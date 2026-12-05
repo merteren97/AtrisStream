@@ -27,6 +27,8 @@ pub struct UpdateAsset {
     pub size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_code: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_cert_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -289,6 +291,7 @@ pub fn parse_github_release_fallback(json_str: &str) -> Result<UpdateManifest, S
             sha256,
             size: gh_asset.size,
             version_code: None,
+            signing_cert_sha256: None,
         };
 
         if lower.ends_with(".apk") {
@@ -480,6 +483,13 @@ pub fn verify_sha256_hex(actual_hex: &str, expected_hex: &str) -> Result<(), Str
     Ok(())
 }
 
+pub fn verify_required_sha256_hex(actual_hex: &str, expected_hex: &str) -> Result<(), String> {
+    if expected_hex.trim().is_empty() {
+        return Err("SHA-256 verification failed: expected checksum is missing".to_string());
+    }
+    verify_sha256_hex(actual_hex, expected_hex)
+}
+
 async fn file_sha256_hex(path: &Path) -> Result<String, String> {
     let mut file = tokio::fs::File::open(path)
         .await
@@ -532,6 +542,9 @@ async fn download_and_verify_asset(
     target: &str,
 ) -> Result<(PathBuf, bool, String), String> {
     let validated_url = validate_download_url(&asset.url)?;
+    if asset.sha256.trim().is_empty() {
+        return Err("SHA-256 verification failed: expected checksum is missing".to_string());
+    }
     let cache_dir = app_handle
         .path()
         .app_cache_dir()
@@ -544,10 +557,10 @@ async fn download_and_verify_asset(
     let safe_name = sanitize_file_name(&asset.file_name);
     let dest_path = updates_dir.join(&safe_name);
 
-    // Reuse cached file if it already exists and passes SHA-256 verification.
-    if dest_path.exists() && !asset.sha256.trim().is_empty() {
+    // Reuse cached file if it already exists and passes required SHA-256 verification.
+    if dest_path.exists() {
         if let Ok(existing_sha) = Box::pin(file_sha256_hex(&dest_path)).await {
-            if verify_sha256_hex(&existing_sha, &asset.sha256).is_ok() {
+            if verify_required_sha256_hex(&existing_sha, &asset.sha256).is_ok() {
                 return Ok((dest_path, true, existing_sha));
             }
         }
@@ -633,8 +646,7 @@ async fn download_and_verify_asset(
     );
 
     let computed_sha = hex::encode(hasher.finalize());
-    let has_expected_sha = !asset.sha256.trim().is_empty();
-    if let Err(err) = verify_sha256_hex(&computed_sha, &asset.sha256) {
+    if let Err(err) = verify_required_sha256_hex(&computed_sha, &asset.sha256) {
         let _ = tokio::fs::remove_file(&part_path).await;
         emit_progress(app_handle, target, "error", downloaded, total_bytes, err.clone());
         return Err(err);
@@ -647,7 +659,7 @@ async fn download_and_verify_asset(
         .await
         .map_err(|e| format!("Failed to finalize downloaded update file: {e}"))?;
 
-    Ok((dest_path, has_expected_sha, computed_sha))
+    Ok((dest_path, true, computed_sha))
 }
 
 pub async fn download_and_install_update(
@@ -791,6 +803,68 @@ fn launch_installer(path: &Path) -> Result<bool, String> {
     }
 }
 
+fn tv_migration_guide(reason: &str) -> String {
+    format!(
+        "{reason}\n\
+         1. Run \"Sync Now\" on Desktop to back up your sources, watchlist, and progress.\n\
+         2. Uninstall the old AtrisStream app completely on your TV (do NOT check \"Keep app data\").\n\
+         3. Install the new APK on your TV, then re-pair with the 6-digit PIN and Sync from Desktop."
+    )
+}
+
+pub fn validate_tv_push_compatibility(
+    tv_info: &atris_sync::TvInfoResponse,
+    android_asset: &UpdateAsset,
+    _target_version: &str,
+) -> Result<(), String> {
+    if tv_info.package_id.as_deref() == Some("com.atrishub.atrisstream.debug") {
+        return Err(
+            "TV is running a debug build (com.atrishub.atrisstream.debug) and cannot be updated with a release APK."
+                .to_string(),
+        );
+    }
+
+    let tv_ver = parse_semver(&tv_info.version)
+        .map_err(|e| format!("Invalid TV version '{}': {e}", tv_info.version))?;
+    let legacy_cutoff = parse_semver("0.1.6").expect("valid cutoff semver");
+    if tv_ver <= legacy_cutoff {
+        return Err(tv_migration_guide(&format!(
+            "TV is running v{}, which used temporary CI signing keys and cannot be upgraded in place:",
+            tv_info.version
+        )));
+    }
+
+    if let (Some(expected_cert), Some(installed_cert)) = (
+        android_asset
+            .signing_cert_sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        tv_info
+            .signing_cert_sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        if !expected_cert.eq_ignore_ascii_case(installed_cert) {
+            return Err(tv_migration_guide(
+                "TV app signing certificate does not match this release APK:",
+            ));
+        }
+    }
+
+    if let Some(next_vc) = android_asset.version_code {
+        if next_vc < tv_info.version_code {
+            return Err(format!(
+                "Cannot push TV update: target versionCode ({next_vc}) is lower than installed versionCode ({}).",
+                tv_info.version_code
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 pub async fn push_android_update_to_tv(
     app_handle: AppHandle,
     storage: &AtrisStorage,
@@ -803,8 +877,11 @@ pub async fn push_android_update_to_tv(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Paired TV device not found".to_string())?;
 
+    let tv_info = atris_sync::fetch_tv_info(&device).await?;
+    validate_tv_push_compatibility(&tv_info, &android_asset, &target_version)?;
+
     let current_version = app_handle.package_info().version.to_string();
-    let (apk_path, _, computed_sha) =
+    let (apk_path, _, _) =
         Box::pin(download_and_verify_asset(&app_handle, &android_asset, &current_version, "tv"))
             .await?;
 
@@ -817,16 +894,13 @@ pub async fn push_android_update_to_tv(
         format!("Sending APK v{target_version} to {}...", device.name),
     );
 
-    let effective_sha = if android_asset.sha256.trim().is_empty() {
-        computed_sha
-    } else {
-        android_asset.sha256.trim().to_ascii_lowercase()
-    };
+    let effective_sha = android_asset.sha256.trim().to_ascii_lowercase();
 
     let result = Box::pin(atris_sync::push_apk_update_to_tv(
         &device,
         &apk_path,
         &target_version,
+        android_asset.version_code,
         &effective_sha,
     ))
     .await;
@@ -974,5 +1048,132 @@ mod tests {
         let actual = fut.await.expect("sha256 should succeed");
         let _ = tokio::fs::remove_file(&path).await;
         assert_eq!(actual, compute_sha256_hex(payload));
+    }
+
+    #[test]
+    fn required_sha256_rejects_empty_expected() {
+        let digest = compute_sha256_hex(b"atrisstream");
+        assert!(verify_required_sha256_hex(&digest, "").is_err());
+        assert!(verify_required_sha256_hex(&digest, &digest).is_ok());
+    }
+
+    #[test]
+    fn update_asset_signing_cert_sha256_backward_compatibility() {
+        let without_cert = r#"{
+            "fileName": "AtrisStream-AndroidTV-v0.1.6.apk",
+            "url": "https://github.com/merteren97/AtrisStream/releases/download/v0.1.6/app.apk",
+            "sha256": "abc123",
+            "size": 1000,
+            "versionCode": 8
+        }"#;
+        let parsed_old: UpdateAsset = serde_json::from_str(without_cert).unwrap();
+        assert_eq!(parsed_old.signing_cert_sha256, None);
+
+        let with_cert = r#"{
+            "fileName": "AtrisStream-AndroidTV-v0.1.7.apk",
+            "url": "https://github.com/merteren97/AtrisStream/releases/download/v0.1.7/app.apk",
+            "sha256": "def456",
+            "size": 2000,
+            "versionCode": 107900,
+            "signingCertSha256": "daa29c07470f2f45dd343c648604376301faf0f01d2265d9fc8d1b1c7b7de5d6"
+        }"#;
+        let parsed_new: UpdateAsset = serde_json::from_str(with_cert).unwrap();
+        assert_eq!(
+            parsed_new.signing_cert_sha256.as_deref(),
+            Some("daa29c07470f2f45dd343c648604376301faf0f01d2265d9fc8d1b1c7b7de5d6")
+        );
+    }
+
+    #[test]
+    fn tv_push_compatibility_checks() {
+        let base_asset = UpdateAsset {
+            file_name: "AtrisStream-AndroidTV-v0.1.7.apk".to_string(),
+            url: "https://github.com/merteren97/AtrisStream/releases/download/v0.1.7/app.apk"
+                .to_string(),
+            sha256: "abc".to_string(),
+            size: 1000,
+            version_code: Some(107900),
+            signing_cert_sha256: Some(
+                "daa29c07470f2f45dd343c648604376301faf0f01d2265d9fc8d1b1c7b7de5d6".to_string(),
+            ),
+        };
+
+        let make_info = |version: &str,
+                         version_code: u64,
+                         package_id: Option<&str>,
+                         cert: Option<&str>| atris_sync::TvInfoResponse {
+            app: "AtrisStream".to_string(),
+            version: version.to_string(),
+            device_name: "Living Room TV".to_string(),
+            protocol: 1,
+            version_code,
+            package_id: package_id.map(str::to_string),
+            signing_cert_sha256: cert.map(str::to_string),
+        };
+
+        // 1. Legacy v0.1.6 rejected with migration guide
+        let legacy_err = validate_tv_push_compatibility(
+            &make_info("0.1.6", 8, None, None),
+            &base_asset,
+            "0.1.7",
+        )
+        .unwrap_err();
+        assert!(legacy_err.contains("Sync Now"));
+        assert!(legacy_err.contains("Uninstall"));
+
+        // 2. v0.1.10 (SemVer > 0.1.6) must NOT be falsely rejected as <= "0.1.6"
+        let asset_0_1_11 = UpdateAsset {
+            version_code: Some(110900),
+            ..base_asset.clone()
+        };
+        assert!(validate_tv_push_compatibility(
+            &make_info(
+                "0.1.10",
+                110900,
+                Some("com.atrishub.atrisstream"),
+                Some("DAA29C07470F2F45DD343C648604376301FAF0F01D2265D9FC8D1B1C7B7DE5D6"),
+            ),
+            &asset_0_1_11,
+            "0.1.11",
+        )
+        .is_ok());
+
+        // 3. .debug package rejected
+        let debug_err = validate_tv_push_compatibility(
+            &make_info("0.1.7", 107900, Some("com.atrishub.atrisstream.debug"), None),
+            &base_asset,
+            "0.1.7",
+        )
+        .unwrap_err();
+        assert!(debug_err.contains("com.atrishub.atrisstream.debug"));
+
+        // 4. Cert mismatch rejected with migration guide
+        let cert_err = validate_tv_push_compatibility(
+            &make_info(
+                "0.1.7",
+                107900,
+                Some("com.atrishub.atrisstream"),
+                Some("0000000000000000000000000000000000000000000000000000000000000000"),
+            ),
+            &base_asset,
+            "0.1.7",
+        )
+        .unwrap_err();
+        assert!(cert_err.contains("signing certificate"));
+        assert!(cert_err.contains("Uninstall"));
+
+        // 5. Downgrade rejected
+        let downgrade_err = validate_tv_push_compatibility(
+            &make_info(
+                "0.1.8",
+                108900,
+                Some("com.atrishub.atrisstream"),
+                Some("daa29c07470f2f45dd343c648604376301faf0f01d2265d9fc8d1b1c7b7de5d6"),
+            ),
+            &base_asset,
+            "0.1.7",
+        )
+        .unwrap_err();
+        assert!(downgrade_err.contains("lower than installed versionCode"));
     }
 }
