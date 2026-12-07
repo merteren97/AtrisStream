@@ -7,12 +7,14 @@ use atris_core::{
     AppPreferences, DiscoveredDevice, Episode, HomeSection, InstalledSource, MediaCard,
     MediaDetails, MediaType, PagedResult, PairedDevice, SourceHealthResult, SourceRepositoryView,
     SourceSearchResult, StreamResult, SubtitleAppearance, SubtitleFormat, SubtitleTrack,
-    SyncSummary, WatchProgress, WatchProgressPolicy, WatchlistItem, WatchlistTrackingPolicy,
+    SyncPayload, SyncSummary, WatchProgress, WatchProgressPolicy, WatchlistItem,
+    WatchlistTrackingPolicy,
 };
+use atris_sync::{DeviceSyncOutcome, LocalSyncServerInfo};
 use std::{
     collections::HashMap,
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, State};
 use tokio::{sync::Semaphore, task::JoinSet};
@@ -797,6 +799,124 @@ pub async fn send_source_url_to_tv(
     url: String,
 ) -> Result<String, String> {
     atris_sync::send_source_url_to_tv(&host, port, &url).await
+}
+
+#[tauri::command]
+pub async fn get_sync_server_info(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<LocalSyncServerInfo, String> {
+    if let Some(ref server) = state.sync_server {
+        return Ok(server.info());
+    }
+
+    let device_name = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "AtrisStream".to_string());
+    Ok(LocalSyncServerInfo {
+        running: false,
+        device_name,
+        host: String::new(),
+        hosts: Vec::new(),
+        port: 0,
+        pin: String::new(),
+        version: app_handle.package_info().version.to_string(),
+    })
+}
+
+#[tauri::command]
+pub async fn regenerate_sync_pin(
+    state: State<'_, AppState>,
+) -> Result<LocalSyncServerInfo, String> {
+    state
+        .sync_server
+        .as_ref()
+        .map(|server| server.regenerate_pin())
+        .ok_or_else(|| "Local sync server is not running".to_string())
+}
+
+#[tauri::command]
+pub async fn sync_all_paired_devices(
+    state: State<'_, AppState>,
+) -> Result<Vec<DeviceSyncOutcome>, String> {
+    let devices = state
+        .storage
+        .get_paired_devices()
+        .map_err(|e| e.to_string())?;
+    if devices.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut join_set = JoinSet::new();
+    for (idx, device) in devices.into_iter().enumerate() {
+        let storage = Arc::clone(&state.storage);
+        join_set.spawn(async move {
+            let device_id = device.id.clone();
+            let device_name = device.name.clone();
+            let res = tokio::time::timeout(
+                Duration::from_secs(6),
+                atris_sync::sync_with_device(&storage, &device),
+            )
+            .await;
+
+            let outcome = match res {
+                Ok(Ok(summary)) => DeviceSyncOutcome {
+                    device_id,
+                    device_name,
+                    ok: true,
+                    summary: Some(summary),
+                    error: None,
+                },
+                Ok(Err(err)) => DeviceSyncOutcome {
+                    device_id,
+                    device_name,
+                    ok: false,
+                    summary: None,
+                    error: Some(err),
+                },
+                Err(_) => DeviceSyncOutcome {
+                    device_id,
+                    device_name,
+                    ok: false,
+                    summary: None,
+                    error: Some("Device sync timed out".to_string()),
+                },
+            };
+            (idx, outcome)
+        });
+    }
+
+    let mut indexed = Vec::new();
+    while let Some(joined) = join_set.join_next().await {
+        if let Ok(item) = joined {
+            indexed.push(item);
+        }
+    }
+    indexed.sort_by_key(|(idx, _)| *idx);
+    Ok(indexed.into_iter().map(|(_, outcome)| outcome).collect())
+}
+
+#[tauri::command]
+pub async fn export_backup_json(state: State<'_, AppState>) -> Result<String, String> {
+    let payload = state
+        .storage
+        .export_sync_payload()
+        .map_err(|e| e.to_string())?;
+    serde_json::to_string_pretty(&payload)
+        .map_err(|e| format!("Failed to serialize backup JSON: {e}"))
+}
+
+#[tauri::command]
+pub async fn import_backup_json(
+    state: State<'_, AppState>,
+    json: String,
+) -> Result<SyncSummary, String> {
+    let payload: SyncPayload =
+        serde_json::from_str(&json).map_err(|e| format!("Invalid backup JSON: {e}"))?;
+    state
+        .storage
+        .merge_sync_payload(&payload)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Hls from "hls.js";
 import {
   ArrowLeft,
+  Check,
   Gauge,
   Loader2,
   Lock,
@@ -13,6 +14,7 @@ import {
   Pause,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Server,
@@ -189,6 +191,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     data: streamResult,
     isLoading: loadingStreams,
     error: streamError,
+    refetch: refetchStreams,
   } = useQuery({
     queryKey: [
       "streams",
@@ -1157,8 +1160,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         </div>
       )}
 
-      {/* Fallback Banner */}
-      {showFallbackBanner && (
+      {/* Fallback Banner (desktop only — never overlap mobile status bar) */}
+      {!mobileOS && showFallbackBanner && (
         <div className="relative z-20 mx-auto mt-3 flex items-center gap-3 rounded-xl border border-amber-500/40 bg-[#141923]/95 px-4 py-2 text-xs text-amber-200 shadow-lg">
           <span>{t.player.fallbackBanner}</span>
           <button
@@ -1172,7 +1175,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
       {/* Top HUD */}
       <div
-        className={`relative z-10 flex items-center justify-between bg-gradient-to-b from-black/85 via-black/40 to-transparent px-4 pb-4 pt-[calc(1rem+env(safe-area-inset-top))] transition-opacity duration-300 md:px-6 md:py-4 ${
+        className={`relative z-10 flex items-center justify-between bg-gradient-to-b from-black/85 via-black/40 to-transparent px-4 pb-4 pt-[max(env(safe-area-inset-top),0.75rem)] transition-opacity duration-300 md:px-6 md:py-4 ${
           hudVisible && !isLocked
             ? "opacity-100"
             : "pointer-events-none opacity-0"
@@ -1225,35 +1228,130 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         </div>
       </div>
 
-      {/* Center Loading / Error */}
-      <div className="pointer-events-none relative z-10 flex flex-1 items-center justify-center px-4">
-        {(loadingStreams || buffering || reconnectingProxy) && !errorMsg && (
-          <div className="flex flex-col items-center gap-2 rounded-2xl bg-black/70 px-6 py-4 backdrop-blur-md">
-            <Loader2 className="h-8 w-8 animate-spin text-[#38BDF8]" />
-            <span className="text-xs text-slate-200">
-              {reconnectingProxy
-                ? t.player.reconnectingProxy
-                : loadingStreams
-                  ? t.player.loadingStream
-                  : ""}
-            </span>
+      {/* Center Loading / Error / Mobile Transport Cluster */}
+      {(() => {
+        const hasError = Boolean(
+          errorMsg || streamError || (!loadingStreams && streams.length === 0)
+        );
+        const showSpinner =
+          (loadingStreams || buffering || reconnectingProxy) && !hasError;
+        const showMobileCluster =
+          isMobileLayout &&
+          hudVisible &&
+          !isLocked &&
+          !hasError &&
+          !loadingStreams;
+
+        return (
+          <div className="pointer-events-none relative z-10 flex flex-1 items-center justify-center px-4">
+            {showSpinner && (
+              <div className="flex flex-col items-center gap-2 rounded-2xl bg-black/70 px-6 py-4 backdrop-blur-md">
+                <Loader2 className="h-8 w-8 animate-spin text-[#38BDF8]" />
+                {(reconnectingProxy || loadingStreams) && (
+                  <span className="text-xs text-slate-200">
+                    {reconnectingProxy
+                      ? t.player.reconnectingProxy
+                      : t.player.loadingStream}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {hasError && (
+              <div className="pointer-events-auto w-full max-w-md rounded-2xl border border-rose-500/40 bg-[#141923]/95 p-6 text-center shadow-2xl backdrop-blur-md">
+                <p className="text-sm font-medium text-rose-300">
+                  {errorMsg ||
+                    (streamError ? String(streamError) : t.player.noStreams)}
+                </p>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErrorMsg(null);
+                      setBuffering(true);
+                      if (streamError || streams.length === 0) {
+                        void refetchStreams();
+                      } else {
+                        setProxyEpoch((e) => e + 1);
+                      }
+                    }}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#0B0E14] transition hover:bg-[#38BDF8]/90"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>{t.common.retry}</span>
+                  </button>
+                  {streams.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setDrawer("servers")}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/20"
+                    >
+                      <Server className="h-3.5 w-3.5 text-[#38BDF8]" />
+                      <span>{t.player.switchServer}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleExit()}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-xs font-medium text-slate-300 transition hover:bg-white/15 hover:text-white"
+                  >
+                    <span>{t.player.back}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {showMobileCluster && !showSpinner && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="pointer-events-auto flex items-center gap-7"
+              >
+                <button
+                  type="button"
+                  aria-label={t.player.seekBackward10}
+                  onClick={() => {
+                    seekTo(latestPosRef.current - 10_000);
+                    triggerSeekFeedback("back");
+                    bumpHud();
+                  }}
+                  className="flex h-12 w-12 items-center justify-center rounded-full border border-white/15 bg-black/50 text-white backdrop-blur-md transition active:scale-95"
+                >
+                  <RotateCcw className="h-5 w-5" />
+                </button>
+
+                <button
+                  type="button"
+                  aria-label={paused ? t.details.play : "Pause"}
+                  onClick={() => {
+                    togglePlay();
+                    bumpHud();
+                  }}
+                  className="flex h-[60px] w-[60px] items-center justify-center rounded-full border border-[#38BDF8]/50 bg-[#38BDF8]/90 text-[#0B0E14] shadow-[0_0_24px_rgba(56,189,248,0.45)] backdrop-blur-md transition active:scale-95"
+                >
+                  {paused ? (
+                    <Play className="ml-0.5 h-7 w-7 fill-current" />
+                  ) : (
+                    <Pause className="h-7 w-7 fill-current" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  aria-label={t.player.seekForward10}
+                  onClick={() => {
+                    seekTo(latestPosRef.current + 10_000);
+                    triggerSeekFeedback("forward");
+                    bumpHud();
+                  }}
+                  className="flex h-12 w-12 items-center justify-center rounded-full border border-white/15 bg-black/50 text-white backdrop-blur-md transition active:scale-95"
+                >
+                  <RotateCw className="h-5 w-5" />
+                </button>
+              </div>
+            )}
           </div>
-        )}
-        {(errorMsg || streamError || (!loadingStreams && streams.length === 0)) && (
-          <div className="pointer-events-auto max-w-md rounded-2xl border border-rose-500/40 bg-[#141923]/95 p-6 text-center">
-            <p className="text-sm font-medium text-rose-300">
-              {errorMsg ||
-                (streamError ? String(streamError) : t.player.noStreams)}
-            </p>
-            <button
-              onClick={() => void handleExit()}
-              className="mt-4 rounded-xl bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#0B0E14]"
-            >
-              {t.player.back}
-            </button>
-          </div>
-        )}
-      </div>
+        );
+      })()}
 
       {/* Drawers (Servers / Subtitles): Mobile Bottom Sheet vs Desktop Side Drawer */}
       {drawer && (
@@ -1267,38 +1365,45 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           <div
             className={
               isMobileLayout
-                ? "fixed inset-x-0 bottom-0 z-30 max-h-[70vh] overflow-y-auto rounded-t-2xl border-t border-[#283347] bg-[#141923]/95 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl backdrop-blur-md"
+                ? "fixed inset-x-0 bottom-0 z-30 max-h-[70vh] overflow-y-auto rounded-t-3xl border-t border-white/15 bg-[#141923]/95 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl backdrop-blur-xl"
                 : "relative z-20 mx-6 mb-2 ml-auto w-80 rounded-2xl border border-[#283347] bg-[#141923]/95 p-4 shadow-2xl backdrop-blur-md"
             }
           >
+          {isMobileLayout && (
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/20" />
+          )}
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-sm font-semibold text-[#F8FAFC]">
               {drawer === "servers" ? t.player.servers : t.player.subtitles}
             </h3>
             <button
               onClick={() => setDrawer(null)}
-              className="rounded p-1 text-[#94A3B8] hover:text-white"
+              className="rounded-lg p-1.5 text-[#94A3B8] hover:bg-white/10 hover:text-white"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
 
           {drawer === "servers" ? (
-            <div className="max-h-60 space-y-1.5 overflow-y-auto">
+            <div className="max-h-64 space-y-2 overflow-y-auto">
               {streams.map((s, idx) => (
                 <button
                   key={`${s.serverName}_${idx}`}
                   onClick={() => {
                     setSelectedStreamIdx(idx);
+                    setErrorMsg(null);
                     setDrawer(null);
                   }}
-                  className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs ${
+                  className={`flex min-h-[48px] w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs transition ${
                     idx === selectedStreamIdx
-                      ? "bg-[#38BDF8]/20 font-semibold text-[#38BDF8]"
+                      ? "border border-[#38BDF8]/40 bg-[#38BDF8]/20 font-semibold text-[#38BDF8]"
                       : "bg-[#1C2331] text-[#F8FAFC] hover:bg-[#283347]"
                   }`}
                 >
-                  <span>{s.serverName}</span>
+                  <div className="flex items-center gap-2">
+                    {idx === selectedStreamIdx && <Check className="h-4 w-4 shrink-0" />}
+                    <span>{s.serverName}</span>
+                  </div>
                   <span className="text-[11px] opacity-80">
                     {s.quality} · {s.format}
                   </span>
@@ -1307,19 +1412,20 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="max-h-48 space-y-1.5 overflow-y-auto">
+              <div className="max-h-56 space-y-2 overflow-y-auto">
                 <button
                   onClick={() => {
                     setSelectedSubIdx(null);
                     if (useLibmpv) api.mpvSelectSubtitle(null).catch(() => {});
                   }}
-                  className={`w-full rounded-xl px-3 py-2 text-left text-xs ${
+                  className={`flex min-h-[48px] w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs transition ${
                     selectedSubIdx === null
-                      ? "bg-[#38BDF8]/20 font-semibold text-[#38BDF8]"
-                      : "bg-[#1C2331] text-[#F8FAFC]"
+                      ? "border border-[#38BDF8]/40 bg-[#38BDF8]/20 font-semibold text-[#38BDF8]"
+                      : "bg-[#1C2331] text-[#F8FAFC] hover:bg-[#283347]"
                   }`}
                 >
-                  {t.player.off}
+                  <span>{t.player.off}</span>
+                  {selectedSubIdx === null && <Check className="h-4 w-4 shrink-0" />}
                 </button>
                 {allSubtitles.map((sub, idx) => (
                   <button
@@ -1330,13 +1436,16 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                         api.mpvSelectSubtitle(idx + 1).catch(() => {});
                       }
                     }}
-                    className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs ${
+                    className={`flex min-h-[48px] w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs transition ${
                       selectedSubIdx === idx
-                        ? "bg-[#38BDF8]/20 font-semibold text-[#38BDF8]"
-                        : "bg-[#1C2331] text-[#F8FAFC]"
+                        ? "border border-[#38BDF8]/40 bg-[#38BDF8]/20 font-semibold text-[#38BDF8]"
+                        : "bg-[#1C2331] text-[#F8FAFC] hover:bg-[#283347]"
                     }`}
                   >
-                    <span>{sub.label || sub.language}</span>
+                    <div className="flex items-center gap-2">
+                      {selectedSubIdx === idx && <Check className="h-4 w-4 shrink-0" />}
+                      <span>{sub.label || sub.language}</span>
+                    </div>
                     <span className="text-[10px] opacity-70">{sub.format}</span>
                   </button>
                 ))}
@@ -1365,86 +1474,57 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
       {/* Bottom HUD Controls */}
       <div
-        className={`relative z-10 space-y-3 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pt-8 transition-opacity duration-300 md:px-6 md:pb-5 ${
+        className={`relative z-10 space-y-3 bg-gradient-to-t from-black/95 via-black/60 to-transparent px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-8 transition-opacity duration-300 md:px-6 md:pb-5 ${
           hudVisible && !isLocked
             ? "opacity-100"
             : "pointer-events-none opacity-0"
         }`}
       >
-        {/* Seekbar */}
-        <div className="flex items-center gap-3">
-          <span className="w-12 text-right font-mono text-xs text-slate-300">
-            {formatTime(positionMs)}
-          </span>
-          <input
-            type="range"
-            min={0}
-            max={Math.max(durationMs, 1)}
-            value={Math.min(positionMs, Math.max(durationMs, 1))}
-            onChange={(e) => seekTo(Number(e.target.value))}
-            className="h-1.5 flex-1 cursor-pointer accent-[#38BDF8]"
-          />
-          <span className="w-12 font-mono text-xs text-slate-300">
-            {formatTime(durationMs)}
-          </span>
-        </div>
-
-        {/* Control Buttons */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={togglePlay}
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-[#38BDF8] text-[#0B0E14] transition-transform hover:scale-105"
-            >
-              {paused ? (
-                <Play className="ml-0.5 h-5 w-5 fill-current" />
-              ) : (
-                <Pause className="h-5 w-5 fill-current" />
-              )}
-            </button>
-
-            <div className="flex items-center gap-2">
-              <button
-                onClick={toggleMute}
-                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg p-2 text-white hover:bg-white/10"
-              >
-                {muted || volume === 0 ? (
-                  <VolumeX className="h-5 w-5" />
-                ) : (
-                  <Volume2 className="h-5 w-5" />
-                )}
-              </button>
-              {!iosRuntime && (
+        {/* Sleek Custom Scrubber */}
+        {(() => {
+          const maxMs = Math.max(durationMs, 1);
+          const pct = Math.min(100, Math.max(0, (positionMs / maxMs) * 100));
+          return (
+            <div className="flex items-center gap-3">
+              <span className="w-12 text-right font-mono text-xs tabular-nums text-slate-200">
+                {formatTime(positionMs)}
+              </span>
+              <div className="group relative flex h-6 flex-1 items-center">
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/20">
+                  <div
+                    className="h-full rounded-full bg-[#38BDF8] transition-[width] duration-75"
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+                <div
+                  className="pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#38BDF8] shadow-[0_0_10px_rgba(56,189,248,0.85)] ring-2 ring-white transition-transform group-hover:scale-110"
+                  style={{ left: `${pct}%` }}
+                />
                 <input
                   type="range"
                   min={0}
-                  max={100}
-                  value={muted ? 0 : volume}
-                  onChange={(e) => changeVolume(Number(e.target.value))}
-                  className="w-24 accent-[#38BDF8]"
+                  max={maxMs}
+                  value={Math.min(positionMs, maxMs)}
+                  onChange={(e) => seekTo(Number(e.target.value))}
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
                 />
-              )}
+              </div>
+              <span className="w-12 font-mono text-xs tabular-nums text-slate-200">
+                {formatTime(durationMs)}
+              </span>
             </div>
+          );
+        })()}
 
-            {nextEpisode && (
-              <button
-                onClick={() => void handleNextEpisode()}
-                className="flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#38BDF8] hover:text-[#0B0E14]"
-              >
-                <SkipForward className="h-4 w-4" />
-                <span>{t.player.nextEpisode}</span>
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {/* Speed */}
-            <div className="flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-1.5 text-xs text-white">
+        {/* Control Buttons */}
+        {isMobileLayout ? (
+          <div className="flex w-full items-center justify-between gap-1">
+            <div className="flex min-h-[40px] shrink-0 items-center gap-1 rounded-full border border-white/10 bg-white/10 px-2 text-[11px] text-white backdrop-blur-md">
               <Gauge className="h-3.5 w-3.5 text-[#38BDF8]" />
               <select
                 value={speed}
                 onChange={(e) => changeSpeed(Number(e.target.value))}
-                className="bg-transparent text-xs font-medium outline-none"
+                className="bg-transparent text-[11px] font-medium outline-none"
               >
                 {[0.75, 1, 1.25, 1.5, 2].map((sp) => (
                   <option key={sp} value={sp} className="bg-[#141923]">
@@ -1455,36 +1535,65 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             </div>
 
             <button
+              type="button"
               onClick={() =>
                 setDrawer((d) => (d === "subtitles" ? null : "subtitles"))
               }
-              className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium ${
+              className={`flex min-h-[40px] min-w-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium backdrop-blur-md transition ${
                 drawer === "subtitles"
-                  ? "bg-[#38BDF8] text-[#0B0E14]"
-                  : "bg-white/10 text-white hover:bg-white/20"
+                  ? "border-[#38BDF8] bg-[#38BDF8] text-[#0B0E14]"
+                  : "border-white/10 bg-white/10 text-white"
               }`}
             >
-              <Subtitles className="h-4 w-4" />
-              <span>{t.player.subtitles}</span>
+              <Subtitles className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t.player.subtitles}</span>
             </button>
 
             <button
+              type="button"
               onClick={() =>
                 setDrawer((d) => (d === "servers" ? null : "servers"))
               }
-              className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium ${
+              className={`flex min-h-[40px] min-w-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium backdrop-blur-md transition ${
                 drawer === "servers"
-                  ? "bg-[#38BDF8] text-[#0B0E14]"
-                  : "bg-white/10 text-white hover:bg-white/20"
+                  ? "border-[#38BDF8] bg-[#38BDF8] text-[#0B0E14]"
+                  : "border-white/10 bg-white/10 text-white"
               }`}
             >
-              <Server className="h-4 w-4" />
-              <span>{t.player.servers}</span>
+              <Server className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t.player.servers}</span>
+            </button>
+
+            {nextEpisode && (
+              <button
+                type="button"
+                onClick={() => void handleNextEpisode()}
+                title={t.player.nextEpisode}
+                className="flex min-h-[40px] min-w-[38px] shrink-0 items-center justify-center gap-1 rounded-full border border-white/10 bg-white/10 px-2 text-[11px] font-semibold text-white backdrop-blur-md transition active:bg-[#38BDF8] active:text-[#0B0E14]"
+              >
+                <SkipForward className="h-3.5 w-3.5 text-[#38BDF8]" />
+                <span className="hidden sm:inline">{t.player.nextEpisode}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={toggleMute}
+              aria-label="Mute"
+              className="flex min-h-[40px] min-w-[38px] shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/10 text-white backdrop-blur-md"
+            >
+              {muted || volume === 0 ? (
+                <VolumeX className="h-4 w-4 text-rose-300" />
+              ) : (
+                <Volume2 className="h-4 w-4" />
+              )}
             </button>
 
             <button
+              type="button"
               onClick={toggleFullscreen}
-              className="rounded-xl bg-white/10 p-2 text-white hover:bg-white/20"
+              aria-label={isFullscreen ? t.player.exitFullscreen : t.player.fullscreen}
+              className="flex min-h-[40px] min-w-[38px] shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/10 text-white backdrop-blur-md"
             >
               {isFullscreen ? (
                 <Minimize2 className="h-4 w-4" />
@@ -1493,7 +1602,112 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               )}
             </button>
           </div>
-        </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <button
+                onClick={togglePlay}
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-[#38BDF8] text-[#0B0E14] transition-transform hover:scale-105"
+              >
+                {paused ? (
+                  <Play className="ml-0.5 h-5 w-5 fill-current" />
+                ) : (
+                  <Pause className="h-5 w-5 fill-current" />
+                )}
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={toggleMute}
+                  className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg p-2 text-white hover:bg-white/10"
+                >
+                  {muted || volume === 0 ? (
+                    <VolumeX className="h-5 w-5" />
+                  ) : (
+                    <Volume2 className="h-5 w-5" />
+                  )}
+                </button>
+                {!iosRuntime && (
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={muted ? 0 : volume}
+                    onChange={(e) => changeVolume(Number(e.target.value))}
+                    className="w-24 accent-[#38BDF8]"
+                  />
+                )}
+              </div>
+
+              {nextEpisode && (
+                <button
+                  onClick={() => void handleNextEpisode()}
+                  className="flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#38BDF8] hover:text-[#0B0E14]"
+                >
+                  <SkipForward className="h-4 w-4" />
+                  <span>{t.player.nextEpisode}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {/* Speed */}
+              <div className="flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-1.5 text-xs text-white">
+                <Gauge className="h-3.5 w-3.5 text-[#38BDF8]" />
+                <select
+                  value={speed}
+                  onChange={(e) => changeSpeed(Number(e.target.value))}
+                  className="bg-transparent text-xs font-medium outline-none"
+                >
+                  {[0.75, 1, 1.25, 1.5, 2].map((sp) => (
+                    <option key={sp} value={sp} className="bg-[#141923]">
+                      {sp}x
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                onClick={() =>
+                  setDrawer((d) => (d === "subtitles" ? null : "subtitles"))
+                }
+                className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium ${
+                  drawer === "subtitles"
+                    ? "bg-[#38BDF8] text-[#0B0E14]"
+                    : "bg-white/10 text-white hover:bg-white/20"
+                }`}
+              >
+                <Subtitles className="h-4 w-4" />
+                <span>{t.player.subtitles}</span>
+              </button>
+
+              <button
+                onClick={() =>
+                  setDrawer((d) => (d === "servers" ? null : "servers"))
+                }
+                className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium ${
+                  drawer === "servers"
+                    ? "bg-[#38BDF8] text-[#0B0E14]"
+                    : "bg-white/10 text-white hover:bg-white/20"
+                }`}
+              >
+                <Server className="h-4 w-4" />
+                <span>{t.player.servers}</span>
+              </button>
+
+              <button
+                onClick={toggleFullscreen}
+                className="rounded-xl bg-white/10 p-2 text-white hover:bg-white/20"
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="h-4 w-4" />
+                ) : (
+                  <Maximize2 className="h-4 w-4" />
+                )}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -22,6 +22,7 @@ use url::Url;
 use uuid::Uuid;
 
 const MAX_REGISTRY_ENTRIES: usize = 64;
+const INTERNAL_PLAYLIST_XOR_KEY_HEADER: &str = "x-atris-playlist-xor-key";
 
 #[derive(Clone)]
 struct RegisteredStream {
@@ -273,6 +274,9 @@ fn build_upstream_headers(
 ) -> reqwest::header::HeaderMap {
     let mut out = reqwest::header::HeaderMap::new();
     for (k, v) in custom_headers {
+        if k.to_ascii_lowercase().starts_with("x-atris-") {
+            continue;
+        }
         if let (Ok(name), Ok(val)) = (
             reqwest::header::HeaderName::from_bytes(k.as_bytes()),
             reqwest::header::HeaderValue::from_str(v),
@@ -394,8 +398,9 @@ async fn proxy_media_url(
             }
         };
 
+        let decrypted_text = maybe_decrypt_hls_playlist(&playlist_text, custom_headers);
         let rewritten = rewrite_m3u8_playlist(
-            &playlist_text,
+            &decrypted_text,
             &final_url,
             state.port.load(Ordering::Acquire),
             ref_id,
@@ -733,6 +738,46 @@ pub fn base64url_decode_str(input: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+fn decode_base64_stripping_whitespace(input: &str) -> Option<Vec<u8>> {
+    let no_ws: String = input.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    if no_ws.is_empty() {
+        return None;
+    }
+    base64url_decode(&no_ws)
+}
+
+fn maybe_decrypt_hls_playlist(
+    playlist_text: &str,
+    custom_headers: &HashMap<String, String>,
+) -> String {
+    if playlist_text.trim_start().starts_with("#EXTM3U") {
+        return playlist_text.to_string();
+    }
+    let Some(key_b64) = custom_headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(INTERNAL_PLAYLIST_XOR_KEY_HEADER))
+        .map(|(_, v)| v.as_str())
+    else {
+        return playlist_text.to_string();
+    };
+    let Some(key) = decode_base64_stripping_whitespace(key_b64) else {
+        return playlist_text.to_string();
+    };
+    if key.is_empty() {
+        return playlist_text.to_string();
+    }
+    let Some(mut cipher_bytes) = decode_base64_stripping_whitespace(playlist_text) else {
+        return playlist_text.to_string();
+    };
+    for (i, b) in cipher_bytes.iter_mut().enumerate() {
+        *b ^= key[i % key.len()];
+    }
+    match String::from_utf8(cipher_bytes) {
+        Ok(plain) if plain.trim_start().starts_with("#EXTM3U") => plain,
+        _ => playlist_text.to_string(),
+    }
+}
+
 pub fn base64url_decode(input: &str) -> Option<Vec<u8>> {
     let clean = input.trim_end_matches('=');
     let mut out = Vec::with_capacity(clean.len() * 3 / 4);
@@ -887,5 +932,79 @@ mod tests {
             1,
             "registered stream should persist across rebind (first_url={first_url}, first_port={first_port})"
         );
+    }
+
+    #[test]
+    fn strips_internal_atris_headers_from_upstream_requests() {
+        let mut custom = HashMap::new();
+        custom.insert("Referer".to_string(), "https://flixcloud.cc/".to_string());
+        custom.insert(
+            "X-Atris-Playlist-Xor-Key".to_string(),
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string(),
+        );
+        custom.insert("x-atris-other".to_string(), "secret".to_string());
+
+        let upstream = build_upstream_headers(&custom, &HeaderMap::new());
+        assert_eq!(
+            upstream.get("referer").and_then(|v| v.to_str().ok()),
+            Some("https://flixcloud.cc/")
+        );
+        assert!(upstream.get("x-atris-playlist-xor-key").is_none());
+        assert!(upstream.get("x-atris-other").is_none());
+    }
+
+    #[test]
+    fn decrypts_xor_encrypted_m3u8_and_rewrites_segments() {
+        fn std_b64_encode(bytes: &[u8]) -> String {
+            const TABLE: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut out = String::new();
+            for chunk in bytes.chunks(3) {
+                let b0 = chunk[0] as u32;
+                let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+                let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+                let n = (b0 << 16) | (b1 << 8) | b2;
+                out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+                out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+                out.push(if chunk.len() > 1 {
+                    TABLE[((n >> 6) & 0x3F) as usize] as char
+                } else {
+                    '='
+                });
+                out.push(if chunk.len() > 2 {
+                    TABLE[(n & 0x3F) as usize] as char
+                } else {
+                    '='
+                });
+            }
+            out
+        }
+
+        let plain_m3u8 = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n720p/index.m3u8\n";
+        let key: Vec<u8> = (0u8..32u8).map(|i| i.wrapping_mul(5).wrapping_add(11)).collect();
+        let xored: Vec<u8> = plain_m3u8
+            .as_bytes()
+            .iter()
+            .enumerate()
+            .map(|(i, b)| b ^ key[i % key.len()])
+            .collect();
+        let encrypted_b64 = std_b64_encode(&xored);
+        let wrapped_b64 = format!("  {}\n{}  ", &encrypted_b64[..20], &encrypted_b64[20..]);
+
+        let mut custom = HashMap::new();
+        custom.insert("X-Atris-Playlist-Xor-Key".to_string(), std_b64_encode(&key));
+
+        let decrypted = maybe_decrypt_hls_playlist(&wrapped_b64, &custom);
+        assert_eq!(decrypted, plain_m3u8);
+
+        let rewritten = rewrite_m3u8_playlist(
+            &decrypted,
+            "https://fetch.flixcloud.cc/_v7/abc/master.m3u8",
+            45678,
+            "stream-9",
+            "tok-xyz",
+        );
+        assert!(rewritten.contains("http://127.0.0.1:45678/proxy-asset?u="));
+        assert!(rewritten.contains("&ref=stream-9&t=tok-xyz"));
     }
 }

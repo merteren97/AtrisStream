@@ -9,6 +9,9 @@ use std::{
 };
 use uuid::Uuid;
 
+pub mod server;
+pub use server::{AddSourceCallback, DeviceSyncOutcome, LocalSyncServer, LocalSyncServerInfo};
+
 const SERVICE_TYPE: &str = "_atrisstream._tcp.local.";
 
 fn now_millis() -> i64 {

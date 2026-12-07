@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { MobileBottomNav } from "./components/MobileBottomNav";
 import { Sidebar } from "./components/Sidebar";
@@ -10,6 +11,7 @@ import { usePreferences } from "./hooks/usePreferences";
 import { useAutoUpdateCheck, useUpdaterStore } from "./hooks/useUpdater";
 import { installNativeHardening } from "./lib/nativeHardening";
 import { isMobileOS, useIsMobileLayout } from "./lib/platform";
+import { api } from "./lib/tauri";
 import { BrowsePage } from "./pages/BrowsePage";
 import { DetailsPage } from "./pages/DetailsPage";
 import { HomePage } from "./pages/HomePage";
@@ -24,6 +26,7 @@ const isTauriEnv = () =>
 
 export default function App() {
   const { t } = usePreferences();
+  const queryClient = useQueryClient();
   const mobileOS = isMobileOS();
   const isMobileLayout = useIsMobileLayout();
   const route = useAppStore((s) => s.route);
@@ -36,6 +39,26 @@ export default function App() {
 
   useAutoUpdateCheck();
   useEffect(() => installNativeHardening(), []);
+
+  // Silent cross-device auto-sync on app launch (after 2s delay)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      api
+        .syncAllPairedDevices()
+        .then((outcomes) => {
+          if (outcomes.some((o) => o.ok)) {
+            queryClient.invalidateQueries({ queryKey: ["sources"] });
+            queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+            queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
+            queryClient.invalidateQueries({ queryKey: ["sourceRepositories"] });
+          }
+        })
+        .catch(() => {
+          // Best-effort silent auto-sync
+        });
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [queryClient]);
 
   useEffect(() => {
     if (mobileOS || !isTauriEnv()) return;
@@ -163,7 +186,7 @@ export default function App() {
       </div>
 
       {playerSession && <PlayerOverlay session={playerSession} />}
-      {!mobileOS && <UpdateModal />}
+      <UpdateModal />
     </div>
   );
 }

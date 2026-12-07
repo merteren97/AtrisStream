@@ -1,7 +1,11 @@
+import { useState } from "react";
 import {
   ArrowRight,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
+  ExternalLink,
   Loader2,
   ShieldCheck,
   Sparkles,
@@ -10,6 +14,8 @@ import {
 } from "lucide-react";
 import { usePreferences } from "../hooks/usePreferences";
 import { useUpdaterStore } from "../hooks/useUpdater";
+import { isAndroidRuntime, isIOSRuntime, isMobileOS } from "../lib/platform";
+import { api } from "../lib/tauri";
 
 function formatBytes(bytes?: number | null): string {
   if (!bytes || bytes <= 0) return "—";
@@ -25,6 +31,10 @@ function formatBytes(bytes?: number | null): string {
 
 export function UpdateModal() {
   const { t } = usePreferences();
+  const [sourceCopied, setSourceCopied] = useState(false);
+  const mobileOS = isMobileOS();
+  const androidRuntime = isAndroidRuntime();
+  const iosRuntime = isIOSRuntime();
   const {
     modalOpen,
     status,
@@ -40,11 +50,17 @@ export function UpdateModal() {
   if (!modalOpen || !updateInfo) return null;
 
   const isBusy =
-    status === "downloading" ||
-    status === "verifying" ||
-    status === "installing";
+    !mobileOS &&
+    (status === "downloading" ||
+      status === "verifying" ||
+      status === "installing");
 
-  const asset = updateInfo.desktopAsset;
+  const asset = mobileOS ? updateInfo.mobileAsset : updateInfo.desktopAsset;
+  const altStoreSourceUrl =
+    updateInfo.altstoreSourceUrl ||
+    `https://github.com/merteren97/AtrisStream/releases/download/${updateInfo.tag}/altstore-source.json`;
+  const mobileDownloadUrl =
+    updateInfo.mobileAsset?.url || updateInfo.releaseUrl;
   const isShaVerified =
     Boolean(asset?.sha256) &&
     ((status === "installed" && Boolean(installOutcome?.sha256Verified)) ||
@@ -167,10 +183,68 @@ export function UpdateModal() {
             </div>
           )}
 
-          {!asset && (
+          {!mobileOS && !asset && (
             <p className="text-xs text-amber-300">
               {t.updates.noDesktopAsset}
             </p>
+          )}
+
+          {mobileOS && androidRuntime && (
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
+              {t.updates.mobileAndroidNote}
+            </div>
+          )}
+
+          {mobileOS && iosRuntime && (
+            <div className="space-y-2.5 rounded-xl border border-[#38BDF8]/30 bg-[#38BDF8]/10 p-3.5 text-xs text-slate-200">
+              <p>{t.updates.mobileIosSourceNote}</p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void api.openExternalUrl(
+                      `altstore://source?url=${encodeURIComponent(altStoreSourceUrl)}`
+                    )
+                  }
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#38BDF8] px-3.5 py-2 text-xs font-semibold text-[#0B0E14]"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>{t.updates.mobileIosAltStoreBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void api.openExternalUrl(
+                      `sidestore://source?url=${encodeURIComponent(altStoreSourceUrl)}`
+                    )
+                  }
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#818CF8]/40 bg-[#818CF8]/20 px-3.5 py-2 text-xs font-semibold text-[#E0E7FF]"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>{t.updates.mobileIosSideStoreBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(altStoreSourceUrl);
+                    setSourceCopied(true);
+                    window.setTimeout(() => setSourceCopied(false), 2000);
+                  }}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs font-medium text-white"
+                >
+                  {sourceCopied ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {sourceCopied
+                      ? t.updates.mobileIosSourceCopied
+                      : t.updates.mobileIosCopySourceBtn}
+                  </span>
+                </button>
+              </div>
+            </div>
           )}
         </div>
 
@@ -192,20 +266,34 @@ export function UpdateModal() {
             >
               {t.updates.later}
             </button>
-            <button
-              onClick={() => void installUpdate()}
-              disabled={isBusy || !asset || status === "installed"}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#0B0E14] transition-opacity hover:opacity-90 disabled:opacity-50"
-            >
-              {isBusy ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
+            {mobileOS ? (
+              <button
+                onClick={() => void api.openExternalUrl(mobileDownloadUrl)}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#0B0E14] transition-opacity hover:opacity-90"
+              >
                 <Download className="h-3.5 w-3.5" />
-              )}
-              <span>
-                {isBusy ? t.updates.installing : t.updates.installBtn}
-              </span>
-            </button>
+                <span>
+                  {iosRuntime
+                    ? t.updates.mobileIosDownloadIpaBtn
+                    : t.updates.mobileAndroidDownloadBtn}
+                </span>
+              </button>
+            ) : (
+              <button
+                onClick={() => void installUpdate()}
+                disabled={isBusy || !asset || status === "installed"}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#0B0E14] transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {isBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {isBusy ? t.updates.installing : t.updates.installBtn}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </div>

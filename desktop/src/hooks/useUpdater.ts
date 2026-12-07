@@ -264,7 +264,6 @@ export function useAutoUpdateCheck() {
   }, [setProgress]);
 
   useEffect(() => {
-    if (isMobileOS()) return;
     if (!autoCheckUpdates || checkedRef.current) return;
     checkedRef.current = true;
     const timer = window.setTimeout(() => {

@@ -12,6 +12,8 @@ export type NavRoute =
   | "settings"
   | "details";
 
+export type ResourcesTab = "installed" | "repos" | "sync";
+
 interface DetailsTarget {
   sourceId: string;
   mediaId: string;
@@ -21,6 +23,7 @@ interface DetailsTarget {
 interface AppState {
   route: NavRoute;
   previousRoute: NavRoute;
+  resourcesTab: ResourcesTab;
   sidebarCollapsed: boolean;
   activeSourceId: string | null;
   searchQuery: string;
@@ -28,6 +31,8 @@ interface AppState {
   playerSession: PlayerSession | null;
 
   navigate: (route: NavRoute) => void;
+  setResourcesTab: (tab: ResourcesTab) => void;
+  openSyncTab: () => void;
   openDetails: (target: DetailsTarget) => void;
   goBackFromDetails: () => void;
   toggleSidebar: () => void;
@@ -40,6 +45,7 @@ interface AppState {
 export const useAppStore = create<AppState>((set) => ({
   route: "home",
   previousRoute: "home",
+  resourcesTab: "installed",
   sidebarCollapsed: false,
   activeSourceId: null,
   searchQuery: "",
@@ -49,6 +55,15 @@ export const useAppStore = create<AppState>((set) => ({
   navigate: (route) =>
     set((state) => ({
       route,
+      previousRoute: state.route === "details" ? state.previousRoute : state.route,
+    })),
+
+  setResourcesTab: (resourcesTab) => set({ resourcesTab }),
+
+  openSyncTab: () =>
+    set((state) => ({
+      route: "resources",
+      resourcesTab: "sync",
       previousRoute: state.route === "details" ? state.previousRoute : state.route,
     })),
 

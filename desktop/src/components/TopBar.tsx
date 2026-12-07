@@ -1,13 +1,14 @@
 import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Search, Tv } from "lucide-react";
+import { RefreshCw, Search } from "lucide-react";
 import { usePreferences } from "../hooks/usePreferences";
-import { useIsMobileLayout } from "../lib/platform";
+import { isMobileOS, useIsMobileLayout } from "../lib/platform";
 import { api } from "../lib/tauri";
 import { useAppStore } from "../store/appStore";
 
 export function TopBar() {
   const { t } = usePreferences();
+  const mobileOS = isMobileOS();
   const isMobileLayout = useIsMobileLayout();
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -16,6 +17,7 @@ export function TopBar() {
   const searchQuery = useAppStore((s) => s.searchQuery);
   const setSearchQuery = useAppStore((s) => s.setSearchQuery);
   const navigate = useAppStore((s) => s.navigate);
+  const openSyncTab = useAppStore((s) => s.openSyncTab);
 
   const { data: sources = [] } = useQuery({
     queryKey: ["sources"],
@@ -42,10 +44,14 @@ export function TopBar() {
   }, [navigate]);
 
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[#283347] bg-[#141923]/80 px-3 backdrop-blur-md md:h-16 md:gap-4 md:px-6">
+    <header
+      className={`flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-[#0B0E14]/85 px-3 backdrop-blur-xl md:h-16 md:gap-4 md:px-6 ${
+        mobileOS ? "" : ""
+      }`}
+    >
       {/* Quick Search */}
       <div className="relative flex min-w-0 max-w-md flex-1 items-center">
-        <Search className="pointer-events-none absolute left-3 h-4 w-4 text-[#94A3B8] md:left-3.5" />
+        <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-[#94A3B8]" />
         <input
           ref={searchInputRef}
           type="text"
@@ -62,7 +68,7 @@ export function TopBar() {
               ? t.topbar.quickSearchPlaceholderMobile
               : t.topbar.quickSearchPlaceholder
           }
-          className="w-full min-w-0 rounded-xl border border-[#283347] bg-[#0B0E14] py-2 pl-9 pr-3 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none transition-colors focus:border-[#38BDF8] md:pl-10 md:pr-4"
+          className="w-full min-w-0 rounded-full border border-white/10 bg-[#141923]/90 py-2 pl-9 pr-3 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none transition-colors focus:border-[#38BDF8] md:rounded-xl md:pl-10 md:pr-4"
         />
       </div>
 
@@ -72,7 +78,7 @@ export function TopBar() {
         <select
           value={activeSourceId ?? ""}
           onChange={(e) => setActiveSourceId(e.target.value || null)}
-          className="max-w-[115px] truncate rounded-xl border border-[#283347] bg-[#1C2331] px-2.5 py-2 text-xs font-medium text-[#F8FAFC] outline-none transition-colors hover:border-[#38BDF8]/60 focus:border-[#38BDF8] sm:max-w-[170px] sm:px-3"
+          className="max-w-[115px] truncate rounded-full border border-white/10 bg-[#141923] px-3 py-2 text-xs font-medium text-[#F8FAFC] outline-none transition-colors hover:border-[#38BDF8]/60 focus:border-[#38BDF8] sm:max-w-[170px] md:rounded-xl"
         >
           <option value="">{t.topbar.allSources}</option>
           {enabledSources.map((src) => (
@@ -82,16 +88,21 @@ export function TopBar() {
           ))}
         </select>
 
-        {/* TV Sync Status Pill */}
+        {/* Cross-Device Sync Status Pill */}
         <button
-          onClick={() => navigate("resources")}
-          className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors sm:gap-2 sm:px-3 ${
+          type="button"
+          onClick={openSyncTab}
+          title={t.resources.tabTvSync}
+          className={`relative flex min-h-[38px] items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors sm:gap-2 sm:px-3 ${
             pairedDevices.length > 0
               ? "border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#38BDF8] hover:bg-[#38BDF8]/20"
-              : "border-[#283347] bg-[#1C2331] text-[#94A3B8] hover:text-[#F8FAFC]"
+              : "border-white/10 bg-[#141923] text-[#94A3B8] hover:text-[#F8FAFC]"
           }`}
         >
-          <Tv className="h-3.5 w-3.5" />
+          <RefreshCw className="h-3.5 w-3.5" />
+          {pairedDevices.length > 0 && (
+            <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)] sm:hidden" />
+          )}
           <span className="hidden sm:inline">
             {pairedDevices.length > 0
               ? `${t.topbar.tvSynced} (${pairedDevices.length})`

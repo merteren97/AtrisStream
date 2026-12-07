@@ -775,6 +775,28 @@ pub fn decrypt_flixcloud_m3u8(
     iv_bytes: &[u8],
     encrypted_m: &[u8],
 ) -> Result<String, SourceError> {
+    decrypt_flixcloud_m3u8_with_playlist_key(
+        seed,
+        wasm_bytes,
+        frag1,
+        frag2,
+        frag3,
+        iv_bytes,
+        encrypted_m,
+    )
+    .map(|(url, _)| url)
+}
+
+/// Decrypts FlixCloud `M` payload and also extracts the 32-byte playlist XOR key from WASM `_c()`, if exported.
+pub fn decrypt_flixcloud_m3u8_with_playlist_key(
+    seed: &str,
+    wasm_bytes: &[u8],
+    frag1: &[u8],
+    frag2: &[u8],
+    frag3: &[u8],
+    iv_bytes: &[u8],
+    encrypted_m: &[u8],
+) -> Result<(String, Option<Vec<u8>>), SourceError> {
     if iv_bytes.len() != 16 {
         return Err(SourceError::Cipher(format!(
             "Invalid AES-CBC IV length: {}",
@@ -806,6 +828,22 @@ pub fn decrypt_flixcloud_m3u8(
     )?;
     let o_bytes = vm.read_bytes(1000 + 3 * len, len).to_vec();
 
+    let playlist_xor_key = if vm.exports.contains_key("_c") {
+        let ptr = vm.call("_c", &[])?;
+        if ptr > 0 {
+            let key_bytes = vm.read_bytes(ptr as usize, 32).to_vec();
+            if key_bytes.len() == 32 {
+                Some(key_bytes)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let mut h = [0u8; 32];
     pbkdf2_hmac::<Sha256>(&o_bytes, seed.as_bytes(), 1000, &mut h);
     let seed_bytes = seed.as_bytes();
@@ -822,8 +860,26 @@ pub fn decrypt_flixcloud_m3u8(
     let plain = decryptor
         .decrypt_padded_mut::<Pkcs7>(&mut ct)
         .map_err(|e| SourceError::Cipher(format!("AES-CBC decrypt failed: {e}")))?;
-    String::from_utf8(plain.to_vec())
-        .map_err(|e| SourceError::Cipher(format!("UTF-8 decode failed: {e}")))
+    let plaintext = String::from_utf8(plain.to_vec())
+        .map_err(|e| SourceError::Cipher(format!("UTF-8 decode failed: {e}")))?;
+
+    Ok((unwrap_flixcloud_stream_url(plaintext), playlist_xor_key))
+}
+
+fn unwrap_flixcloud_stream_url(decrypted: String) -> String {
+    let trimmed = decrypted.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) {
+            for key in ["url", "m3u8", "source"] {
+                if let Some(u) = obj.get(key).and_then(|v| v.as_str()) {
+                    if !u.is_empty() {
+                        return u.to_string();
+                    }
+                }
+            }
+        }
+    }
+    trimmed.to_string()
 }
 
 fn decode_b64_or_hex(input: &str) -> Result<Vec<u8>, SourceError> {
@@ -979,7 +1035,7 @@ pub async fn extract_streams(
     let iv_bytes = decode_b64_or_hex(iv_str)?;
     let encrypted_m = decode_b64_or_hex(m_b64)?;
 
-    let stream_url = decrypt_flixcloud_m3u8(
+    let (stream_url, playlist_xor_key) = decrypt_flixcloud_m3u8_with_playlist_key(
         seed,
         &wasm_bytes,
         &frag1,
@@ -1031,6 +1087,13 @@ pub async fn extract_streams(
                 is_external: false,
             });
         }
+    }
+
+    if let Some(key) = playlist_xor_key {
+        headers.insert(
+            "X-Atris-Playlist-Xor-Key".to_string(),
+            general_purpose::STANDARD.encode(&key),
+        );
     }
 
     Ok(StreamResult {
@@ -1218,5 +1281,96 @@ mod tests {
         let decrypted =
             decrypt_flixcloud_m3u8(seed, &wasm, frag1, frag2, frag3, &iv, &ct).unwrap();
         assert_eq!(decrypted, "https://cdn.flixcloud.cc/live/master.m3u8");
+    }
+
+    #[test]
+    fn unwraps_json_stream_url_and_extracts_c_playlist_xor_key() {
+        assert_eq!(
+            unwrap_flixcloud_stream_url(r#"{"m3u8":"https://cdn.flixcloud.cc/v7/master.m3u8"}"#.to_string()),
+            "https://cdn.flixcloud.cc/v7/master.m3u8"
+        );
+        assert_eq!(
+            unwrap_flixcloud_stream_url(r#"{"source":"https://cdn.flixcloud.cc/v7/alt.m3u8"}"#.to_string()),
+            "https://cdn.flixcloud.cc/v7/alt.m3u8"
+        );
+
+        // WASM with _s, _r, and _c() -> i32 returning offset 2048 where 32-byte key lives in data segment
+        let fn_s: Vec<u8> = vec![0x00, 0x20, 0x00, 0x24, 0x00, 0x0b];
+        let fn_r: Vec<u8> = vec![0x00, 0x41, 0x00, 0x0b];
+        // _c(): i32.const 2048 (SLEB128: 0x80 0x10), end
+        let fn_c: Vec<u8> = vec![0x00, 0x41, 0x80, 0x10, 0x0b];
+
+        let mut wasm: Vec<u8> = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+        let type_sec = vec![
+            0x03,
+            0x60, 0x01, 0x7f, 0x00, // (i32) -> ()
+            0x60, 0x05, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x01, 0x7f, // (i32 x5) -> i32
+            0x60, 0x00, 0x01, 0x7f, // () -> i32
+        ];
+        wasm.push(1);
+        wasm.push(type_sec.len() as u8);
+        wasm.extend_from_slice(&type_sec);
+        wasm.extend_from_slice(&[3, 4, 3, 0, 1, 2]);
+        wasm.extend_from_slice(&[5, 3, 1, 0, 1]);
+        wasm.extend_from_slice(&[6, 6, 1, 0x7f, 0x01, 0x41, 0x00, 0x0b]);
+
+        let exp_sec = vec![
+            0x03,
+            0x02, b'_', b's', 0x00, 0x00,
+            0x02, b'_', b'r', 0x00, 0x01,
+            0x02, b'_', b'c', 0x00, 0x02,
+        ];
+        wasm.push(7);
+        wasm.push(exp_sec.len() as u8);
+        wasm.extend_from_slice(&exp_sec);
+
+        let mut code_sec = vec![0x03];
+        code_sec.push(fn_s.len() as u8);
+        code_sec.extend_from_slice(&fn_s);
+        code_sec.push(fn_r.len() as u8);
+        code_sec.extend_from_slice(&fn_r);
+        code_sec.push(fn_c.len() as u8);
+        code_sec.extend_from_slice(&fn_c);
+        wasm.push(10);
+        wasm.push(code_sec.len() as u8);
+        wasm.extend_from_slice(&code_sec);
+
+        let xor_key: Vec<u8> = (0u8..32u8).map(|i| i.wrapping_mul(7).wrapping_add(3)).collect();
+        let mut data_sec = vec![0x01, 0x00, 0x41, 0x80, 0x10, 0x0b, 32];
+        data_sec.extend_from_slice(&xor_key);
+        wasm.push(11);
+        wasm.push(data_sec.len() as u8);
+        wasm.extend_from_slice(&data_sec);
+
+        let seed = "12345678abcdef0123456789abcdef01";
+        let frag1 = b"AAAA";
+        let frag2 = b"BBBB";
+        let frag3 = b"CCCC";
+        let expected_o = [0u8; 4];
+
+        let mut h = [0u8; 32];
+        pbkdf2_hmac::<Sha256>(&expected_o, seed.as_bytes(), 1000, &mut h);
+        let q: Vec<u8> = h
+            .iter()
+            .enumerate()
+            .map(|(i, b)| b ^ seed.as_bytes()[i % seed.len()])
+            .collect();
+        let pe: [u8; 32] = Sha256::digest(&q).into();
+
+        let iv = [0x09u8; 16];
+        let plaintext = br#"{"url":"https://fetch.flixcloud.cc/_v7/abc/master.m3u8"}"#;
+        let mut buf = vec![0u8; plaintext.len() + 16];
+        buf[..plaintext.len()].copy_from_slice(plaintext);
+        let ct = cbc::Encryptor::<Aes256>::new_from_slices(&pe, &iv)
+            .unwrap()
+            .encrypt_padded_mut::<Pkcs7>(&mut buf, plaintext.len())
+            .unwrap()
+            .to_vec();
+
+        let (url, key_opt) =
+            decrypt_flixcloud_m3u8_with_playlist_key(seed, &wasm, frag1, frag2, frag3, &iv, &ct)
+                .unwrap();
+        assert_eq!(url, "https://fetch.flixcloud.cc/_v7/abc/master.m3u8");
+        assert_eq!(key_opt, Some(xor_key));
     }
 }

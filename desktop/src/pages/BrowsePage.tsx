@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Loader2 } from "lucide-react";
+import { Film, Flame, Loader2, Sparkles, Tv } from "lucide-react";
+import { CategorySwitcherDock } from "../components/CategorySwitcherDock";
 import { MediaCardView } from "../components/MediaCardView";
 import { usePreferences } from "../hooks/usePreferences";
 import { api } from "../lib/tauri";
@@ -92,16 +93,40 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
     setHasNextPage(data.hasNextPage);
   }, [data, page]);
 
+  const activeDockRoute =
+    mediaType === "MOVIE"
+      ? "movies"
+      : mediaType === "TV"
+        ? "series"
+        : mediaType === "ANIME"
+          ? "anime"
+          : "home";
+  const CategoryIcon =
+    mediaType === "MOVIE"
+      ? Film
+      : mediaType === "TV"
+        ? Tv
+        : mediaType === "ANIME"
+          ? Flame
+          : Sparkles;
+
   return (
     <div className="space-y-6 pb-12">
+      <CategorySwitcherDock activeRoute={activeDockRoute} />
+
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#F8FAFC]">
-            {title}
-          </h1>
-          <p className="text-xs text-[#94A3B8]">
-            {items.length} {t.browse.itemsCount}
-          </p>
+        <div className="flex items-center gap-3">
+          <span className="flex h-10 w-10 items-center justify-center rounded-2xl border border-[#38BDF8]/30 bg-[#38BDF8]/10 text-[#38BDF8]">
+            <CategoryIcon className="h-5 w-5" />
+          </span>
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-[#F8FAFC]">
+              {title}
+            </h1>
+            <p className="text-xs text-[#94A3B8]">
+              {items.length} {t.browse.itemsCount}
+            </p>
+          </div>
         </div>
 
         {categorySources.length > 0 && (

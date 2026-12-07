@@ -426,8 +426,7 @@ export function SettingsPage() {
       </section>
 
       {/* Software Updates & LAN TV Relay */}
-      {!mobileOS && (
-        <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5">
+      <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <Sparkles className="h-5 w-5 text-[#38BDF8]" />
@@ -517,14 +516,24 @@ export function SettingsPage() {
               >
                 {t.updates.releaseNotes}
               </button>
-              <button
-                onClick={() => void installUpdate()}
-                disabled={!updateInfo.desktopAsset}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#38BDF8] px-3.5 py-1.5 text-xs font-semibold text-[#0B0E14] disabled:opacity-50"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>{t.updates.installBtn}</span>
-              </button>
+              {mobileOS ? (
+                <button
+                  onClick={openModal}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#38BDF8] px-3.5 py-1.5 text-xs font-semibold text-[#0B0E14]"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>{t.updates.availableBadge}</span>
+                </button>
+              ) : (
+                <button
+                  onClick={() => void installUpdate()}
+                  disabled={!updateInfo.desktopAsset}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#38BDF8] px-3.5 py-1.5 text-xs font-semibold text-[#0B0E14] disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>{t.updates.installBtn}</span>
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -537,6 +546,7 @@ export function SettingsPage() {
         )}
 
         {/* LAN TV APK Update Relay */}
+        {!mobileOS && (
         <div className="space-y-3 border-t border-[#283347] pt-4">
           <div>
             <h3 className="text-sm font-semibold text-[#F8FAFC]">
@@ -600,8 +610,8 @@ export function SettingsPage() {
             </div>
           )}
         </div>
+        )}
       </section>
-      )}
 
       {/* UI Language */}
       <section className="flex items-center justify-between rounded-2xl border border-[#283347] bg-[#141923] p-5">

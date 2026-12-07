@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Info, Play, RefreshCw, Sparkles } from "lucide-react";
+import { Film, Flame, Info, Play, RefreshCw, Sparkles, Tv } from "lucide-react";
+import { CategorySwitcherDock } from "../components/CategorySwitcherDock";
 import { HorizontalRow } from "../components/HorizontalRow";
 import { MediaCardView } from "../components/MediaCardView";
 import { usePreferences } from "../hooks/usePreferences";
@@ -10,7 +11,20 @@ import {
 } from "../lib/episodeFormat";
 import { api } from "../lib/tauri";
 import { useAppStore } from "../store/appStore";
-import type { WatchProgress } from "../types/models";
+import type { MediaType, WatchProgress } from "../types/models";
+
+function getMediaTypeMeta(type?: MediaType | null) {
+  if (type === "MOVIE") {
+    return { Icon: Film, route: "movies" as const };
+  }
+  if (type === "TV") {
+    return { Icon: Tv, route: "series" as const };
+  }
+  if (type === "ANIME") {
+    return { Icon: Flame, route: "anime" as const };
+  }
+  return { Icon: Sparkles, route: null };
+}
 
 const WATCHLIST_REFRESH_THROTTLE_MS = 15 * 60 * 1000;
 let lastHomeWatchlistRefreshAt = 0;
@@ -113,101 +127,86 @@ export function HomePage() {
 
   return (
     <div className="space-y-6 pb-8 md:space-y-8 md:pb-12">
-      {/* Mobile Quick Category Pills */}
-      <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1 md:hidden">
-        {(
-          [
-            { id: "home", label: t.home.categoryAll },
-            { id: "movies", label: t.home.categoryMovies },
-            { id: "series", label: t.home.categorySeries },
-            { id: "anime", label: t.home.categoryAnime },
-          ] as const
-        ).map((cat) => (
-          <button
-            key={cat.id}
-            type="button"
-            onClick={() => navigate(cat.id)}
-            className={`shrink-0 rounded-full px-4 py-2 text-xs font-semibold transition-colors ${
-              cat.id === "home"
-                ? "bg-[#38BDF8] text-[#0B0E14]"
-                : "border border-[#283347] bg-[#141923] text-[#94A3B8] active:border-[#38BDF8] active:text-[#F8FAFC]"
-            }`}
-          >
-            {cat.label}
-          </button>
-        ))}
-      </div>
+      {/* Mobile Iconic Category Switcher Dock */}
+      <CategorySwitcherDock activeRoute="home" />
 
       {/* Hero Spotlight */}
-      {heroItem && (
-        <div className="relative h-[240px] w-full overflow-hidden rounded-2xl border border-[#283347] bg-[#141923] sm:h-[340px]">
-          {(heroItem.backdropUrl || heroItem.posterUrl) && (
-            <img
-              src={heroItem.backdropUrl ?? heroItem.posterUrl ?? ""}
-              alt={heroItem.title}
-              className="h-full w-full object-cover opacity-55"
-            />
-          )}
-          <div className="absolute inset-0 bg-gradient-to-r from-[#0B0E14] via-[#0B0E14]/80 to-transparent" />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#0B0E14] via-transparent to-transparent" />
+      {heroItem && (() => {
+        const heroMeta = getMediaTypeMeta(heroItem.type);
+        const HeroTypeIcon = heroMeta.Icon;
+        return (
+          <div className="relative h-[260px] w-full overflow-hidden rounded-3xl border border-white/10 bg-[#141923] shadow-2xl sm:h-[340px] sm:rounded-2xl">
+            {(heroItem.backdropUrl || heroItem.posterUrl) && (
+              <img
+                src={heroItem.backdropUrl ?? heroItem.posterUrl ?? ""}
+                alt={heroItem.title}
+                className="h-full w-full object-cover opacity-65 sm:opacity-55"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-r from-[#0B0E14] via-[#0B0E14]/75 to-transparent" />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#0B0E14] via-[#0B0E14]/45 to-transparent" />
 
-          <div className="absolute bottom-4 left-4 right-4 max-w-xl space-y-2.5 sm:bottom-8 sm:left-8 sm:right-auto sm:space-y-4">
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#38BDF8]/20 px-2.5 py-0.5 text-xs font-semibold text-[#38BDF8]">
-                <Sparkles className="h-3 w-3" />
-                {heroItem.type}
-              </span>
-              {heroItem.year && (
-                <span className="text-xs font-medium text-[#94A3B8]">
-                  {heroItem.year}
+            <div className="absolute bottom-4 left-4 right-4 max-w-xl space-y-2.5 sm:bottom-8 sm:left-8 sm:right-auto sm:space-y-4">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#38BDF8]/30 bg-[#38BDF8]/20 px-2.5 py-0.5 text-xs font-semibold text-[#38BDF8] backdrop-blur-sm">
+                  <HeroTypeIcon className="h-3 w-3" />
+                  {heroItem.type}
                 </span>
-              )}
-              {heroItem.rating != null && heroItem.rating > 0 && (
-                <span className="text-xs font-semibold text-amber-400">
-                  ★ {heroItem.rating.toFixed(1)}
-                </span>
-              )}
-            </div>
+                {heroItem.year && (
+                  <span className="text-xs font-medium text-[#94A3B8]">
+                    {heroItem.year}
+                  </span>
+                )}
+                {heroItem.rating != null && heroItem.rating > 0 && (
+                  <span className="text-xs font-semibold text-amber-400">
+                    ★ {heroItem.rating.toFixed(1)}
+                  </span>
+                )}
+              </div>
 
-            <h1 className="line-clamp-2 text-xl font-bold tracking-tight text-[#F8FAFC] sm:text-3xl">
-              {heroItem.title}
-            </h1>
+              <h1 className="line-clamp-2 text-xl font-bold tracking-tight text-[#F8FAFC] sm:text-3xl">
+                {heroItem.title}
+              </h1>
 
-            <div className="flex items-center gap-2.5 pt-0.5 sm:gap-3 sm:pt-1">
-              <button
-                onClick={() =>
-                  openDetails({
-                    sourceId: heroItem.sourceId,
-                    mediaId: heroItem.id,
-                    mediaType: heroItem.type,
-                  })
-                }
-                className="flex items-center gap-2 rounded-xl bg-[#38BDF8] px-5 py-2.5 text-sm font-semibold text-[#0B0E14] shadow-lg shadow-[#38BDF8]/25 transition-transform hover:scale-[1.02]"
-              >
-                <Play className="h-4 w-4 fill-current" />
-                <span>{t.home.watchNow}</span>
-              </button>
-              <button
-                onClick={() =>
-                  openDetails({
-                    sourceId: heroItem.sourceId,
-                    mediaId: heroItem.id,
-                    mediaType: heroItem.type,
-                  })
-                }
-                className="flex items-center gap-2 rounded-xl border border-[#283347] bg-[#1C2331]/90 px-4 py-2.5 text-sm font-medium text-[#F8FAFC] transition-colors hover:border-[#38BDF8]"
-              >
-                <Info className="h-4 w-4" />
-                <span>{t.home.details}</span>
-              </button>
+              <div className="flex items-center gap-2.5 pt-0.5 sm:gap-3 sm:pt-1">
+                <button
+                  onClick={() =>
+                    openDetails({
+                      sourceId: heroItem.sourceId,
+                      mediaId: heroItem.id,
+                      mediaType: heroItem.type,
+                    })
+                  }
+                  className="flex min-h-[44px] items-center gap-2 rounded-xl bg-[#38BDF8] px-5 py-2.5 text-sm font-semibold text-[#0B0E14] shadow-lg shadow-[#38BDF8]/25 transition-transform hover:scale-[1.02] active:scale-[0.98]"
+                >
+                  <Play className="h-4 w-4 fill-current" />
+                  <span>{t.home.watchNow}</span>
+                </button>
+                <button
+                  onClick={() =>
+                    openDetails({
+                      sourceId: heroItem.sourceId,
+                      mediaId: heroItem.id,
+                      mediaType: heroItem.type,
+                    })
+                  }
+                  className="flex min-h-[44px] items-center gap-2 rounded-xl border border-white/15 bg-[#1C2331]/90 px-4 py-2.5 text-sm font-medium text-[#F8FAFC] backdrop-blur-md transition-colors hover:border-[#38BDF8]"
+                >
+                  <Info className="h-4 w-4" />
+                  <span>{t.home.details}</span>
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* New Episodes in Watchlist */}
       {newEpisodeItems.length > 0 && (
-        <HorizontalRow title={t.home.newEpisodesInWatchlist}>
+        <HorizontalRow
+          title={t.home.newEpisodesInWatchlist}
+          icon={<Sparkles className="h-4 w-4" />}
+        >
           {newEpisodeItems.map((item) => {
             const badge = formatNewEpisodeBadge(
               item,
@@ -245,7 +244,10 @@ export function HomePage() {
 
       {/* Continue Watching */}
       {continueWatching.length > 0 && (
-        <HorizontalRow title={t.home.continueWatching}>
+        <HorizontalRow
+          title={t.home.continueWatching}
+          icon={<Play className="h-4 w-4 fill-current" />}
+        >
           {continueWatching.map((item) => {
             const ratio =
               item.durationMs > 0 ? item.positionMs / item.durationMs : 0;
@@ -307,28 +309,50 @@ export function HomePage() {
 
       {/* Home Sections */}
       {!loadingHome &&
-        homeSections.map((section) => (
-          <HorizontalRow key={section.title} title={section.title}>
-            {section.items.map((item) => (
-              <MediaCardView
-                key={`${item.sourceId}_${item.type}_${item.id}`}
-                title={item.title}
-                posterUrl={item.posterUrl}
-                type={item.type}
-                year={item.year}
-                rating={item.rating}
-                subtitle={item.subtitle}
-                onClick={() =>
-                  openDetails({
-                    sourceId: item.sourceId,
-                    mediaId: item.id,
-                    mediaType: item.type,
-                  })
-                }
-              />
-            ))}
-          </HorizontalRow>
-        ))}
+        homeSections.map((section) => {
+          const firstType = section.items[0]?.type;
+          const lowerTitle = section.title.toLowerCase();
+          const inferredType: MediaType | null =
+            firstType ??
+            (lowerTitle.includes("anime")
+              ? "ANIME"
+              : lowerTitle.includes("dizi") || lowerTitle.includes("series")
+                ? "TV"
+                : lowerTitle.includes("film") || lowerTitle.includes("movie")
+                  ? "MOVIE"
+                  : null);
+          const meta = getMediaTypeMeta(inferredType);
+          const SectionIcon = meta.Icon;
+
+          return (
+            <HorizontalRow
+              key={section.title}
+              title={section.title}
+              icon={<SectionIcon className="h-4 w-4" />}
+              actionLabel={meta.route ? t.home.seeAll : undefined}
+              onAction={meta.route ? () => navigate(meta.route!) : undefined}
+            >
+              {section.items.map((item) => (
+                <MediaCardView
+                  key={`${item.sourceId}_${item.type}_${item.id}`}
+                  title={item.title}
+                  posterUrl={item.posterUrl}
+                  type={item.type}
+                  year={item.year}
+                  rating={item.rating}
+                  subtitle={item.subtitle}
+                  onClick={() =>
+                    openDetails({
+                      sourceId: item.sourceId,
+                      mediaId: item.id,
+                      mediaType: item.type,
+                    })
+                  }
+                />
+              ))}
+            </HorizontalRow>
+          );
+        })}
 
       {/* Empty state */}
       {!loadingHome && homeSections.length === 0 && (

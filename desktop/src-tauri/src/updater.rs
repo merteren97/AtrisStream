@@ -37,6 +37,12 @@ pub struct UpdateManifestAssets {
     #[serde(default)]
     pub android_tv: Option<UpdateAsset>,
     #[serde(default)]
+    pub android_mobile_apk: Option<UpdateAsset>,
+    #[serde(default)]
+    pub android_mobile_aab: Option<UpdateAsset>,
+    #[serde(default)]
+    pub ios_unsigned_ipa: Option<UpdateAsset>,
+    #[serde(default)]
     pub windows_x64_nsis: Option<UpdateAsset>,
     #[serde(default)]
     pub windows_x64_msi: Option<UpdateAsset>,
@@ -77,6 +83,8 @@ pub struct UpdateCheckResult {
     pub release_url: String,
     pub desktop_asset: Option<UpdateAsset>,
     pub android_tv_asset: Option<UpdateAsset>,
+    pub mobile_asset: Option<UpdateAsset>,
+    pub altstore_source_url: Option<String>,
     pub source: String,
 }
 
@@ -295,7 +303,18 @@ pub fn parse_github_release_fallback(json_str: &str) -> Result<UpdateManifest, S
         };
 
         if lower.ends_with(".apk") {
-            assets.android_tv = Some(item);
+            if lower.contains("androidmobile")
+                || lower.contains("android-mobile")
+                || lower.contains("android_mobile")
+            {
+                assets.android_mobile_apk = Some(item);
+            } else {
+                assets.android_tv = Some(item);
+            }
+        } else if lower.ends_with(".aab") {
+            assets.android_mobile_aab = Some(item);
+        } else if lower.ends_with(".ipa") {
+            assets.ios_unsigned_ipa = Some(item);
         } else if lower.ends_with(".exe") {
             assets.windows_x64_nsis = Some(item);
         } else if lower.ends_with(".msi") {
@@ -355,6 +374,28 @@ pub fn select_desktop_asset_for(
     }
 }
 
+pub fn select_mobile_asset_for(
+    assets: &UpdateManifestAssets,
+    os: &str,
+) -> Option<UpdateAsset> {
+    match os {
+        "android" => assets.android_mobile_apk.clone(),
+        "ios" => assets.ios_unsigned_ipa.clone(),
+        _ => None,
+    }
+}
+
+pub fn build_altstore_source_url(tag: &str, ios_ipa: Option<&UpdateAsset>) -> Option<String> {
+    let trimmed_tag = tag.trim();
+    if ios_ipa.is_some() && !trimmed_tag.is_empty() {
+        Some(format!(
+            "https://github.com/merteren97/AtrisStream/releases/download/{trimmed_tag}/altstore-source.json"
+        ))
+    } else {
+        None
+    }
+}
+
 pub async fn check_for_updates(current_version: &str) -> Result<UpdateCheckResult, String> {
     let client = build_client(current_version, Duration::from_secs(15))?;
 
@@ -378,6 +419,9 @@ pub async fn check_for_updates(current_version: &str) -> Result<UpdateCheckResul
         std::env::consts::OS,
         std::env::consts::ARCH,
     );
+    let mobile_asset = select_mobile_asset_for(&manifest.assets, std::env::consts::OS);
+    let altstore_source_url =
+        build_altstore_source_url(&manifest.tag, manifest.assets.ios_unsigned_ipa.as_ref());
 
     Ok(UpdateCheckResult {
         current_version: current_version.to_string(),
@@ -389,6 +433,8 @@ pub async fn check_for_updates(current_version: &str) -> Result<UpdateCheckResul
         release_url: manifest.release_url,
         desktop_asset,
         android_tv_asset: manifest.assets.android_tv,
+        mobile_asset,
+        altstore_source_url,
         source,
     })
 }
@@ -1175,5 +1221,104 @@ mod tests {
         )
         .unwrap_err();
         assert!(downgrade_err.contains("lower than installed versionCode"));
+    }
+
+    #[test]
+    fn mobile_assets_and_altstore_source_url_parsing() {
+        let manifest_json = r#"{
+          "schemaVersion": 1,
+          "version": "0.3.0",
+          "tag": "v0.3.0",
+          "assets": {
+            "androidTv": { "fileName": "AtrisStream-AndroidTV-v0.3.0.apk", "url": "https://dl/tv.apk", "sha256": "111", "size": 100 },
+            "androidMobileApk": { "fileName": "AtrisStream-AndroidMobile-v0.3.0.apk", "url": "https://dl/mobile.apk", "sha256": "222", "size": 200 },
+            "androidMobileAab": { "fileName": "AtrisStream-AndroidMobile-v0.3.0.aab", "url": "https://dl/mobile.aab", "sha256": "333", "size": 300 },
+            "iosUnsignedIpa": { "fileName": "AtrisStream-iOS-Unsigned-v0.3.0.ipa", "url": "https://dl/app.ipa", "sha256": "444", "size": 400 }
+          }
+        }"#;
+
+        let manifest = parse_manifest_json(manifest_json).expect("manifest should parse");
+        assert_eq!(
+            manifest.assets.android_tv.as_ref().unwrap().file_name,
+            "AtrisStream-AndroidTV-v0.3.0.apk"
+        );
+        assert_eq!(
+            manifest.assets.android_mobile_apk.as_ref().unwrap().file_name,
+            "AtrisStream-AndroidMobile-v0.3.0.apk"
+        );
+        assert_eq!(
+            manifest.assets.android_mobile_aab.as_ref().unwrap().file_name,
+            "AtrisStream-AndroidMobile-v0.3.0.aab"
+        );
+        assert_eq!(
+            manifest.assets.ios_unsigned_ipa.as_ref().unwrap().file_name,
+            "AtrisStream-iOS-Unsigned-v0.3.0.ipa"
+        );
+
+        assert_eq!(
+            select_mobile_asset_for(&manifest.assets, "android")
+                .unwrap()
+                .file_name,
+            "AtrisStream-AndroidMobile-v0.3.0.apk"
+        );
+        assert_eq!(
+            select_mobile_asset_for(&manifest.assets, "ios")
+                .unwrap()
+                .file_name,
+            "AtrisStream-iOS-Unsigned-v0.3.0.ipa"
+        );
+        assert!(select_mobile_asset_for(&manifest.assets, "windows").is_none());
+
+        assert_eq!(
+            build_altstore_source_url(
+                &manifest.tag,
+                manifest.assets.ios_unsigned_ipa.as_ref()
+            )
+            .as_deref(),
+            Some("https://github.com/merteren97/AtrisStream/releases/download/v0.3.0/altstore-source.json")
+        );
+        assert_eq!(build_altstore_source_url(&manifest.tag, None), None);
+
+        let gh_json = r#"{
+          "tag_name": "v0.3.0",
+          "assets": [
+            { "name": "AtrisStream-AndroidTV-v0.3.0.apk", "browser_download_url": "https://dl/tv.apk", "size": 100 },
+            { "name": "AtrisStream-AndroidMobile-v0.3.0.apk", "browser_download_url": "https://dl/mobile.apk", "size": 200 },
+            { "name": "AtrisStream-AndroidMobile-v0.3.0.aab", "browser_download_url": "https://dl/mobile.aab", "size": 300 },
+            { "name": "AtrisStream-iOS-Unsigned-v0.3.0.ipa", "browser_download_url": "https://dl/app.ipa", "size": 400 }
+          ]
+        }"#;
+        let gh_manifest = parse_github_release_fallback(gh_json).expect("gh fallback should parse");
+        assert_eq!(
+            gh_manifest.assets.android_tv.as_ref().unwrap().file_name,
+            "AtrisStream-AndroidTV-v0.3.0.apk"
+        );
+        assert_eq!(
+            gh_manifest
+                .assets
+                .android_mobile_apk
+                .as_ref()
+                .unwrap()
+                .file_name,
+            "AtrisStream-AndroidMobile-v0.3.0.apk"
+        );
+        assert_eq!(
+            gh_manifest
+                .assets
+                .android_mobile_aab
+                .as_ref()
+                .unwrap()
+                .file_name,
+            "AtrisStream-AndroidMobile-v0.3.0.aab"
+        );
+        assert_eq!(
+            gh_manifest
+                .assets
+                .ios_unsigned_ipa
+                .as_ref()
+                .unwrap()
+                .file_name,
+            "AtrisStream-iOS-Unsigned-v0.3.0.ipa"
+        );
     }
 }

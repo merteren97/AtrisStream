@@ -125,9 +125,7 @@ impl MediaProvider for ReAnimeProvider {
         let root: Value = serde_json::from_str(&body)?;
         let info = root.get("data").or_else(|| root.get("anime")).unwrap_or(&root);
 
-        let anilist_id = str_field(info, &["anilist_id", "anilistId", "anime_id", "id"])
-            .or_else(|| int_field(info, &["anilist_id", "anilistId"]).map(|n| n.to_string()))
-            .unwrap_or_else(|| media_id.to_string());
+        let anilist_id = resolve_reanime_anilist_id(info, media_id);
         let mal_id = str_field(info, &["mal_id", "malId"])
             .or_else(|| int_field(info, &["mal_id", "malId"]).map(|n| n.to_string()))
             .unwrap_or_default();
@@ -145,6 +143,7 @@ impl MediaProvider for ReAnimeProvider {
             let mut all_streams = Vec::new();
             let mut all_subs = Vec::new();
             let mut seen_sub_urls = HashSet::new();
+            let mut last_err: Option<SourceError> = None;
 
             for (data_link, server_name, data_type) in server_entries {
                 let label = if data_type.is_empty() {
@@ -152,17 +151,22 @@ impl MediaProvider for ReAnimeProvider {
                 } else {
                     format!("ReAnime • {server_name} ({data_type})")
                 };
-                if let Ok(res) = flixcloud::extract_streams(&self.http, &data_link, &label).await {
-                    for mut s in res.streams {
-                        if !data_type.is_empty() && s.audio_lang.is_none() {
-                            s.audio_lang = Some(data_type.to_lowercase());
+                match flixcloud::extract_streams(&self.http, &data_link, &label).await {
+                    Ok(res) => {
+                        for mut s in res.streams {
+                            if !data_type.is_empty() && s.audio_lang.is_none() {
+                                s.audio_lang = Some(data_type.to_lowercase());
+                            }
+                            all_streams.push(s);
                         }
-                        all_streams.push(s);
+                        for sub in res.subtitles {
+                            if seen_sub_urls.insert(sub.url.clone()) {
+                                all_subs.push(sub);
+                            }
+                        }
                     }
-                    for sub in res.subtitles {
-                        if seen_sub_urls.insert(sub.url.clone()) {
-                            all_subs.push(sub);
-                        }
+                    Err(e) => {
+                        last_err = Some(e);
                     }
                 }
             }
@@ -172,6 +176,9 @@ impl MediaProvider for ReAnimeProvider {
                     streams: all_streams,
                     subtitles: all_subs,
                 });
+            }
+            if let Some(err) = last_err {
+                return Err(err);
             }
         }
 
@@ -421,6 +428,14 @@ fn str_field(val: &Value, keys: &[&str]) -> Option<String> {
     None
 }
 
+fn resolve_reanime_anilist_id(info: &Value, media_id: &str) -> String {
+    int_field(info, &["anilist_id", "anilistId"])
+        .map(|n| n.to_string())
+        .or_else(|| str_field(info, &["anilist_id", "anilistId"]))
+        .or_else(|| str_field(info, &["anime_id", "id"]))
+        .unwrap_or_else(|| media_id.to_string())
+}
+
 fn int_field(val: &Value, keys: &[&str]) -> Option<i32> {
     for k in keys {
         if let Some(n) = val.get(*k).and_then(|v| v.as_i64()) {
@@ -485,5 +500,34 @@ mod tests {
         assert_eq!(servers.len(), 2);
         assert_eq!(servers[0].0, "https://flixcloud.cc/e/111?v=1");
         assert_eq!(servers[1].2, "dub");
+    }
+
+    #[test]
+    fn resolves_integer_anilist_id_before_string_anime_id() {
+        let info = serde_json::json!({
+            "anime_id": "overgeared-vc4j78",
+            "anilist_id": 212888
+        });
+        assert_eq!(
+            resolve_reanime_anilist_id(&info, "overgeared-vc4j78"),
+            "212888"
+        );
+
+        let string_anilist = serde_json::json!({
+            "anime_id": "some-slug",
+            "anilist_id": "998877"
+        });
+        assert_eq!(
+            resolve_reanime_anilist_id(&string_anilist, "some-slug"),
+            "998877"
+        );
+
+        let fallback_slug = serde_json::json!({
+            "anime_id": "only-slug"
+        });
+        assert_eq!(
+            resolve_reanime_anilist_id(&fallback_slug, "media-id"),
+            "only-slug"
+        );
     }
 }

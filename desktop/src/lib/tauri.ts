@@ -1,11 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { isMobileOS } from "./platform";
 import type {
   AppPreferences,
+  DeviceSyncOutcome,
   DiscoveredDevice,
   Episode,
   HomeSection,
   InstalledSource,
+  LocalSyncServerInfo,
   MediaCard,
   MediaDetails,
   MediaType,
@@ -66,8 +69,26 @@ export const api = {
     }),
   updateAllSourcesFromRepo: (repoUrl: string) =>
     invoke<InstalledSource[]>("update_all_sources_from_repo", { repoUrl }),
-  openExternalUrl: (url: string) =>
-    invoke<void>("open_external_url", { url }),
+  openExternalUrl: async (url: string): Promise<void> => {
+    const trimmed = url.trim();
+    if (!trimmed) return;
+    if (isMobileOS()) {
+      const lower = trimmed.toLowerCase();
+      if (lower.startsWith("altstore://") || lower.startsWith("sidestore://")) {
+        window.location.href = trimmed;
+        return;
+      }
+      if (lower.startsWith("https://") || lower.startsWith("http://")) {
+        const opened = window.open(trimmed, "_blank", "noopener,noreferrer");
+        if (!opened) {
+          window.location.href = trimmed;
+        }
+        return;
+      }
+      throw new Error(`Unsupported mobile URL scheme: ${trimmed}`);
+    }
+    await invoke<void>("open_external_url", { url: trimmed });
+  },
 
   // Media Catalog
   getHome: (sourceId?: string) =>
@@ -209,7 +230,7 @@ export const api = {
   onMpvState: (handler: (state: MpvPlaybackState) => void): Promise<UnlistenFn> =>
     listen<MpvPlaybackState>("mpv-state", (event) => handler(event.payload)),
 
-  // LAN TV Sync
+  // LAN Device Sync & Backup
   discoverTvDevices: () => invoke<DiscoveredDevice[]>("discover_tv_devices"),
   pairTvDevice: (host: string, port: number, pin: string) =>
     invoke<PairedDevice>("pair_tv_device", { host, port, pin }),
@@ -220,6 +241,15 @@ export const api = {
     invoke<SyncSummary>("sync_with_tv", { deviceId }),
   sendSourceUrlToTv: (host: string, port: number, url: string) =>
     invoke<string>("send_source_url_to_tv", { host, port, url }),
+  getSyncServerInfo: () =>
+    invoke<LocalSyncServerInfo>("get_sync_server_info"),
+  regenerateSyncPin: () =>
+    invoke<LocalSyncServerInfo>("regenerate_sync_pin"),
+  syncAllPairedDevices: () =>
+    invoke<DeviceSyncOutcome[]>("sync_all_paired_devices"),
+  exportBackupJson: () => invoke<string>("export_backup_json"),
+  importBackupJson: (json: string) =>
+    invoke<SyncSummary>("import_backup_json", { json }),
 
   // Auto-Updater & LAN TV APK Relay
   checkForUpdates: () => invoke<UpdateCheckResult>("check_for_updates"),

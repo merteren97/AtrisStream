@@ -4,12 +4,15 @@ import {
   Activity,
   AlertTriangle,
   ArrowUpCircle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   Download,
   ExternalLink,
   FolderGit2,
+  HardDriveDownload,
   Layers,
   Loader2,
   Plus,
@@ -18,13 +21,16 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Trash2,
   Tv,
+  Upload,
   XCircle,
 } from "lucide-react";
 import { usePreferences } from "../hooks/usePreferences";
 import { api } from "../lib/tauri";
+import { useAppStore } from "../store/appStore";
 import type {
   DiscoveredDevice,
   MediaType,
@@ -34,7 +40,6 @@ import type {
   SyncSummary,
 } from "../types/models";
 
-type ResourceTab = "installed" | "repositories" | "tvSync";
 type ResourceCategoryFilter = "ALL" | MediaType;
 
 interface RepoFilterState {
@@ -106,7 +111,8 @@ export function ResourcesPage() {
   const { prefs, t } = usePreferences();
   const queryClient = useQueryClient();
 
-  const [activeTab, setActiveTab] = useState<ResourceTab>("installed");
+  const activeTab = useAppStore((s) => s.resourcesTab);
+  const setActiveTab = useAppStore((s) => s.setResourcesTab);
   const [categoryFilter, setCategoryFilter] =
     useState<ResourceCategoryFilter>("ALL");
 
@@ -145,7 +151,7 @@ export function ResourcesPage() {
     Record<string, string>
   >({});
 
-  // TV Sync State
+  // TV & Cross-Device Sync State
   const [discovered, setDiscovered] = useState<DiscoveredDevice[]>([]);
   const [host, setHost] = useState("");
   const [port, setPort] = useState("8787");
@@ -153,6 +159,9 @@ export function ResourcesPage() {
   const [tvStatus, setTvStatus] = useState<string | null>(null);
   const [syncSummary, setSyncSummary] = useState<SyncSummary | null>(null);
   const [sendUrl, setSendUrl] = useState("");
+  const [pinCopied, setPinCopied] = useState(false);
+  const [backupInput, setBackupInput] = useState("");
+  const [backupStatus, setBackupStatus] = useState<string | null>(null);
 
   const { data: sources = [] } = useQuery({
     queryKey: ["sources"],
@@ -167,6 +176,12 @@ export function ResourcesPage() {
   const { data: pairedDevices = [] } = useQuery({
     queryKey: ["pairedDevices"],
     queryFn: api.getPairedDevices,
+  });
+
+  const { data: syncServerInfo, refetch: refetchSyncServerInfo } = useQuery({
+    queryKey: ["syncServerInfo"],
+    queryFn: api.getSyncServerInfo,
+    enabled: activeTab === "sync",
   });
 
   const totalRepoUpdates = useMemo(
@@ -419,6 +434,88 @@ export function ResourcesPage() {
     onError: (err) => setTvStatus(String(err)),
   });
 
+  const syncAllMutation = useMutation({
+    mutationFn: api.syncAllPairedDevices,
+    onSuccess: (outcomes) => {
+      const okOutcomes = outcomes.filter((o) => o.ok && o.summary);
+      if (okOutcomes.length > 0) {
+        const total = okOutcomes.reduce<SyncSummary>(
+          (acc, o) => ({
+            pushedSources: acc.pushedSources + (o.summary?.pushedSources ?? 0),
+            pulledSources: acc.pulledSources + (o.summary?.pulledSources ?? 0),
+            mergedProgress: acc.mergedProgress + (o.summary?.mergedProgress ?? 0),
+            mergedWatchlist: acc.mergedWatchlist + (o.summary?.mergedWatchlist ?? 0),
+          }),
+          { pushedSources: 0, pulledSources: 0, mergedProgress: 0, mergedWatchlist: 0 }
+        );
+        setSyncSummary(total);
+        queryClient.invalidateQueries({ queryKey: ["pairedDevices"] });
+        queryClient.invalidateQueries({ queryKey: ["sources"] });
+        queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
+        queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+        queryClient.invalidateQueries({ queryKey: ["sourceRepositories"] });
+      }
+      const failed = outcomes.filter((o) => !o.ok);
+      if (failed.length > 0) {
+        setTvStatus(
+          failed.map((f) => `${f.deviceName}: ${f.error ?? "error"}`).join(" · ")
+        );
+      } else {
+        setTvStatus(null);
+      }
+    },
+    onError: (err) => setTvStatus(String(err)),
+  });
+
+  const regeneratePinMutation = useMutation({
+    mutationFn: api.regenerateSyncPin,
+    onSuccess: (info) => {
+      queryClient.setQueryData(["syncServerInfo"], info);
+    },
+    onError: (err) => setTvStatus(String(err)),
+  });
+
+  const importBackupMutation = useMutation({
+    mutationFn: (json: string) => api.importBackupJson(json),
+    onSuccess: (summary) => {
+      setSyncSummary(summary);
+      setBackupInput("");
+      setBackupStatus(t.resources.backupImported);
+      queryClient.invalidateQueries({ queryKey: ["sources"] });
+      queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+      queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
+      queryClient.invalidateQueries({ queryKey: ["sourceRepositories"] });
+    },
+    onError: (err) => setBackupStatus(String(err)),
+  });
+
+  const handleCopyBackupJson = async () => {
+    try {
+      const json = await api.exportBackupJson();
+      await navigator.clipboard.writeText(json);
+      setBackupStatus(t.resources.backupCopied);
+    } catch (err) {
+      setBackupStatus(String(err));
+    }
+  };
+
+  const handleDownloadBackupJson = async () => {
+    try {
+      const json = await api.exportBackupJson();
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `atrisstream-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setBackupStatus(String(err));
+    }
+  };
+
   const removeDeviceMutation = useMutation({
     mutationFn: (id: string) => api.removePairedDevice(id),
     onSuccess: () => {
@@ -458,20 +555,20 @@ export function ResourcesPage() {
           {t.resources.title}
         </h1>
 
-        <div className="no-scrollbar flex w-full items-center gap-1 overflow-x-auto rounded-2xl border border-[#283347] bg-[#141923] p-1 sm:inline-flex sm:w-auto">
+        <div className="grid w-full grid-cols-3 items-center gap-1 rounded-2xl border border-[#283347] bg-[#141923] p-1 sm:inline-flex sm:w-auto">
           <button
             type="button"
             onClick={() => setActiveTab("installed")}
-            className={`inline-flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors sm:px-4 ${
+            className={`inline-flex min-w-0 items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[11px] font-semibold transition-colors sm:px-4 sm:text-xs ${
               activeTab === "installed"
                 ? "bg-[#38BDF8] text-[#0B0E14] shadow-sm"
                 : "text-[#94A3B8] hover:text-[#F8FAFC]"
             }`}
           >
-            <Layers className="h-3.5 w-3.5" />
-            <span>{t.resources.tabInstalled}</span>
+            <Layers className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{t.resources.tabInstalled}</span>
             <span
-              className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+              className={`hidden rounded-full px-1.5 py-0.5 text-[10px] font-bold sm:inline ${
                 activeTab === "installed"
                   ? "bg-[#0B0E14]/20 text-[#0B0E14]"
                   : "bg-[#1C2331] text-[#94A3B8]"
@@ -483,19 +580,19 @@ export function ResourcesPage() {
 
           <button
             type="button"
-            onClick={() => setActiveTab("repositories")}
-            className={`inline-flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors sm:px-4 ${
-              activeTab === "repositories"
+            onClick={() => setActiveTab("repos")}
+            className={`inline-flex min-w-0 items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[11px] font-semibold transition-colors sm:px-4 sm:text-xs ${
+              activeTab === "repos"
                 ? "bg-[#38BDF8] text-[#0B0E14] shadow-sm"
                 : "text-[#94A3B8] hover:text-[#F8FAFC]"
             }`}
           >
-            <FolderGit2 className="h-3.5 w-3.5" />
-            <span>{t.resources.tabRepositories}</span>
+            <FolderGit2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{t.resources.tabRepositories}</span>
             {totalRepoUpdates > 0 && (
               <span
                 className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                  activeTab === "repositories"
+                  activeTab === "repos"
                     ? "bg-[#0B0E14] text-[#38BDF8]"
                     : "bg-amber-500/20 text-amber-300"
                 }`}
@@ -507,15 +604,15 @@ export function ResourcesPage() {
 
           <button
             type="button"
-            onClick={() => setActiveTab("tvSync")}
-            className={`inline-flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors sm:px-4 ${
-              activeTab === "tvSync"
+            onClick={() => setActiveTab("sync")}
+            className={`inline-flex min-w-0 items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[11px] font-semibold transition-colors sm:px-4 sm:text-xs ${
+              activeTab === "sync"
                 ? "bg-[#38BDF8] text-[#0B0E14] shadow-sm"
                 : "text-[#94A3B8] hover:text-[#F8FAFC]"
             }`}
           >
-            <Tv className="h-3.5 w-3.5" />
-            <span>{t.resources.tabTvSync}</span>
+            <Smartphone className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{t.resources.tabTvSync}</span>
           </button>
         </div>
       </div>
@@ -670,7 +767,7 @@ export function ResourcesPage() {
                         {hasRepoUpdate && (
                           <button
                             type="button"
-                            onClick={() => setActiveTab("repositories")}
+                            onClick={() => setActiveTab("repos")}
                             className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/30"
                           >
                             <ArrowUpCircle className="h-3 w-3" />
@@ -764,7 +861,7 @@ export function ResourcesPage() {
       )}
 
       {/* TAB 2: SOURCE REPOSITORIES */}
-      {activeTab === "repositories" && (
+      {activeTab === "repos" && (
         <div className="space-y-6">
           {/* Add Repository Card */}
           <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5">
@@ -1331,37 +1428,137 @@ export function ResourcesPage() {
         </div>
       )}
 
-      {/* TAB 3: ANDROID TV SYNC */}
-      {activeTab === "tvSync" && (
-        <section className="space-y-5 rounded-2xl border border-[#283347] bg-[#141923] p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#38BDF8]/15 text-[#38BDF8]">
-                <Tv className="h-5 w-5" />
+      {/* TAB 3: CROSS-DEVICE SYNC & BACKUP */}
+      {activeTab === "sync" && (
+        <div className="space-y-6">
+          {/* This Device (Pairing Info) */}
+          <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5 sm:p-6">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#38BDF8]/15 text-[#38BDF8]">
+                  <Smartphone className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-semibold text-[#F8FAFC] sm:text-lg">
+                    {t.resources.thisDeviceTitle}
+                  </h2>
+                  <p className="text-xs text-[#94A3B8]">
+                    {t.resources.thisDeviceDesc}
+                  </p>
+                </div>
               </div>
-              <h2 className="text-lg font-semibold text-[#F8FAFC]">
-                {t.resources.tvSyncTitle}
-              </h2>
+
+              <button
+                type="button"
+                onClick={() => {
+                  void regeneratePinMutation.mutate();
+                }}
+                disabled={regeneratePinMutation.isPending}
+                className="flex items-center gap-1.5 rounded-xl border border-[#283347] bg-[#1C2331] px-3.5 py-2 text-xs font-semibold text-[#F8FAFC] transition-colors hover:border-[#38BDF8] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 text-[#38BDF8] ${
+                    regeneratePinMutation.isPending ? "animate-spin" : ""
+                  }`}
+                />
+                <span>{t.resources.regeneratePin}</span>
+              </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => discoverMutation.mutate()}
-              disabled={discoverMutation.isPending}
-              className="flex items-center gap-2 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-4 py-2 text-xs font-semibold text-[#38BDF8] hover:bg-[#38BDF8]/20 disabled:opacity-50"
-            >
-              {discoverMutation.isPending ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Radio className="h-4 w-4" />
-              )}
-              <span>
-                {discoverMutation.isPending
-                  ? t.resources.discovering
-                  : t.resources.discoverBtn}
-              </span>
-            </button>
-          </div>
+            {syncServerInfo?.running ? (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="rounded-xl border border-[#283347] bg-[#0B0E14] p-4">
+                  <p className="text-[11px] font-medium uppercase tracking-wider text-[#94A3B8]">
+                    {t.resources.lanAddressLabel} · {syncServerInfo.deviceName}
+                  </p>
+                  <p className="mt-1 font-mono text-base font-semibold tabular-nums text-[#F8FAFC]">
+                    {syncServerInfo.host}:{syncServerInfo.port}
+                  </p>
+                  {syncServerInfo.hosts.length > 1 && (
+                    <p className="mt-1 truncate text-[11px] text-[#94A3B8]">
+                      {syncServerInfo.hosts.join(", ")}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-[#38BDF8]/30 bg-[#38BDF8]/10 p-4">
+                  <div>
+                    <p className="text-[11px] font-medium uppercase tracking-wider text-[#38BDF8]">
+                      {t.resources.pairingPinLabel}
+                    </p>
+                    <p className="mt-1 font-mono text-2xl font-bold tracking-[0.25em] tabular-nums text-[#F8FAFC]">
+                      {syncServerInfo.pin}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(syncServerInfo.pin);
+                      setPinCopied(true);
+                      window.setTimeout(() => setPinCopied(false), 2000);
+                    }}
+                    className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#38BDF8] px-3.5 py-2 text-xs font-semibold text-[#0B0E14]"
+                  >
+                    {pinCopied ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {pinCopied ? t.resources.copied : t.resources.copyPin}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-200">
+                <span>{t.resources.syncServerOffline}</span>
+                <button
+                  type="button"
+                  onClick={() => void refetchSyncServerInfo()}
+                  className="rounded-lg border border-amber-400/40 px-2.5 py-1 font-semibold hover:bg-amber-400/10"
+                >
+                  {t.common.retry}
+                </button>
+              </div>
+            )}
+          </section>
+
+          {/* Pair & Sync Devices */}
+          <section className="space-y-5 rounded-2xl border border-[#283347] bg-[#141923] p-5 sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#38BDF8]/15 text-[#38BDF8]">
+                  <Tv className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-semibold text-[#F8FAFC] sm:text-lg">
+                    {t.resources.tvSyncTitle}
+                  </h2>
+                  <p className="text-xs text-[#94A3B8]">
+                    {t.resources.tabTvSyncSubtitle}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => discoverMutation.mutate()}
+                disabled={discoverMutation.isPending}
+                className="flex items-center gap-2 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-4 py-2 text-xs font-semibold text-[#38BDF8] hover:bg-[#38BDF8]/20 disabled:opacity-50"
+              >
+                {discoverMutation.isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Radio className="h-4 w-4" />
+                )}
+                <span>
+                  {discoverMutation.isPending
+                    ? t.resources.discovering
+                    : t.resources.discoverBtn}
+                </span>
+              </button>
+            </div>
 
           {/* Discovered TVs */}
           {discovered.length > 0 && (
@@ -1433,9 +1630,30 @@ export function ResourcesPage() {
 
           {/* Paired Devices */}
           <div className="space-y-2.5 pt-2">
-            <h3 className="text-sm font-semibold text-[#F8FAFC]">
-              {t.resources.pairedDevices}
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-[#F8FAFC]">
+                {t.resources.pairedDevices}
+              </h3>
+              {pairedDevices.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => syncAllMutation.mutate()}
+                  disabled={syncAllMutation.isPending}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-3 py-1.5 text-xs font-semibold text-[#38BDF8] hover:bg-[#38BDF8]/20 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${
+                      syncAllMutation.isPending ? "animate-spin" : ""
+                    }`}
+                  />
+                  <span>
+                    {syncAllMutation.isPending
+                      ? t.resources.syncing
+                      : t.resources.syncAllNow}
+                  </span>
+                </button>
+              )}
+            </div>
             {pairedDevices.length === 0 ? (
               <p className="text-xs text-[#94A3B8]">
                 {t.resources.noPairedDevices}
@@ -1531,7 +1749,76 @@ export function ResourcesPage() {
               {syncSummary.mergedWatchlist} izleme listesi
             </div>
           )}
-        </section>
+          </section>
+
+          {/* JSON Backup / Restore */}
+          <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5 sm:p-6">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#818CF8]/15 text-[#818CF8]">
+                <HardDriveDownload className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-semibold text-[#F8FAFC] sm:text-lg">
+                  {t.resources.backupTitle}
+                </h2>
+                <p className="text-xs text-[#94A3B8]">
+                  {t.resources.backupDesc}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                onClick={() => void handleCopyBackupJson()}
+                className="flex min-h-[40px] items-center gap-2 rounded-xl border border-[#283347] bg-[#1C2331] px-4 py-2 text-xs font-semibold text-[#F8FAFC] transition-colors hover:border-[#38BDF8]"
+              >
+                <Copy className="h-3.5 w-3.5 text-[#38BDF8]" />
+                <span>{t.resources.copyBackupJson}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDownloadBackupJson()}
+                className="flex min-h-[40px] items-center gap-2 rounded-xl border border-[#283347] bg-[#1C2331] px-4 py-2 text-xs font-semibold text-[#F8FAFC] transition-colors hover:border-[#38BDF8]"
+              >
+                <Download className="h-3.5 w-3.5 text-[#38BDF8]" />
+                <span>{t.resources.downloadBackupJson}</span>
+              </button>
+            </div>
+
+            <div className="space-y-2.5 border-t border-[#283347] pt-4">
+              <textarea
+                rows={3}
+                value={backupInput}
+                onChange={(e) => setBackupInput(e.target.value)}
+                placeholder={t.resources.importBackupPlaceholder}
+                className="w-full rounded-xl border border-[#283347] bg-[#0B0E14] p-3 font-mono text-xs text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+              />
+              <button
+                type="button"
+                disabled={importBackupMutation.isPending || !backupInput.trim()}
+                onClick={() => importBackupMutation.mutate(backupInput.trim())}
+                className="flex min-h-[40px] items-center gap-2 rounded-xl bg-[#818CF8] px-4 py-2 text-xs font-semibold text-[#0B0E14] disabled:opacity-50"
+              >
+                {importBackupMutation.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Upload className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {importBackupMutation.isPending
+                    ? t.resources.importingBackup
+                    : t.resources.importBackupBtn}
+                </span>
+              </button>
+              {backupStatus && (
+                <p className="text-xs font-medium text-[#38BDF8]">
+                  {backupStatus}
+                </p>
+              )}
+            </div>
+          </section>
+        </div>
       )}
     </div>
   );

@@ -264,6 +264,24 @@ export interface SyncSummary {
   mergedWatchlist: number;
 }
 
+export interface LocalSyncServerInfo {
+  running: boolean;
+  deviceName: string;
+  host: string;
+  hosts: string[];
+  port: number;
+  pin: string;
+  version: string;
+}
+
+export interface DeviceSyncOutcome {
+  deviceId: string;
+  deviceName: string;
+  ok: boolean;
+  summary?: SyncSummary | null;
+  error?: string | null;
+}
+
 export interface PlayerSession {
   sourceId: string;
   mediaId: string;
@@ -297,6 +315,8 @@ export interface UpdateCheckResult {
   releaseUrl: string;
   desktopAsset?: UpdateAsset | null;
   androidTvAsset?: UpdateAsset | null;
+  mobileAsset?: UpdateAsset | null;
+  altstoreSourceUrl?: string | null;
   source: string;
 }
 

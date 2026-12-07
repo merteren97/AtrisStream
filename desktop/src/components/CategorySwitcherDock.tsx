@@ -1,0 +1,47 @@
+import { Film, Flame, Sparkles, Tv } from "lucide-react";
+import { usePreferences } from "../hooks/usePreferences";
+import { useAppStore, type NavRoute } from "../store/appStore";
+
+interface CategorySwitcherDockProps {
+  activeRoute: "home" | "movies" | "series" | "anime";
+}
+
+export function CategorySwitcherDock({ activeRoute }: CategorySwitcherDockProps) {
+  const { t } = usePreferences();
+  const navigate = useAppStore((s) => s.navigate);
+
+  const categories: {
+    id: Extract<NavRoute, "home" | "movies" | "series" | "anime">;
+    label: string;
+    icon: typeof Sparkles;
+  }[] = [
+    { id: "home", label: t.home.categoryAll, icon: Sparkles },
+    { id: "movies", label: t.home.categoryMovies, icon: Film },
+    { id: "series", label: t.home.categorySeries, icon: Tv },
+    { id: "anime", label: t.home.categoryAnime, icon: Flame },
+  ];
+
+  return (
+    <div className="grid grid-cols-4 gap-2 pb-1 md:hidden">
+      {categories.map((cat) => {
+        const Icon = cat.icon;
+        const isActive = cat.id === activeRoute;
+        return (
+          <button
+            key={cat.id}
+            type="button"
+            onClick={() => navigate(cat.id)}
+            className={`flex min-h-[44px] min-w-0 items-center justify-center gap-1.5 rounded-2xl px-2 py-2 text-[11px] font-semibold transition-all active:scale-[0.97] sm:gap-2 sm:px-3 sm:text-xs ${
+              isActive
+                ? "bg-[#38BDF8] text-[#0B0E14] shadow-[0_0_18px_rgba(56,189,248,0.35)]"
+                : "border border-white/10 bg-[#141923] text-[#94A3B8] hover:border-white/20 hover:text-[#F8FAFC]"
+            }`}
+          >
+            <Icon className={`h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4 ${isActive ? "stroke-[2.25]" : ""}`} />
+            <span className="truncate">{cat.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
