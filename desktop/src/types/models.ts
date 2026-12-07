@@ -221,6 +221,13 @@ export interface PlayerCapabilities {
   webviewProxyPort?: number;
 }
 
+export interface ProxyStatus {
+  alive: boolean;
+  restarted: boolean;
+  port: number;
+  baseUrl: string;
+}
+
 export interface MpvPlaybackState {
   active?: boolean;
   paused: boolean;

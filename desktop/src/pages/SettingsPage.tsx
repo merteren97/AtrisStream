@@ -19,11 +19,13 @@ import {
 } from "lucide-react";
 import { usePreferences } from "../hooks/usePreferences";
 import { useUpdaterStore } from "../hooks/useUpdater";
+import { isMobileOS } from "../lib/platform";
 import { api } from "../lib/tauri";
 import type { AppPreferences, MediaType, PlayerEngine } from "../types/models";
 
 export function SettingsPage() {
   const { prefs, t, savePreferences } = usePreferences();
+  const mobileOS = isMobileOS();
   const [savedToast, setSavedToast] = useState(false);
   const [appVersion, setAppVersion] = useState<string>("0.1.0");
 
@@ -100,98 +102,106 @@ export function SettingsPage() {
       </div>
 
       {/* Video Player Engine */}
-      <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Tv className="h-5 w-5 text-[#38BDF8]" />
-            <h2 className="text-base font-semibold text-[#F8FAFC]">
-              {t.settings.playerEngine}
-            </h2>
-          </div>
+      <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-4 sm:p-5">
+        {!mobileOS && (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Tv className="h-5 w-5 text-[#38BDF8]" />
+                <h2 className="text-base font-semibold text-[#F8FAFC]">
+                  {t.settings.playerEngine}
+                </h2>
+              </div>
 
-          {capabilities && (
-            <span
-              className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                capabilities.libmpvAvailable
-                  ? "bg-emerald-500/15 text-emerald-400"
-                  : "bg-amber-500/15 text-amber-300"
-              }`}
-            >
-              {capabilities.libmpvAvailable
-                ? `${t.settings.libmpvReady}${capabilities.libmpvVersion ? ` (${capabilities.libmpvVersion})` : ""}`
-                : t.settings.libmpvMissing}
-            </span>
-          )}
-        </div>
+              {capabilities && (
+                <span
+                  className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                    capabilities.libmpvAvailable
+                      ? "bg-emerald-500/15 text-emerald-400"
+                      : "bg-amber-500/15 text-amber-300"
+                  }`}
+                >
+                  {capabilities.libmpvAvailable
+                    ? `${t.settings.libmpvReady}${capabilities.libmpvVersion ? ` (${capabilities.libmpvVersion})` : ""}`
+                    : t.settings.libmpvMissing}
+                </span>
+              )}
+            </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
-          {(["libmpv", "webview"] as PlayerEngine[]).map((engine) => {
-            const active = prefs.playerEngine === engine;
-            return (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {(["libmpv", "webview"] as PlayerEngine[]).map((engine) => {
+                const active = prefs.playerEngine === engine;
+                return (
+                  <button
+                    key={engine}
+                    onClick={() => updatePrefs({ playerEngine: engine })}
+                    className={`min-h-[44px] rounded-xl border p-4 text-left transition-all ${
+                      active
+                        ? "border-[#38BDF8] bg-[#38BDF8]/10"
+                        : "border-[#283347] bg-[#1C2331] hover:border-[#38BDF8]/50"
+                    }`}
+                  >
+                    <p className="text-sm font-semibold text-[#F8FAFC]">
+                      {engine === "libmpv"
+                        ? t.settings.engineLibmpv
+                        : t.settings.engineWebview}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+
+            {capabilities && !capabilities.libmpvAvailable && (
+              <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <span>{capabilities.installHint || t.settings.libmpvSetupHint}</span>
+              </div>
+            )}
+
+            {/* Hardware Decoding */}
+            <div className="flex items-center justify-between gap-4 border-t border-[#283347] pt-4">
+              <div className="flex items-center gap-3">
+                <Cpu className="h-5 w-5 text-[#818CF8]" />
+                <div>
+                  <p className="text-sm font-medium text-[#F8FAFC]">
+                    {t.settings.hardwareDecoding}
+                  </p>
+                  <p className="text-xs text-[#94A3B8]">
+                    {t.settings.hardwareDecodingDesc}
+                  </p>
+                </div>
+              </div>
               <button
-                key={engine}
-                onClick={() => updatePrefs({ playerEngine: engine })}
-                className={`rounded-xl border p-4 text-left transition-all ${
-                  active
-                    ? "border-[#38BDF8] bg-[#38BDF8]/10"
-                    : "border-[#283347] bg-[#1C2331] hover:border-[#38BDF8]/50"
+                onClick={() =>
+                  updatePrefs({ hardwareDecoding: !prefs.hardwareDecoding })
+                }
+                className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
+                  prefs.hardwareDecoding ? "bg-[#38BDF8]" : "bg-[#283347]"
                 }`}
               >
-                <p className="text-sm font-semibold text-[#F8FAFC]">
-                  {engine === "libmpv"
-                    ? t.settings.engineLibmpv
-                    : t.settings.engineWebview}
-                </p>
+                <span
+                  className={`block h-5 w-5 rounded-full bg-white transition-transform ${
+                    prefs.hardwareDecoding ? "translate-x-5" : "translate-x-0"
+                  }`}
+                />
               </button>
-            );
-          })}
-        </div>
-
-        {capabilities && !capabilities.libmpvAvailable && (
-          <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
-            <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-            <span>{capabilities.installHint || t.settings.libmpvSetupHint}</span>
-          </div>
+            </div>
+          </>
         )}
 
-        {/* Hardware Decoding */}
-        <div className="flex items-center justify-between border-t border-[#283347] pt-4">
-          <div className="flex items-center gap-3">
-            <Cpu className="h-5 w-5 text-[#818CF8]" />
-            <div>
-              <p className="text-sm font-medium text-[#F8FAFC]">
-                {t.settings.hardwareDecoding}
-              </p>
-              <p className="text-xs text-[#94A3B8]">
-                {t.settings.hardwareDecodingDesc}
-              </p>
-            </div>
-          </div>
-          <button
-            onClick={() =>
-              updatePrefs({ hardwareDecoding: !prefs.hardwareDecoding })
-            }
-            className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-              prefs.hardwareDecoding ? "bg-[#38BDF8]" : "bg-[#283347]"
-            }`}
-          >
-            <span
-              className={`block h-5 w-5 rounded-full bg-white transition-transform ${
-                prefs.hardwareDecoding ? "translate-x-5" : "translate-x-0"
-              }`}
-            />
-          </button>
-        </div>
-
         {/* Preferred Quality */}
-        <div className="flex items-center justify-between border-t border-[#283347] pt-4">
+        <div
+          className={`flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between ${
+            !mobileOS ? "border-t border-[#283347] pt-4" : ""
+          }`}
+        >
           <span className="text-sm font-medium text-[#F8FAFC]">
             {t.settings.preferredQuality}
           </span>
           <select
             value={prefs.preferredQuality}
             onChange={(e) => updatePrefs({ preferredQuality: e.target.value })}
-            className="rounded-xl border border-[#283347] bg-[#0B0E14] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8]"
+            className="min-h-[44px] w-full rounded-xl border border-[#283347] bg-[#0B0E14] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8] sm:w-auto"
           >
             <option value="Auto">Auto</option>
             <option value="1080p">1080p</option>
@@ -303,7 +313,7 @@ export function SettingsPage() {
 
         <div className="space-y-3 border-t border-[#283347] pt-4">
           {/* Movies */}
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
             <span className="text-sm font-medium text-[#F8FAFC]">
               {t.settings.primaryMovies}
             </span>
@@ -313,7 +323,7 @@ export function SettingsPage() {
               onChange={(e) =>
                 updatePrefs({ primaryMovieSourceId: e.target.value || null })
               }
-              className="min-w-[200px] rounded-xl border border-[#283347] bg-[#0B0E14] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8] disabled:opacity-50"
+              className="min-h-[44px] w-full rounded-xl border border-[#283347] bg-[#0B0E14] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8] disabled:opacity-50 sm:w-auto sm:min-w-[200px]"
             >
               {movieSources.length === 0 ? (
                 <option value="">{t.settings.noSourcesForType}</option>
@@ -328,7 +338,7 @@ export function SettingsPage() {
           </div>
 
           {/* Series */}
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
             <span className="text-sm font-medium text-[#F8FAFC]">
               {t.settings.primarySeries}
             </span>
@@ -338,7 +348,7 @@ export function SettingsPage() {
               onChange={(e) =>
                 updatePrefs({ primaryTvSourceId: e.target.value || null })
               }
-              className="min-w-[200px] rounded-xl border border-[#283347] bg-[#0B0E14] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8] disabled:opacity-50"
+              className="min-h-[44px] w-full rounded-xl border border-[#283347] bg-[#0B0E14] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8] disabled:opacity-50 sm:w-auto sm:min-w-[200px]"
             >
               {tvSources.length === 0 ? (
                 <option value="">{t.settings.noSourcesForType}</option>
@@ -353,7 +363,7 @@ export function SettingsPage() {
           </div>
 
           {/* Anime */}
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
             <span className="text-sm font-medium text-[#F8FAFC]">
               {t.settings.primaryAnime}
             </span>
@@ -363,7 +373,7 @@ export function SettingsPage() {
               onChange={(e) =>
                 updatePrefs({ primaryAnimeSourceId: e.target.value || null })
               }
-              className="min-w-[200px] rounded-xl border border-[#283347] bg-[#0B0E14] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8] disabled:opacity-50"
+              className="min-h-[44px] w-full rounded-xl border border-[#283347] bg-[#0B0E14] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8] disabled:opacity-50 sm:w-auto sm:min-w-[200px]"
             >
               {animeSources.length === 0 ? (
                 <option value="">{t.settings.noSourcesForType}</option>
@@ -416,7 +426,8 @@ export function SettingsPage() {
       </section>
 
       {/* Software Updates & LAN TV Relay */}
-      <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5">
+      {!mobileOS && (
+        <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <Sparkles className="h-5 w-5 text-[#38BDF8]" />
@@ -590,6 +601,7 @@ export function SettingsPage() {
           )}
         </div>
       </section>
+      )}
 
       {/* UI Language */}
       <section className="flex items-center justify-between rounded-2xl border border-[#283347] bg-[#141923] p-5">

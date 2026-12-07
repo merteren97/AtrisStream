@@ -135,7 +135,7 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
       </div>
 
       {items.length === 0 && isFetching ? (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-5">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
           {Array.from({ length: 12 }).map((_, idx) => (
             <div
               key={idx}
@@ -149,10 +149,11 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-5">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
             {items.map((item) => (
               <MediaCardView
                 key={`${item.sourceId}_${item.type}_${item.id}`}
+                fluid
                 title={item.title}
                 posterUrl={item.posterUrl}
                 type={item.type}

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { create } from "zustand";
+import { isMobileOS } from "../lib/platform";
 import { api } from "../lib/tauri";
 import type {
   UpdateCheckResult,
@@ -244,6 +245,7 @@ export function useAutoUpdateCheck() {
   const checkedRef = useRef(false);
 
   useEffect(() => {
+    if (isMobileOS()) return;
     let unlisten: (() => void) | undefined;
     api
       .onUpdateProgress((evt) => {
@@ -262,6 +264,7 @@ export function useAutoUpdateCheck() {
   }, [setProgress]);
 
   useEffect(() => {
+    if (isMobileOS()) return;
     if (!autoCheckUpdates || checkedRef.current) return;
     checkedRef.current = true;
     const timer = window.setTimeout(() => {

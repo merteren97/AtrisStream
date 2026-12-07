@@ -6,11 +6,15 @@ import {
   ArrowLeft,
   Gauge,
   Loader2,
+  Lock,
+  LockOpen,
   Maximize2,
   Minimize2,
   Pause,
   Play,
   Plus,
+  RotateCcw,
+  RotateCw,
   Server,
   SkipForward,
   Subtitles,
@@ -19,6 +23,11 @@ import {
   X,
 } from "lucide-react";
 import { usePreferences } from "../../hooks/usePreferences";
+import {
+  isIOSRuntime,
+  isMobileOS,
+  useIsMobileLayout,
+} from "../../lib/platform";
 import { api } from "../../lib/tauri";
 import { useAppStore } from "../../store/appStore";
 import type {
@@ -47,19 +56,40 @@ function formatTime(ms: number): string {
 
 export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const { prefs, t } = usePreferences();
+  const mobileOS = isMobileOS();
+  const iosRuntime = isIOSRuntime();
+  const isMobileLayout = useIsMobileLayout();
   const queryClient = useQueryClient();
   const closePlayer = useAppStore((s) => s.closePlayer);
   const openPlayer = useAppStore((s) => s.openPlayer);
 
+  const playerContainerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const hideHudTimerRef = useRef<number | null>(null);
+  const tapTimerRef = useRef<number | null>(null);
+  const lastTapRef = useRef<{ time: number; zone: "left" | "center" | "right" }>({
+    time: 0,
+    zone: "center",
+  });
+  const seekFeedbackTimerRef = useRef<number | null>(null);
+  const unlockTimerRef = useRef<number | null>(null);
+  const resumeOverrideRef = useRef<{ posMs: number; autoPlay: boolean } | null>(
+    null
+  );
 
   const [hudVisible, setHudVisible] = useState(true);
   const [drawer, setDrawer] = useState<"servers" | "subtitles" | null>(null);
   const [fallbackDismissed, setFallbackDismissed] = useState(false);
   const [libmpvRuntimeFailed, setLibmpvRuntimeFailed] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isLocked, setIsLocked] = useState(false);
+  const [unlockHintVisible, setUnlockHintVisible] = useState(false);
+  const [seekFeedback, setSeekFeedback] = useState<"back" | "forward" | null>(
+    null
+  );
+  const [proxyEpoch, setProxyEpoch] = useState(0);
+  const [reconnectingProxy, setReconnectingProxy] = useState(false);
   const isFullscreenRef = useRef(isFullscreen);
   isFullscreenRef.current = isFullscreen;
 
@@ -116,7 +146,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   useEffect(() => {
     const syncFs = async () => {
       const domFs = document.fullscreenElement != null;
-      if (!isTauriEnv()) {
+      if (mobileOS || !isTauriEnv()) {
         setIsFullscreen(domFs);
         return;
       }
@@ -132,7 +162,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     document.addEventListener("fullscreenchange", syncFs);
 
     let unlistenResize: (() => void) | undefined;
-    if (isTauriEnv()) {
+    if (!mobileOS && isTauriEnv()) {
       getCurrentWindow()
         .onResized(() => {
           void syncFs();
@@ -147,7 +177,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       document.removeEventListener("fullscreenchange", syncFs);
       unlistenResize?.();
     };
-  }, []);
+  }, [mobileOS]);
 
   // Keep native mpv host viewport aligned with TitleBar (36px windowed, 0px fullscreen)
   useEffect(() => {
@@ -271,11 +301,18 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     if (document.fullscreenElement) {
       await document.exitFullscreen().catch(() => {});
     }
-    if (isTauriEnv() && isFullscreenRef.current) {
+    if (mobileOS) {
+      try {
+        (screen.orientation as { unlock?: () => void })?.unlock?.();
+      } catch {
+        // ignore orientation unlock errors
+      }
+    }
+    if (!mobileOS && isTauriEnv() && isFullscreenRef.current) {
       await getCurrentWindow().setFullscreen(false).catch(() => {});
     }
     closePlayer();
-  }, [closePlayer, persistProgress, useLibmpv]);
+  }, [closePlayer, mobileOS, persistProgress, useLibmpv]);
 
   // Next episode resolution (supports cross-season rollover)
   const nextInSession = useMemo(() => {
@@ -381,7 +418,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const allSubtitlesRef = useRef(allSubtitles);
   allSubtitlesRef.current = allSubtitles;
 
-  // Register newly added external subtitles for WebView without restarting playback
+  // Register newly added external subtitles (and re-register on proxy restart)
   useEffect(() => {
     if (useLibmpv || !activeStream) return;
     let cancelled = false;
@@ -403,7 +440,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     return () => {
       cancelled = true;
     };
-  }, [useLibmpv, activeStream, allSubtitles]);
+  }, [useLibmpv, activeStream, allSubtitles, proxyEpoch]);
 
   // Engine A: libmpv initialization & event listener
   useEffect(() => {
@@ -463,7 +500,12 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   useEffect(() => {
     if (useLibmpv || !activeStream || !videoRef.current) return;
     let cancelled = false;
+    let cleanupNativeSeekRef: (() => void) | null = null;
     const video = videoRef.current;
+    const override = resumeOverrideRef.current;
+    resumeOverrideRef.current = null;
+    const targetResumeMs = override ? override.posMs : session.resumePositionMs;
+    const shouldAutoPlay = override ? override.autoPlay : true;
 
     (async () => {
       setBuffering(true);
@@ -474,6 +516,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           activeStream.headers
         );
         if (cancelled) return;
+        setReconnectingProxy(false);
 
         if (hlsRef.current) {
           hlsRef.current.destroy();
@@ -484,6 +527,15 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           activeStream.format === "HLS" ||
           activeStream.url.toLowerCase().includes(".m3u8");
 
+        let onLoadedMetadata: (() => void) | null = null;
+        const cleanupNativeSeek = () => {
+          if (onLoadedMetadata) {
+            video.removeEventListener("loadedmetadata", onLoadedMetadata);
+            onLoadedMetadata = null;
+          }
+        };
+        cleanupNativeSeekRef = cleanupNativeSeek;
+
         if (isHls && Hls.isSupported()) {
           const hls = new Hls({
             enableWorker: true,
@@ -493,10 +545,12 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           hls.loadSource(proxyUrl);
           hls.attachMedia(video);
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
-            if (session.resumePositionMs > 0) {
-              video.currentTime = session.resumePositionMs / 1000;
+            if (targetResumeMs > 0) {
+              video.currentTime = targetResumeMs / 1000;
             }
-            video.play().catch(() => {});
+            if (shouldAutoPlay) {
+              video.play().catch(() => {});
+            }
           });
           hls.on(Hls.Events.ERROR, (_ev, data) => {
             if (data.fatal) {
@@ -504,25 +558,109 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             }
           });
         } else {
-          video.src = proxyUrl;
-          if (session.resumePositionMs > 0) {
-            video.currentTime = session.resumePositionMs / 1000;
+          const applySeekAndPlay = () => {
+            if (cancelled) return;
+            if (targetResumeMs > 0) {
+              try {
+                video.currentTime = targetResumeMs / 1000;
+              } catch {
+                // ignore if stream is non-seekable live
+              }
+            }
+            if (shouldAutoPlay) {
+              video.play().catch(() => {});
+            }
+          };
+
+          if (targetResumeMs > 0) {
+            onLoadedMetadata = () => {
+              onLoadedMetadata = null;
+              applySeekAndPlay();
+            };
+            video.addEventListener("loadedmetadata", onLoadedMetadata, { once: true });
           }
-          video.play().catch(() => {});
+
+          video.src = proxyUrl;
+
+          if (targetResumeMs <= 0) {
+            if (shouldAutoPlay) {
+              video.play().catch(() => {});
+            }
+          } else if (video.readyState >= 1) {
+            cleanupNativeSeek();
+            applySeekAndPlay();
+          }
         }
       } catch (err) {
+        setReconnectingProxy(false);
         if (!cancelled) setErrorMsg(String(err));
       }
     })();
 
     return () => {
       cancelled = true;
+      cleanupNativeSeekRef?.();
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
     };
-  }, [useLibmpv, activeStream, session.resumePositionMs]);
+  }, [useLibmpv, activeStream, session.resumePositionMs, proxyEpoch]);
+
+  // Sync HTML5 video.textTracks[i].mode for iOS WKWebView & WebView subtitle switching
+  const syncWebViewTextTracks = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || useLibmpv) return;
+    const renderedIndices = allSubtitles
+      .map((_, i) => i)
+      .filter((i) => Boolean(proxySubUrls[i]));
+    const tracks = video.textTracks;
+    for (let tIdx = 0; tIdx < tracks.length; tIdx++) {
+      const subIdx = renderedIndices[tIdx];
+      tracks[tIdx].mode =
+        selectedSubIdx !== null && subIdx === selectedSubIdx
+          ? "showing"
+          : "disabled";
+    }
+  }, [allSubtitles, proxySubUrls, selectedSubIdx, useLibmpv]);
+
+  useEffect(() => {
+    syncWebViewTextTracks();
+    const tracks = videoRef.current?.textTracks;
+    if (!tracks) return;
+    const onAddTrack = () => syncWebViewTextTracks();
+    tracks.addEventListener("addtrack", onAddTrack);
+    return () => tracks.removeEventListener("addtrack", onAddTrack);
+  }, [syncWebViewTextTracks]);
+
+  // Mobile foreground resume: ensure local proxy is alive and re-register stream if restarted
+  useEffect(() => {
+    if (!mobileOS || useLibmpv || !activeStream) return;
+    const onVisibilityChange = async () => {
+      if (document.visibilityState !== "visible") return;
+      const video = videoRef.current;
+      const savedPosMs = video
+        ? Math.floor(video.currentTime * 1000)
+        : latestPosRef.current;
+      const wasPaused = video ? video.paused : paused;
+      try {
+        const status = await api.proxyEnsureAlive();
+        if (status.restarted) {
+          setReconnectingProxy(true);
+          resumeOverrideRef.current = {
+            posMs: savedPosMs,
+            autoPlay: !wasPaused,
+          };
+          setProxyEpoch((e) => e + 1);
+        }
+      } catch {
+        // ignore transient foreground check errors
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () =>
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [mobileOS, useLibmpv, activeStream, paused]);
 
   // Unified control actions
   const togglePlay = useCallback(() => {
@@ -589,7 +727,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   );
 
   const toggleFullscreen = useCallback(async () => {
-    if (isTauriEnv()) {
+    if (!mobileOS && isTauriEnv()) {
       try {
         const win = getCurrentWindow();
         const next = !(await win.isFullscreen());
@@ -600,14 +738,120 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         // fall through to DOM fullscreen
       }
     }
+    const targetEl = playerContainerRef.current ?? document.documentElement;
     if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch(() => {});
+      await targetEl.requestFullscreen().catch(() => {});
       setIsFullscreen(true);
+      if (mobileOS) {
+        try {
+          await (
+            screen.orientation as { lock?: (o: string) => Promise<void> }
+          )?.lock?.("landscape");
+        } catch {
+          // ignore orientation lock errors on unsupported WebViews
+        }
+      }
     } else {
-      document.exitFullscreen().catch(() => {});
+      await document.exitFullscreen().catch(() => {});
       setIsFullscreen(false);
+      if (mobileOS) {
+        try {
+          (screen.orientation as { unlock?: () => void })?.unlock?.();
+        } catch {
+          // ignore
+        }
+      }
     }
-  }, []);
+  }, [mobileOS]);
+
+  // Hardware back button handler from App.tsx
+  useEffect(() => {
+    const onPlayerBack = () => {
+      if (isLocked) {
+        setUnlockHintVisible(true);
+        return;
+      }
+      if (drawer) {
+        setDrawer(null);
+        return;
+      }
+      void handleExit();
+    };
+    window.addEventListener("atris-player-back", onPlayerBack);
+    return () => window.removeEventListener("atris-player-back", onPlayerBack);
+  }, [drawer, handleExit, isLocked]);
+
+  // Wire navigator.mediaSession metadata and playback controls
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) {
+      return;
+    }
+    const ms = navigator.mediaSession;
+    const episodeLabel =
+      session.seasonNumber != null && session.episodeNumber != null
+        ? `S${session.seasonNumber} E${session.episodeNumber}${
+            session.episodeTitle ? ` · ${session.episodeTitle}` : ""
+          }`
+        : session.episodeTitle ?? undefined;
+
+    try {
+      ms.metadata = new MediaMetadata({
+        title: session.title,
+        artist: episodeLabel,
+        artwork: session.posterUrl ? [{ src: session.posterUrl }] : [],
+      });
+    } catch {
+      // ignore MediaMetadata errors
+    }
+
+    const safeSetHandler = (
+      action: MediaSessionAction,
+      handler: MediaSessionActionHandler | null
+    ) => {
+      try {
+        ms.setActionHandler(action, handler);
+      } catch {
+        // ignore unsupported action
+      }
+    };
+
+    safeSetHandler("play", () => {
+      if (paused) togglePlay();
+    });
+    safeSetHandler("pause", () => {
+      if (!paused) togglePlay();
+    });
+    safeSetHandler("seekbackward", (details) => {
+      const offsetMs = (details.seekOffset ?? 10) * 1000;
+      seekTo(latestPosRef.current - offsetMs);
+    });
+    safeSetHandler("seekforward", (details) => {
+      const offsetMs = (details.seekOffset ?? 10) * 1000;
+      seekTo(latestPosRef.current + offsetMs);
+    });
+    safeSetHandler("seekto", (details) => {
+      if (details.seekTime != null) {
+        seekTo(details.seekTime * 1000);
+      }
+    });
+
+    return () => {
+      safeSetHandler("play", null);
+      safeSetHandler("pause", null);
+      safeSetHandler("seekbackward", null);
+      safeSetHandler("seekforward", null);
+      safeSetHandler("seekto", null);
+    };
+  }, [
+    paused,
+    seekTo,
+    session.episodeNumber,
+    session.episodeTitle,
+    session.posterUrl,
+    session.seasonNumber,
+    session.title,
+    togglePlay,
+  ]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -683,6 +927,92 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     }, 3000);
   }, [drawer, paused]);
 
+  const showUnlockHint = useCallback(() => {
+    setUnlockHintVisible(true);
+    if (unlockTimerRef.current) {
+      window.clearTimeout(unlockTimerRef.current);
+    }
+    unlockTimerRef.current = window.setTimeout(() => {
+      setUnlockHintVisible(false);
+    }, 2500);
+  }, []);
+
+  const triggerSeekFeedback = useCallback((dir: "back" | "forward") => {
+    setSeekFeedback(dir);
+    if (seekFeedbackTimerRef.current) {
+      window.clearTimeout(seekFeedbackTimerRef.current);
+    }
+    seekFeedbackTimerRef.current = window.setTimeout(() => {
+      setSeekFeedback(null);
+    }, 700);
+  }, []);
+
+  const handleMobileStageTap = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (isLocked) {
+        showUnlockHint();
+        return;
+      }
+      const rect = e.currentTarget.getBoundingClientRect();
+      const ratio = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+      const zone: "left" | "center" | "right" =
+        ratio < 0.35 ? "left" : ratio > 0.65 ? "right" : "center";
+
+      const now = Date.now();
+      const prev = lastTapRef.current;
+      if (now - prev.time < 280 && prev.zone === zone && zone !== "center") {
+        if (tapTimerRef.current) {
+          window.clearTimeout(tapTimerRef.current);
+          tapTimerRef.current = null;
+        }
+        lastTapRef.current = { time: 0, zone: "center" };
+        if (zone === "left") {
+          seekTo(latestPosRef.current - 10_000);
+          triggerSeekFeedback("back");
+        } else {
+          seekTo(latestPosRef.current + 10_000);
+          triggerSeekFeedback("forward");
+        }
+        return;
+      }
+
+      lastTapRef.current = { time: now, zone };
+      if (tapTimerRef.current) {
+        window.clearTimeout(tapTimerRef.current);
+      }
+      tapTimerRef.current = window.setTimeout(() => {
+        setHudVisible((prevVisible) => {
+          const next = !prevVisible;
+          if (next) {
+            if (hideHudTimerRef.current) {
+              window.clearTimeout(hideHudTimerRef.current);
+            }
+            hideHudTimerRef.current = window.setTimeout(() => {
+              if (!paused && !drawer) setHudVisible(false);
+            }, 3000);
+          }
+          return next;
+        });
+      }, 220);
+    },
+    [drawer, isLocked, paused, seekTo, showUnlockHint, triggerSeekFeedback]
+  );
+
+  const cueStyle = useMemo(() => {
+    const colorHex = `#${(prefs.subtitleAppearance.textColorArgb & 0xffffff)
+      .toString(16)
+      .padStart(6, "0")}`;
+    const bgAlpha = (
+      ((prefs.subtitleAppearance.backgroundColorArgb >>> 24) & 0xff) /
+      255
+    ).toFixed(2);
+    return {
+      "--atris-cue-size": `${prefs.subtitleAppearance.fontSizeSp}px`,
+      "--atris-cue-color": colorHex,
+      "--atris-cue-bg": `rgba(0, 0, 0, ${bgAlpha})`,
+    } as React.CSSProperties;
+  }, [prefs.subtitleAppearance]);
+
   const handleAddExternalSub = async () => {
     const url = extSubUrl.trim();
     if (!url) return;
@@ -708,16 +1038,20 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
   return (
     <div
-      onMouseMove={bumpHud}
+      ref={playerContainerRef}
+      style={cueStyle}
+      onMouseMove={isMobileLayout ? undefined : bumpHud}
       className={`fixed inset-x-0 bottom-0 z-50 flex flex-col justify-between ${
-        isFullscreen ? "top-0" : "top-9"
+        isFullscreen || mobileOS ? "top-0" : "top-9"
       } ${useLibmpv ? "bg-transparent" : "bg-black"}`}
     >
       {/* Interactive transparent stage for embedded libmpv */}
       {useLibmpv && (
         <div
-          onClick={togglePlay}
-          onDoubleClick={() => void toggleFullscreen()}
+          onClick={isMobileLayout ? handleMobileStageTap : togglePlay}
+          onDoubleClick={
+            isMobileLayout ? undefined : () => void toggleFullscreen()
+          }
           className="absolute inset-0 z-0"
         />
       )}
@@ -726,8 +1060,15 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       {!useLibmpv && (
         <video
           ref={videoRef}
-          onClick={togglePlay}
-          onDoubleClick={() => void toggleFullscreen()}
+          playsInline
+          {...({
+            "webkit-playsinline": "true",
+            "x-webkit-airplay": "allow",
+          } as Record<string, string>)}
+          onClick={isMobileLayout ? undefined : togglePlay}
+          onDoubleClick={
+            isMobileLayout ? undefined : () => void toggleFullscreen()
+          }
           onPlay={() => setPaused(false)}
           onPause={() => setPaused(true)}
           onWaiting={() => setBuffering(true)}
@@ -742,6 +1083,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             if (videoRef.current && Number.isFinite(videoRef.current.duration)) {
               setDurationMs(Math.floor(videoRef.current.duration * 1000));
             }
+            syncWebViewTextTracks();
           }}
           onEnded={() => {
             void persistProgress(true);
@@ -752,7 +1094,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           {allSubtitles.map((sub, i) =>
             proxySubUrls[i] ? (
               <track
-                key={`${sub.url}_${i}`}
+                key={`${sub.url}_${i}_${proxyEpoch}`}
                 kind="subtitles"
                 label={sub.label}
                 srcLang={sub.language}
@@ -762,6 +1104,57 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             ) : null
           )}
         </video>
+      )}
+
+      {/* Mobile Touch Stage Overlay (single-tap HUD toggle, left/right double-tap -10s/+10s, lock hint) */}
+      {isMobileLayout && !useLibmpv && (
+        <div
+          onClick={handleMobileStageTap}
+          className="absolute inset-0 z-[5]"
+        />
+      )}
+
+      {/* Double-tap Seek Feedback Badge */}
+      {seekFeedback && (
+        <div
+          className={`pointer-events-none absolute top-1/2 z-20 flex -translate-y-1/2 items-center gap-1.5 rounded-2xl bg-black/75 px-4 py-2.5 text-sm font-semibold text-white backdrop-blur-md ${
+            seekFeedback === "back" ? "left-8" : "right-8"
+          }`}
+        >
+          {seekFeedback === "back" ? (
+            <>
+              <RotateCcw className="h-4 w-4 text-[#38BDF8]" />
+              <span>{t.player.seekBackward10}</span>
+            </>
+          ) : (
+            <>
+              <span>{t.player.seekForward10}</span>
+              <RotateCw className="h-4 w-4 text-[#38BDF8]" />
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Screen Lock Unlock Pill */}
+      {isLocked && (
+        <div
+          className={`absolute left-1/2 top-[calc(1rem+env(safe-area-inset-top))] z-30 -translate-x-1/2 transition-opacity duration-200 ${
+            unlockHintVisible ? "opacity-100" : "opacity-0"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setIsLocked(false);
+              setUnlockHintVisible(false);
+              bumpHud();
+            }}
+            className="flex min-h-[44px] items-center gap-2 rounded-full border border-[#38BDF8]/50 bg-[#141923]/95 px-4 py-2 text-xs font-semibold text-[#F8FAFC] shadow-xl backdrop-blur-md"
+          >
+            <LockOpen className="h-4 w-4 text-[#38BDF8]" />
+            <span>{t.player.tapToUnlock}</span>
+          </button>
+        </div>
       )}
 
       {/* Fallback Banner */}
@@ -779,33 +1172,52 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
       {/* Top HUD */}
       <div
-        className={`relative z-10 flex items-center justify-between bg-gradient-to-b from-black/85 via-black/40 to-transparent px-6 py-4 transition-opacity duration-300 ${
-          hudVisible ? "opacity-100" : "pointer-events-none opacity-0"
+        className={`relative z-10 flex items-center justify-between bg-gradient-to-b from-black/85 via-black/40 to-transparent px-4 pb-4 pt-[calc(1rem+env(safe-area-inset-top))] transition-opacity duration-300 md:px-6 md:py-4 ${
+          hudVisible && !isLocked
+            ? "opacity-100"
+            : "pointer-events-none opacity-0"
         }`}
       >
-        <div className="flex items-center gap-4">
+        <div className="flex min-w-0 items-center gap-3 md:gap-4">
           <button
             onClick={() => void handleExit()}
-            className="flex items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-medium text-white backdrop-blur-sm hover:bg-white/20"
+            className="flex min-h-[40px] shrink-0 items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-medium text-white backdrop-blur-sm hover:bg-white/20"
           >
             <ArrowLeft className="h-4 w-4" />
-            <span>{t.player.back}</span>
+            <span className="hidden sm:inline">{t.player.back}</span>
           </button>
-          <div>
-            <h2 className="text-base font-semibold text-white">
+          <div className="min-w-0">
+            <h2 className="truncate text-sm font-semibold text-white md:text-base">
               {session.title}
               {session.seasonNumber != null && session.episodeNumber != null
                 ? ` · S${session.seasonNumber} E${session.episodeNumber}`
                 : ""}
             </h2>
             {session.episodeTitle && (
-              <p className="text-xs text-slate-300">{session.episodeTitle}</p>
+              <p className="truncate text-xs text-slate-300">
+                {session.episodeTitle}
+              </p>
             )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="rounded-full border border-[#38BDF8]/40 bg-[#38BDF8]/15 px-3 py-1 text-xs font-semibold text-[#38BDF8]">
+        <div className="flex shrink-0 items-center gap-2">
+          {isMobileLayout && (
+            <button
+              type="button"
+              onClick={() => {
+                setDrawer(null);
+                setIsLocked(true);
+                setHudVisible(false);
+                showUnlockHint();
+              }}
+              title={t.player.lockScreen}
+              className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs font-medium text-white backdrop-blur-sm hover:bg-white/20"
+            >
+              <Lock className="h-4 w-4" />
+            </button>
+          )}
+          <span className="hidden rounded-full border border-[#38BDF8]/40 bg-[#38BDF8]/15 px-3 py-1 text-xs font-semibold text-[#38BDF8] sm:inline-flex">
             {useLibmpv
               ? t.player.engineBadgeLibmpv
               : t.player.engineBadgeWebview}
@@ -814,12 +1226,16 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       </div>
 
       {/* Center Loading / Error */}
-      <div className="pointer-events-none relative z-10 flex flex-1 items-center justify-center">
-        {(loadingStreams || buffering) && !errorMsg && (
+      <div className="pointer-events-none relative z-10 flex flex-1 items-center justify-center px-4">
+        {(loadingStreams || buffering || reconnectingProxy) && !errorMsg && (
           <div className="flex flex-col items-center gap-2 rounded-2xl bg-black/70 px-6 py-4 backdrop-blur-md">
             <Loader2 className="h-8 w-8 animate-spin text-[#38BDF8]" />
             <span className="text-xs text-slate-200">
-              {loadingStreams ? t.player.loadingStream : ""}
+              {reconnectingProxy
+                ? t.player.reconnectingProxy
+                : loadingStreams
+                  ? t.player.loadingStream
+                  : ""}
             </span>
           </div>
         )}
@@ -839,9 +1255,22 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         )}
       </div>
 
-      {/* Drawers (Servers / Subtitles) */}
+      {/* Drawers (Servers / Subtitles): Mobile Bottom Sheet vs Desktop Side Drawer */}
       {drawer && (
-        <div className="relative z-20 mx-6 mb-2 ml-auto w-80 rounded-2xl border border-[#283347] bg-[#141923]/95 p-4 shadow-2xl backdrop-blur-md">
+        <>
+          {isMobileLayout && (
+            <div
+              onClick={() => setDrawer(null)}
+              className="fixed inset-0 z-20 bg-black/60 backdrop-blur-[2px]"
+            />
+          )}
+          <div
+            className={
+              isMobileLayout
+                ? "fixed inset-x-0 bottom-0 z-30 max-h-[70vh] overflow-y-auto rounded-t-2xl border-t border-[#283347] bg-[#141923]/95 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl backdrop-blur-md"
+                : "relative z-20 mx-6 mb-2 ml-auto w-80 rounded-2xl border border-[#283347] bg-[#141923]/95 p-4 shadow-2xl backdrop-blur-md"
+            }
+          >
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-sm font-semibold text-[#F8FAFC]">
               {drawer === "servers" ? t.player.servers : t.player.subtitles}
@@ -930,13 +1359,16 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               </div>
             </div>
           )}
-        </div>
+          </div>
+        </>
       )}
 
       {/* Bottom HUD Controls */}
       <div
-        className={`relative z-10 space-y-3 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-6 pb-5 pt-8 transition-opacity duration-300 ${
-          hudVisible ? "opacity-100" : "pointer-events-none opacity-0"
+        className={`relative z-10 space-y-3 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pt-8 transition-opacity duration-300 md:px-6 md:pb-5 ${
+          hudVisible && !isLocked
+            ? "opacity-100"
+            : "pointer-events-none opacity-0"
         }`}
       >
         {/* Seekbar */}
@@ -974,7 +1406,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             <div className="flex items-center gap-2">
               <button
                 onClick={toggleMute}
-                className="rounded-lg p-2 text-white hover:bg-white/10"
+                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg p-2 text-white hover:bg-white/10"
               >
                 {muted || volume === 0 ? (
                   <VolumeX className="h-5 w-5" />
@@ -982,14 +1414,16 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                   <Volume2 className="h-5 w-5" />
                 )}
               </button>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={muted ? 0 : volume}
-                onChange={(e) => changeVolume(Number(e.target.value))}
-                className="w-24 accent-[#38BDF8]"
-              />
+              {!iosRuntime && (
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={muted ? 0 : volume}
+                  onChange={(e) => changeVolume(Number(e.target.value))}
+                  className="w-24 accent-[#38BDF8]"
+                />
+              )}
             </div>
 
             {nextEpisode && (

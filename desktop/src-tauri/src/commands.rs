@@ -606,12 +606,36 @@ pub async fn get_player_capabilities(
     Ok(crate::mpv::MpvController::probe(state.proxy.port()))
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyStatus {
+    pub alive: bool,
+    pub restarted: bool,
+    pub port: u16,
+    pub base_url: String,
+}
+
+#[tauri::command]
+pub async fn proxy_ensure_alive(state: State<'_, AppState>) -> Result<ProxyStatus, String> {
+    let restarted = state.proxy.ensure_alive().await?;
+    let port = state.proxy.port();
+    let base_url = state.proxy.base_url();
+    let alive = state.proxy.is_alive().await;
+    Ok(ProxyStatus {
+        alive,
+        restarted,
+        port,
+        base_url,
+    })
+}
+
 #[tauri::command]
 pub async fn register_proxy_stream(
     state: State<'_, AppState>,
     url: String,
     headers: Option<HashMap<String, String>>,
 ) -> Result<String, String> {
+    state.proxy.ensure_alive().await?;
     Ok(state
         .proxy
         .register_stream(url, headers.unwrap_or_default()))
@@ -624,6 +648,7 @@ pub async fn register_proxy_subtitle(
     headers: Option<HashMap<String, String>>,
     format: SubtitleFormat,
 ) -> Result<String, String> {
+    state.proxy.ensure_alive().await?;
     Ok(state
         .proxy
         .register_subtitle(url, headers.unwrap_or_default(), format))
@@ -977,6 +1002,12 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
             .spawn()
             .map_err(|e| format!("Failed to open external URL: {e}"))?;
         return Ok(());
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = validated;
+        Err("External URL opening is handled via WebView on mobile".to_string())
     }
 }
 

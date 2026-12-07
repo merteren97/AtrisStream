@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { MobileBottomNav } from "./components/MobileBottomNav";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { TopBar } from "./components/TopBar";
@@ -8,6 +9,7 @@ import { PlayerOverlay } from "./features/player/PlayerOverlay";
 import { usePreferences } from "./hooks/usePreferences";
 import { useAutoUpdateCheck, useUpdaterStore } from "./hooks/useUpdater";
 import { installNativeHardening } from "./lib/nativeHardening";
+import { isMobileOS, useIsMobileLayout } from "./lib/platform";
 import { BrowsePage } from "./pages/BrowsePage";
 import { DetailsPage } from "./pages/DetailsPage";
 import { HomePage } from "./pages/HomePage";
@@ -22,9 +24,13 @@ const isTauriEnv = () =>
 
 export default function App() {
   const { t } = usePreferences();
+  const mobileOS = isMobileOS();
+  const isMobileLayout = useIsMobileLayout();
   const route = useAppStore((s) => s.route);
+  const navigate = useAppStore((s) => s.navigate);
+  const goBackFromDetails = useAppStore((s) => s.goBackFromDetails);
   const playerSession = useAppStore((s) => s.playerSession);
-  const [isFrameEdgeVisible, setIsFrameEdgeVisible] = useState(true);
+  const [isFrameEdgeVisible, setIsFrameEdgeVisible] = useState(!mobileOS);
   const updateInfo = useUpdaterStore((s) => s.updateInfo);
   const openUpdateModal = useUpdaterStore((s) => s.openModal);
 
@@ -32,7 +38,7 @@ export default function App() {
   useEffect(() => installNativeHardening(), []);
 
   useEffect(() => {
-    if (!isTauriEnv()) return;
+    if (mobileOS || !isTauriEnv()) return;
 
     const syncFrameEdge = async () => {
       const domFs = document.fullscreenElement != null;
@@ -65,31 +71,76 @@ export default function App() {
       document.removeEventListener("fullscreenchange", syncFrameEdge);
       unlistenResize?.();
     };
-  }, []);
+  }, [mobileOS]);
+
+  // Android hardware back / browser popstate navigation
+  const handlingPopRef = useRef(false);
+  const prevDepthRef = useRef(0);
+  const stateRef = useRef({ route, hasPlayer: Boolean(playerSession) });
+  stateRef.current = { route, hasPlayer: Boolean(playerSession) };
+
+  useEffect(() => {
+    const depth = (playerSession ? 1 : 0) + (route !== "home" ? 1 : 0);
+    if (!handlingPopRef.current && depth > prevDepthRef.current) {
+      try {
+        window.history.pushState({ atrisNav: depth }, "");
+      } catch {
+        // ignore history errors
+      }
+    }
+    handlingPopRef.current = false;
+    prevDepthRef.current = depth;
+  }, [route, playerSession]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const { route: curRoute, hasPlayer } = stateRef.current;
+      if (hasPlayer) {
+        handlingPopRef.current = true;
+        window.dispatchEvent(new CustomEvent("atris-player-back"));
+        return;
+      }
+      if (curRoute === "details") {
+        handlingPopRef.current = true;
+        goBackFromDetails();
+        return;
+      }
+      if (curRoute !== "home") {
+        handlingPopRef.current = true;
+        navigate("home");
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [goBackFromDetails, navigate]);
 
   return (
     <div
       data-app-root
       className={`flex h-screen w-screen flex-col overflow-hidden bg-[#0B0E14] text-[#F8FAFC] ${
-        isFrameEdgeVisible ? "border border-[#283347]" : "border-0"
+        !mobileOS && isFrameEdgeVisible ? "border border-[#283347]" : "border-0"
       }`}
     >
-      <TitleBar
-        hasUpdate={Boolean(updateInfo?.updateAvailable)}
-        updateVersion={updateInfo?.latestVersion}
-        onOpenUpdateModal={openUpdateModal}
-      />
+      {!mobileOS && (
+        <TitleBar
+          hasUpdate={Boolean(updateInfo?.updateAvailable)}
+          updateVersion={updateInfo?.latestVersion}
+          onOpenUpdateModal={openUpdateModal}
+        />
+      )}
 
       <div
         data-app-shell-content
-        className="flex min-h-0 flex-1 overflow-hidden"
+        className={`flex min-h-0 flex-1 overflow-hidden ${
+          mobileOS ? "safe-top" : ""
+        }`}
       >
-        <Sidebar />
+        {!isMobileLayout && <Sidebar />}
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <TopBar />
 
-          <main className="flex-1 overflow-y-auto px-6 pt-6">
+          <main className="flex-1 overflow-y-auto px-3.5 pt-3 md:px-6 md:pt-6">
             {route === "home" && <HomePage />}
             {route === "movies" && (
               <BrowsePage mediaType="MOVIE" title={t.nav.movies} />
@@ -106,11 +157,13 @@ export default function App() {
             {route === "settings" && <SettingsPage />}
             {route === "details" && <DetailsPage />}
           </main>
+
+          {isMobileLayout && <MobileBottomNav />}
         </div>
       </div>
 
       {playerSession && <PlayerOverlay session={playerSession} />}
-      <UpdateModal />
+      {!mobileOS && <UpdateModal />}
     </div>
   );
 }

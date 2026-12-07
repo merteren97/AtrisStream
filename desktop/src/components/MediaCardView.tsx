@@ -12,6 +12,7 @@ interface MediaCardViewProps {
   progressRatio?: number;
   episodeBadge?: string | null;
   highlightBadge?: string | null;
+  fluid?: boolean;
   onClick: () => void;
   contextActions?: {
     removeLabel?: string;
@@ -31,6 +32,7 @@ export function MediaCardView({
   progressRatio,
   episodeBadge,
   highlightBadge,
+  fluid = false,
   onClick,
   contextActions,
 }: MediaCardViewProps) {
@@ -50,7 +52,9 @@ export function MediaCardView({
 
   return (
     <div
-      className="group relative flex w-[170px] shrink-0 cursor-pointer flex-col gap-2"
+      className={`group relative flex cursor-pointer flex-col gap-2 ${
+        fluid ? "w-full min-w-0" : "w-[140px] shrink-0 sm:w-[170px]"
+      }`}
       onClick={onClick}
       onContextMenu={(e) => {
         if (!contextActions) return;
@@ -117,7 +121,7 @@ export function MediaCardView({
                 e.stopPropagation();
                 setMenuOpen((v) => !v);
               }}
-              className="rounded-md bg-[#0B0E14]/85 p-1 text-[#F8FAFC] opacity-80 backdrop-blur-sm transition-opacity hover:bg-[#38BDF8] hover:text-[#0B0E14] group-hover:opacity-100"
+              className="flex h-7 w-7 items-center justify-center rounded-md bg-[#0B0E14]/90 text-[#F8FAFC] opacity-100 backdrop-blur-sm transition-opacity hover:bg-[#38BDF8] hover:text-[#0B0E14] sm:h-6 sm:w-6 sm:opacity-80 sm:group-hover:opacity-100"
             >
               <MoreVertical className="h-3.5 w-3.5" />
             </button>

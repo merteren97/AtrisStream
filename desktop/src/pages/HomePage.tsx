@@ -19,6 +19,7 @@ export function HomePage() {
   const { prefs, t } = usePreferences();
   const queryClient = useQueryClient();
   const activeSourceId = useAppStore((s) => s.activeSourceId);
+  const navigate = useAppStore((s) => s.navigate);
   const openDetails = useAppStore((s) => s.openDetails);
   const openPlayer = useAppStore((s) => s.openPlayer);
 
@@ -111,10 +112,35 @@ export function HomePage() {
   const heroItem = homeSections.flatMap((s) => s.items)[0];
 
   return (
-    <div className="space-y-8 pb-12">
+    <div className="space-y-6 pb-8 md:space-y-8 md:pb-12">
+      {/* Mobile Quick Category Pills */}
+      <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1 md:hidden">
+        {(
+          [
+            { id: "home", label: t.home.categoryAll },
+            { id: "movies", label: t.home.categoryMovies },
+            { id: "series", label: t.home.categorySeries },
+            { id: "anime", label: t.home.categoryAnime },
+          ] as const
+        ).map((cat) => (
+          <button
+            key={cat.id}
+            type="button"
+            onClick={() => navigate(cat.id)}
+            className={`shrink-0 rounded-full px-4 py-2 text-xs font-semibold transition-colors ${
+              cat.id === "home"
+                ? "bg-[#38BDF8] text-[#0B0E14]"
+                : "border border-[#283347] bg-[#141923] text-[#94A3B8] active:border-[#38BDF8] active:text-[#F8FAFC]"
+            }`}
+          >
+            {cat.label}
+          </button>
+        ))}
+      </div>
+
       {/* Hero Spotlight */}
       {heroItem && (
-        <div className="relative h-[340px] w-full overflow-hidden rounded-2xl border border-[#283347] bg-[#141923]">
+        <div className="relative h-[240px] w-full overflow-hidden rounded-2xl border border-[#283347] bg-[#141923] sm:h-[340px]">
           {(heroItem.backdropUrl || heroItem.posterUrl) && (
             <img
               src={heroItem.backdropUrl ?? heroItem.posterUrl ?? ""}
@@ -125,7 +151,7 @@ export function HomePage() {
           <div className="absolute inset-0 bg-gradient-to-r from-[#0B0E14] via-[#0B0E14]/80 to-transparent" />
           <div className="absolute inset-0 bg-gradient-to-t from-[#0B0E14] via-transparent to-transparent" />
 
-          <div className="absolute bottom-8 left-8 max-w-xl space-y-4">
+          <div className="absolute bottom-4 left-4 right-4 max-w-xl space-y-2.5 sm:bottom-8 sm:left-8 sm:right-auto sm:space-y-4">
             <div className="flex items-center gap-2">
               <span className="inline-flex items-center gap-1 rounded-full bg-[#38BDF8]/20 px-2.5 py-0.5 text-xs font-semibold text-[#38BDF8]">
                 <Sparkles className="h-3 w-3" />
@@ -143,11 +169,11 @@ export function HomePage() {
               )}
             </div>
 
-            <h1 className="text-3xl font-bold tracking-tight text-[#F8FAFC]">
+            <h1 className="line-clamp-2 text-xl font-bold tracking-tight text-[#F8FAFC] sm:text-3xl">
               {heroItem.title}
             </h1>
 
-            <div className="flex items-center gap-3 pt-1">
+            <div className="flex items-center gap-2.5 pt-0.5 sm:gap-3 sm:pt-1">
               <button
                 onClick={() =>
                   openDetails({

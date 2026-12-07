@@ -458,11 +458,11 @@ export function ResourcesPage() {
           {t.resources.title}
         </h1>
 
-        <div className="inline-flex flex-wrap items-center gap-1 rounded-2xl border border-[#283347] bg-[#141923] p-1">
+        <div className="no-scrollbar flex w-full items-center gap-1 overflow-x-auto rounded-2xl border border-[#283347] bg-[#141923] p-1 sm:inline-flex sm:w-auto">
           <button
             type="button"
             onClick={() => setActiveTab("installed")}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+            className={`inline-flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors sm:px-4 ${
               activeTab === "installed"
                 ? "bg-[#38BDF8] text-[#0B0E14] shadow-sm"
                 : "text-[#94A3B8] hover:text-[#F8FAFC]"
@@ -484,7 +484,7 @@ export function ResourcesPage() {
           <button
             type="button"
             onClick={() => setActiveTab("repositories")}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+            className={`inline-flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors sm:px-4 ${
               activeTab === "repositories"
                 ? "bg-[#38BDF8] text-[#0B0E14] shadow-sm"
                 : "text-[#94A3B8] hover:text-[#F8FAFC]"
@@ -508,7 +508,7 @@ export function ResourcesPage() {
           <button
             type="button"
             onClick={() => setActiveTab("tvSync")}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+            className={`inline-flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors sm:px-4 ${
               activeTab === "tvSync"
                 ? "bg-[#38BDF8] text-[#0B0E14] shadow-sm"
                 : "text-[#94A3B8] hover:text-[#F8FAFC]"
@@ -1390,20 +1390,20 @@ export function ResourcesPage() {
             <p className="text-xs font-medium text-[#94A3B8]">
               {t.resources.manualPairTitle}
             </p>
-            <div className="grid gap-3 sm:grid-cols-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
               <input
                 type="text"
                 value={host}
                 onChange={(e) => setHost(e.target.value)}
                 placeholder={t.resources.hostPlaceholder}
-                className="rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+                className="min-h-[44px] w-full min-w-0 rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
               />
               <input
                 type="text"
                 value={port}
                 onChange={(e) => setPort(e.target.value)}
                 placeholder={t.resources.portPlaceholder}
-                className="rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+                className="min-h-[44px] w-full min-w-0 rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
               />
               <input
                 type="text"
@@ -1411,7 +1411,7 @@ export function ResourcesPage() {
                 value={pin}
                 onChange={(e) => setPin(e.target.value)}
                 placeholder={t.resources.pinPlaceholder}
-                className="rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm tracking-widest text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+                className="min-h-[44px] w-full min-w-0 rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm tracking-widest text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
               />
               <button
                 type="button"
@@ -1419,7 +1419,7 @@ export function ResourcesPage() {
                 disabled={
                   pairMutation.isPending || !host.trim() || !pin.trim()
                 }
-                className="flex items-center justify-center gap-2 rounded-xl bg-[#818CF8] px-4 py-2 text-sm font-semibold text-[#0B0E14] disabled:opacity-50"
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#818CF8] px-4 py-2 text-sm font-semibold text-[#0B0E14] disabled:opacity-50"
               >
                 <ShieldCheck className="h-4 w-4" />
                 <span>

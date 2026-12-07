@@ -100,6 +100,7 @@ pub fn run() {
             commands::get_preferences,
             commands::save_preferences,
             commands::get_player_capabilities,
+            commands::proxy_ensure_alive,
             commands::register_proxy_stream,
             commands::register_proxy_subtitle,
             commands::mpv_load,

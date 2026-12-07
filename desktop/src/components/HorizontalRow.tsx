@@ -19,7 +19,7 @@ export function HorizontalRow({ title, children }: HorizontalRowProps) {
         <h2 className="text-lg font-semibold tracking-tight text-[#F8FAFC]">
           {title}
         </h2>
-        <div className="flex items-center gap-1.5">
+        <div className="hidden items-center gap-1.5 sm:flex">
           <button
             onClick={() => scrollBy(-540)}
             className="rounded-lg border border-[#283347] bg-[#141923] p-1.5 text-[#94A3B8] transition-colors hover:border-[#38BDF8] hover:text-[#F8FAFC]"
@@ -37,7 +37,7 @@ export function HorizontalRow({ title, children }: HorizontalRowProps) {
 
       <div
         ref={scrollRef}
-        className="no-scrollbar flex gap-4 overflow-x-auto pb-2"
+        className="no-scrollbar flex gap-3 overflow-x-auto pb-2 sm:gap-4"
       >
         {children}
       </div>

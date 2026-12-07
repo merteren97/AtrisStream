@@ -11,7 +11,10 @@ use serde::Deserialize;
 use std::{
     collections::{HashMap, VecDeque},
     net::SocketAddr,
-    sync::{Arc, RwLock},
+    sync::{
+        atomic::{AtomicU16, Ordering},
+        Arc, RwLock,
+    },
     time::Duration,
 };
 use tokio::net::TcpListener;
@@ -70,7 +73,7 @@ impl<T> Registry<T> {
 #[derive(Clone)]
 struct ProxyState {
     auth_token: String,
-    port: u16,
+    port: Arc<AtomicU16>,
     client: reqwest::Client,
     streams: Arc<RwLock<Registry<RegisteredStream>>>,
     subtitles: Arc<RwLock<Registry<RegisteredSubtitle>>>,
@@ -79,18 +82,26 @@ struct ProxyState {
 #[derive(Clone)]
 pub struct StreamProxyServer {
     state: ProxyState,
-    _shutdown_tx: Arc<tokio::sync::watch::Sender<bool>>,
+    shutdown_tx: Arc<RwLock<Option<tokio::sync::watch::Sender<bool>>>>,
+    restart_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl StreamProxyServer {
-    pub async fn start() -> Result<Self, String> {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .map_err(|e| format!("Failed to bind proxy listener: {e}"))?;
-        let addr: SocketAddr = listener
-            .local_addr()
-            .map_err(|e| format!("Failed to read proxy local_addr: {e}"))?;
+    fn build_router(state: ProxyState) -> Router {
+        Router::new()
+            .route("/stream/{id}", get(handle_stream).options(handle_cors_preflight))
+            .route(
+                "/proxy-asset",
+                get(handle_proxy_asset).options(handle_cors_preflight),
+            )
+            .route(
+                "/subtitle/{id}",
+                get(handle_subtitle).options(handle_cors_preflight),
+            )
+            .with_state(state)
+    }
 
+    pub async fn start() -> Result<Self, String> {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::limited(8))
@@ -99,18 +110,38 @@ impl StreamProxyServer {
 
         let state = ProxyState {
             auth_token: Uuid::new_v4().to_string(),
-            port: addr.port(),
+            port: Arc::new(AtomicU16::new(0)),
             client,
             streams: Arc::new(RwLock::new(Registry::default())),
             subtitles: Arc::new(RwLock::new(Registry::default())),
         };
 
-        let app = Router::new()
-            .route("/stream/{id}", get(handle_stream))
-            .route("/proxy-asset", get(handle_proxy_asset))
-            .route("/subtitle/{id}", get(handle_subtitle))
-            .with_state(state.clone());
+        let server = Self {
+            state,
+            shutdown_tx: Arc::new(RwLock::new(None)),
+            restart_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        server.rebind_locked().await?;
+        Ok(server)
+    }
 
+    async fn rebind_locked(&self) -> Result<(), String> {
+        if let Ok(mut guard) = self.shutdown_tx.write() {
+            if let Some(tx) = guard.take() {
+                let _ = tx.send(true);
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| format!("Failed to bind proxy listener: {e}"))?;
+        let addr: SocketAddr = listener
+            .local_addr()
+            .map_err(|e| format!("Failed to read proxy local_addr: {e}"))?;
+
+        self.state.port.store(addr.port(), Ordering::Release);
+
+        let app = Self::build_router(self.state.clone());
         let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
 
         tokio::spawn(async move {
@@ -120,14 +151,46 @@ impl StreamProxyServer {
             let _ = server.await;
         });
 
-        Ok(Self {
-            state,
-            _shutdown_tx: Arc::new(shutdown_tx),
-        })
+        if let Ok(mut guard) = self.shutdown_tx.write() {
+            *guard = Some(shutdown_tx);
+        }
+
+        Ok(())
     }
 
     pub fn port(&self) -> u16 {
-        self.state.port
+        self.state.port.load(Ordering::Acquire)
+    }
+
+    pub fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port())
+    }
+
+    pub async fn is_alive(&self) -> bool {
+        let port = self.port();
+        if port == 0 {
+            return false;
+        }
+        matches!(
+            tokio::time::timeout(
+                Duration::from_millis(250),
+                tokio::net::TcpStream::connect(("127.0.0.1", port)),
+            )
+            .await,
+            Ok(Ok(_))
+        )
+    }
+
+    pub async fn ensure_alive(&self) -> Result<bool, String> {
+        if self.is_alive().await {
+            return Ok(false);
+        }
+        let _guard = self.restart_lock.lock().await;
+        if self.is_alive().await {
+            return Ok(false);
+        }
+        self.rebind_locked().await?;
+        Ok(true)
     }
 
     pub fn register_stream(&self, url: String, headers: HashMap<String, String>) -> String {
@@ -137,7 +200,9 @@ impl StreamProxyServer {
         }
         format!(
             "http://127.0.0.1:{}/stream/{}?t={}",
-            self.state.port, id, self.state.auth_token
+            self.port(),
+            id,
+            self.state.auth_token
         )
     }
 
@@ -160,7 +225,9 @@ impl StreamProxyServer {
         }
         format!(
             "http://127.0.0.1:{}/subtitle/{}?t={}",
-            self.state.port, id, self.state.auth_token
+            self.port(),
+            id,
+            self.state.auth_token
         )
     }
 }
@@ -182,11 +249,21 @@ fn unauthorized_response() -> Response {
     (StatusCode::UNAUTHORIZED, "Unauthorized").into_response()
 }
 
+async fn handle_cors_preflight() -> Response {
+    Response::builder()
+        .status(StatusCode::NO_CONTENT)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
+        .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "*")
+        .body(Body::empty())
+        .unwrap_or_else(|_| StatusCode::NO_CONTENT.into_response())
+}
+
 fn cors_headers(mut builder: axum::http::response::Builder) -> axum::http::response::Builder {
     builder = builder
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, OPTIONS")
-        .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Range, Content-Type");
+        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
+        .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "*");
     builder
 }
 
@@ -320,7 +397,7 @@ async fn proxy_media_url(
         let rewritten = rewrite_m3u8_playlist(
             &playlist_text,
             &final_url,
-            state.port,
+            state.port.load(Ordering::Acquire),
             ref_id,
             &state.auth_token,
         );
@@ -745,5 +822,70 @@ mod tests {
         let s = "https://example.com/path?a=1&b=hello%20world";
         let enc = base64url_encode(s.as_bytes());
         assert_eq!(base64url_decode_str(&enc).as_deref(), Some(s));
+    }
+
+    #[tokio::test]
+    async fn test_proxy_start_is_alive_and_cors_preflight() {
+        let proxy = StreamProxyServer::start().await.expect("proxy starts");
+        assert!(proxy.port() > 0);
+        assert_eq!(proxy.base_url(), format!("http://127.0.0.1:{}", proxy.port()));
+        assert!(proxy.is_alive().await);
+        assert!(!proxy.ensure_alive().await.expect("ensure_alive"));
+
+        let client = reqwest::Client::new();
+        for path in ["/stream/test", "/proxy-asset", "/subtitle/test"] {
+            let url = format!("{}{}", proxy.base_url(), path);
+            let resp = client
+                .request(reqwest::Method::OPTIONS, &url)
+                .send()
+                .await
+                .expect("OPTIONS request succeeds");
+            assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
+            assert_eq!(
+                resp.headers()
+                    .get("access-control-allow-origin")
+                    .and_then(|v| v.to_str().ok()),
+                Some("*")
+            );
+            assert_eq!(
+                resp.headers()
+                    .get("access-control-allow-methods")
+                    .and_then(|v| v.to_str().ok()),
+                Some("GET, HEAD, OPTIONS")
+            );
+            assert_eq!(
+                resp.headers()
+                    .get("access-control-allow-headers")
+                    .and_then(|v| v.to_str().ok()),
+                Some("*")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_proxy_rebind_preserves_registry() {
+        let proxy = StreamProxyServer::start().await.expect("proxy starts");
+        let first_url = proxy.register_stream("https://example.com/video.mp4".to_string(), HashMap::new());
+        let first_port = proxy.port();
+
+        // Simulate OS killing the listening socket by shutting down the current server
+        if let Ok(mut guard) = proxy.shutdown_tx.write() {
+            if let Some(tx) = guard.take() {
+                let _ = tx.send(true);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!proxy.is_alive().await);
+
+        let restarted = proxy.ensure_alive().await.expect("proxy restarts");
+        assert!(restarted);
+        assert!(proxy.is_alive().await);
+        assert_ne!(proxy.port(), 0);
+        // Registry entries remain intact across rebind
+        assert_eq!(
+            proxy.state.streams.read().unwrap().items.len(),
+            1,
+            "registered stream should persist across rebind (first_url={first_url}, first_port={first_port})"
+        );
     }
 }

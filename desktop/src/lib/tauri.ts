@@ -13,6 +13,7 @@ import type {
   PagedResult,
   PairedDevice,
   PlayerCapabilities,
+  ProxyStatus,
   SourceHealthResult,
   SourceRepositoryView,
   SourceSearchResult,
@@ -175,6 +176,7 @@ export const api = {
   // Player Capabilities & Proxy
   getPlayerCapabilities: () =>
     invoke<PlayerCapabilities>("get_player_capabilities"),
+  proxyEnsureAlive: () => invoke<ProxyStatus>("proxy_ensure_alive"),
   registerProxyStream: (url: string, headers: Record<string, string>) =>
     invoke<string>("register_proxy_stream", { url, headers }),
   registerProxySubtitle: (

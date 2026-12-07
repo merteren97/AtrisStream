@@ -1,3 +1,5 @@
+import { isMobileOS } from "./platform";
+
 const BLOCKED_CTRL_KEYS = new Set([
   "f",
   "g",
@@ -104,6 +106,9 @@ export function installNativeHardening(): () => void {
   };
 
   const onContextMenu = (e: MouseEvent) => {
+    if (isMobileOS() || isEditableTarget(e.target)) {
+      return;
+    }
     e.preventDefault();
   };
 

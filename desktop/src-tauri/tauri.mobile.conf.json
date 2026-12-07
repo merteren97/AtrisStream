@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "com.atrishub.atrisstream.mobile",
+  "app": {
+    "windows": [
+      {
+        "title": "AtrisStream",
+        "decorations": true,
+        "transparent": false,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost tauri: http://tauri.localhost; img-src 'self' asset: http://asset.localhost https: http://127.0.0.1:* data: blob:; media-src 'self' http://127.0.0.1:* https: blob:; connect-src 'self' ipc: http://ipc.localhost tauri: http://tauri.localhost http://127.0.0.1:* https: http://*:8787 http://*:8788 ws://localhost:5173; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": {
+    "icon": [
+      "icons/icon-mobile-1024.png",
+      "icons/128x128.png",
+      "icons/32x32.png"
+    ]
+  }
+}

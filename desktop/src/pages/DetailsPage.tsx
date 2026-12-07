@@ -434,17 +434,17 @@ export function DetailsPage() {
           <img
             src={details.backdropUrl ?? details.posterUrl ?? ""}
             alt={details.title}
-            className="h-[340px] w-full object-cover opacity-40"
+            className="h-[220px] w-full object-cover opacity-40 sm:h-[340px]"
           />
         )}
         <div className="absolute inset-0 bg-gradient-to-t from-[#0B0E14] via-[#0B0E14]/75 to-transparent" />
 
-        <div className="relative z-10 -mt-44 flex flex-col gap-6 p-8 md:flex-row md:items-end">
+        <div className="relative z-10 -mt-24 flex flex-col gap-5 p-4 sm:-mt-44 sm:gap-6 sm:p-8 md:flex-row md:items-end">
           {details.posterUrl && (
             <img
               src={details.posterUrl}
               alt={details.title}
-              className="h-56 w-38 shrink-0 rounded-xl border border-[#283347] object-cover shadow-2xl"
+              className="h-44 w-28 shrink-0 rounded-xl border border-[#283347] object-cover shadow-2xl sm:h-56 sm:w-38"
             />
           )}
 
@@ -468,7 +468,7 @@ export function DetailsPage() {
               )}
             </div>
 
-            <h1 className="text-3xl font-bold tracking-tight text-[#F8FAFC]">
+            <h1 className="text-2xl font-bold tracking-tight text-[#F8FAFC] sm:text-3xl">
               {details.title}
             </h1>
 
@@ -507,7 +507,7 @@ export function DetailsPage() {
                       seasons: details.seasons,
                     })
                   }
-                  className="flex items-center gap-2 rounded-xl bg-[#38BDF8] px-6 py-2.5 text-sm font-semibold text-[#0B0E14] shadow-lg shadow-[#38BDF8]/25 transition-transform hover:scale-[1.02]"
+                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#38BDF8] px-6 py-2.5 text-sm font-semibold text-[#0B0E14] shadow-lg shadow-[#38BDF8]/25 transition-transform hover:scale-[1.02] sm:w-auto"
                 >
                   <Play className="h-4 w-4 fill-current" />
                   <span>{smartCta.label}</span>
@@ -584,12 +584,12 @@ export function DetailsPage() {
       {/* Seasons & Episodes */}
       {details.seasons.length > 0 && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1">
             {details.seasons.map((season) => (
               <button
                 key={season.seasonNumber}
                 onClick={() => setSelectedSeason(season.seasonNumber)}
-                className={`rounded-xl px-4 py-2 text-sm font-medium transition-colors ${
+                className={`min-h-[44px] shrink-0 rounded-xl px-4 py-2 text-sm font-medium transition-colors ${
                   selectedSeason === season.seasonNumber
                     ? "bg-[#38BDF8] text-[#0B0E14]"
                     : "border border-[#283347] bg-[#141923] text-[#94A3B8] hover:text-[#F8FAFC]"

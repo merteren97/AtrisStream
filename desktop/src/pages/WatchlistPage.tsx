@@ -143,7 +143,7 @@ export function WatchlistPage() {
       )}
 
       {isLoading ? (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-5">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
           {Array.from({ length: 6 }).map((_, idx) => (
             <div
               key={idx}
@@ -160,7 +160,7 @@ export function WatchlistPage() {
           {t.watchlist.emptyFiltered}
         </div>
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-5">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
           {filteredItems.map((item) => {
             const highlightBadge = formatNewEpisodeBadge(
               item,
@@ -176,9 +176,10 @@ export function WatchlistPage() {
             return (
               <div
                 key={`${item.sourceId}_${item.mediaId}`}
-                className="group relative"
+                className="group relative min-w-0"
               >
                 <MediaCardView
+                  fluid
                   title={item.title}
                   posterUrl={item.posterUrl}
                   type={item.type}
