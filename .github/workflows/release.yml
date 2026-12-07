@@ -1,4 +1,4 @@
-name: Release (Android TV & Desktop)
+name: Release (TV, Desktop & Mobile)
 
 on:
   workflow_dispatch:
@@ -482,7 +482,10 @@ jobs:
         id: verify_apk
         run: |
           set -euo pipefail
-          APK_SRC="$(find desktop/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)"
+          APK_SRC="$(find desktop/src-tauri/gen/android/app/build/outputs/apk -type f -name '*-release.apk' ! -name '*-unsigned.apk' | head -n 1 || true)"
+          if [ -z "$APK_SRC" ]; then
+            APK_SRC="$(find desktop/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' ! -name '*-unsigned.apk' | head -n 1)"
+          fi
           AAB_SRC="$(find desktop/src-tauri/gen/android/app/build/outputs/bundle -type f -name '*.aab' | head -n 1)"
           test -n "$APK_SRC"
           test -n "$AAB_SRC"
