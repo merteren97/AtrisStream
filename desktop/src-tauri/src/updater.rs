@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{
     cmp::Ordering,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering as AtomicOrdering},
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager};
@@ -15,6 +16,33 @@ const GITHUB_LATEST_API_URL: &str =
     "https://api.github.com/repos/merteren97/AtrisStream/releases/latest";
 
 pub const UPDATE_PROGRESS_EVENT: &str = "app-update-progress";
+
+static DESKTOP_UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+struct UpdateInFlightGuard;
+
+impl UpdateInFlightGuard {
+    fn acquire() -> Result<Self, String> {
+        if DESKTOP_UPDATE_IN_FLIGHT
+            .compare_exchange(
+                false,
+                true,
+                AtomicOrdering::SeqCst,
+                AtomicOrdering::SeqCst,
+            )
+            .is_err()
+        {
+            return Err("An update installation is already in progress.".to_string());
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for UpdateInFlightGuard {
+    fn drop(&mut self) {
+        DESKTOP_UPDATE_IN_FLIGHT.store(false, AtomicOrdering::SeqCst);
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -374,6 +402,40 @@ pub fn select_desktop_asset_for(
     }
 }
 
+pub fn is_per_machine_windows_install(exe_path: Option<&Path>) -> bool {
+    let Some(path) = exe_path else {
+        return false;
+    };
+    let normalized = path
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    normalized.contains("\\program files\\") || normalized.contains("\\program files (x86)\\")
+}
+
+pub fn select_desktop_asset_for_install(
+    assets: &UpdateManifestAssets,
+    os: &str,
+    arch: &str,
+    current_exe: Option<&Path>,
+) -> Option<UpdateAsset> {
+    if os == "windows" {
+        if is_per_machine_windows_install(current_exe) {
+            assets
+                .windows_x64_msi
+                .clone()
+                .or_else(|| assets.windows_x64_nsis.clone())
+        } else {
+            assets
+                .windows_x64_nsis
+                .clone()
+                .or_else(|| assets.windows_x64_msi.clone())
+        }
+    } else {
+        select_desktop_asset_for(assets, os, arch)
+    }
+}
+
 pub fn select_mobile_asset_for(
     assets: &UpdateManifestAssets,
     os: &str,
@@ -414,10 +476,12 @@ pub async fn check_for_updates(current_version: &str) -> Result<UpdateCheckResul
     };
 
     let update_available = is_newer_version(&manifest.version, current_version).unwrap_or(false);
-    let desktop_asset = select_desktop_asset_for(
+    let current_exe = std::env::current_exe().ok();
+    let desktop_asset = select_desktop_asset_for_install(
         &manifest.assets,
         std::env::consts::OS,
         std::env::consts::ARCH,
+        current_exe.as_deref(),
     );
     let mobile_asset = select_mobile_asset_for(&manifest.assets, std::env::consts::OS);
     let altstore_source_url =
@@ -713,6 +777,7 @@ pub async fn download_and_install_update(
     asset: UpdateAsset,
     target_version: String,
 ) -> Result<UpdateInstallOutcome, String> {
+    let _in_flight_guard = UpdateInFlightGuard::acquire()?;
     let current_version = app_handle.package_info().version.to_string();
     let (dest_path, sha256_verified, _) =
         Box::pin(download_and_verify_asset(&app_handle, &asset, &current_version, "desktop"))
@@ -741,10 +806,15 @@ pub async fn download_and_install_update(
     if launched {
         let handle = app_handle.clone();
         tauri::async_runtime::spawn(async move {
+            let _guard = _in_flight_guard;
             tokio::time::sleep(Duration::from_millis(450)).await;
             if let Some(state) = handle.try_state::<crate::state::AppState>() {
                 let _ = state.mpv.stop();
             }
+            for (_, w) in handle.webview_windows() {
+                let _ = w.destroy();
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
             handle.exit(0);
         });
     }
@@ -761,60 +831,339 @@ pub async fn download_and_install_update(
     })
 }
 
-#[cfg(target_os = "windows")]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn ps_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn resolve_windows_relaunch_candidates(
+    current_exe: Option<&Path>,
+    is_msi: bool,
+    local_app_data: Option<&Path>,
+    program_files: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut raw: Vec<PathBuf> = Vec::new();
+    let local_primary = local_app_data.map(|p| p.join("AtrisStream").join("AtrisStream.exe"));
+    let local_programs = local_app_data.map(|p| {
+        p.join("Programs")
+            .join("AtrisStream")
+            .join("AtrisStream.exe")
+    });
+    let prog_files_exe = program_files.map(|p| p.join("AtrisStream").join("AtrisStream.exe"));
+
+    if is_msi {
+        if let Some(exe) = current_exe {
+            raw.push(exe.to_path_buf());
+        }
+        if let Some(p) = prog_files_exe {
+            raw.push(p);
+        }
+        if let Some(p) = local_primary {
+            raw.push(p);
+        }
+    } else {
+        if let Some(p) = local_primary {
+            raw.push(p);
+        }
+        if let Some(p) = local_programs {
+            raw.push(p);
+        }
+        if let Some(exe) = current_exe {
+            raw.push(exe.to_path_buf());
+        }
+        if let Some(p) = prog_files_exe {
+            raw.push(p);
+        }
+    }
+
+    let mut deduped: Vec<PathBuf> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for path in raw {
+        let key = path
+            .to_string_lossy()
+            .replace('/', "\\")
+            .to_ascii_lowercase();
+        if !key.is_empty() && !seen.iter().any(|existing| existing == &key) {
+            seen.push(key);
+            deduped.push(path);
+        }
+    }
+    deduped
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn encode_powershell_utf16le_base64(script: &str) -> String {
+    let mut bytes = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    encode_base64(&bytes)
+}
+
 #[cfg(target_os = "windows")]
+fn resolve_powershell_exe() -> PathBuf {
+    if let Some(root) = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("WINDIR")) {
+        let candidate = PathBuf::from(root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from("powershell.exe")
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn build_windows_silent_updater_script(
     pid: u32,
     installer_path: &Path,
-    app_exe_path: Option<&Path>,
+    relaunch_candidates: &[PathBuf],
+    log_path: &Path,
     is_msi: bool,
 ) -> String {
     let installer_q = ps_single_quote(&installer_path.to_string_lossy());
-    let app_exe_q = app_exe_path
+    let log_q = ps_single_quote(&log_path.to_string_lossy());
+    let candidates_ps = relaunch_candidates
+        .iter()
         .map(|p| ps_single_quote(&p.to_string_lossy()))
-        .unwrap_or_else(|| "''".to_string());
+        .collect::<Vec<_>>()
+        .join(", ");
 
     let install_block = if is_msi {
         format!(
-            "$proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', {installer_q}, '/passive', '/norestart', 'REINSTALLMODE=amus') -Wait -PassThru\n\
-             if (-not $proc -or $proc.ExitCode -ne 0) {{\n\
-               Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', {installer_q}) -Wait\n\
+            "$installer = {installer_q}\n\
+             $installed = $false\n\
+             Write-UpdateLog \"Running MSI passive install: msiexec.exe /i $installer /passive /norestart\"\n\
+             try {{\n\
+               $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $installer, '/passive', '/norestart') -Wait -PassThru -ErrorAction Stop\n\
+               $code = if ($proc) {{ $proc.ExitCode }} else {{ -1 }}\n\
+               Write-UpdateLog \"MSI passive install exited with code $code\"\n\
+               if ($proc -and $proc.ExitCode -eq 0) {{ $installed = $true }}\n\
+             }} catch {{\n\
+               Write-UpdateLog \"MSI passive install threw: $($_.Exception.Message)\"\n\
+             }}\n\
+             if (-not $installed) {{\n\
+               Write-UpdateLog \"Falling back to visible MSI installer: msiexec.exe /i $installer\"\n\
+               try {{\n\
+                 $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $installer) -Wait -PassThru -ErrorAction Stop\n\
+                 $code = if ($proc) {{ $proc.ExitCode }} else {{ -1 }}\n\
+                 Write-UpdateLog \"Visible MSI install exited with code $code\"\n\
+               }} catch {{\n\
+                 Write-UpdateLog \"Visible MSI install threw: $($_.Exception.Message)\"\n\
+               }}\n\
              }}"
         )
     } else {
         format!(
-            "$installed = $false\n\
+            "$installer = {installer_q}\n\
+             $installed = $false\n\
+             Write-UpdateLog \"Running NSIS silent install: $installer /S\"\n\
              try {{\n\
-               $proc = Start-Process -FilePath {installer_q} -ArgumentList '/S' -Wait -PassThru -ErrorAction Stop\n\
+               $proc = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru -ErrorAction Stop\n\
+               $code = if ($proc) {{ $proc.ExitCode }} else {{ -1 }}\n\
+               Write-UpdateLog \"NSIS silent install exited with code $code\"\n\
                if ($proc -and $proc.ExitCode -eq 0) {{ $installed = $true }}\n\
              }} catch {{\n\
-               try {{\n\
-                 $proc = Start-Process -FilePath {installer_q} -ArgumentList '/S' -Verb RunAs -Wait -PassThru -ErrorAction Stop\n\
-                 if ($proc -and $proc.ExitCode -eq 0) {{ $installed = $true }}\n\
-               }} catch {{}}\n\
+               Write-UpdateLog \"NSIS silent install threw: $($_.Exception.Message)\"\n\
              }}\n\
              if (-not $installed) {{\n\
-               Start-Process -FilePath {installer_q} -Wait\n\
+               Write-UpdateLog \"Retrying NSIS silent install with elevation (-Verb RunAs): $installer /S\"\n\
+               try {{\n\
+                 $proc = Start-Process -FilePath $installer -ArgumentList '/S' -Verb RunAs -Wait -PassThru -ErrorAction Stop\n\
+                 $code = if ($proc) {{ $proc.ExitCode }} else {{ -1 }}\n\
+                 Write-UpdateLog \"Elevated NSIS silent install exited with code $code\"\n\
+                 if ($proc -and $proc.ExitCode -eq 0) {{ $installed = $true }}\n\
+               }} catch {{\n\
+                 Write-UpdateLog \"Elevated NSIS silent install threw: $($_.Exception.Message)\"\n\
+               }}\n\
+             }}\n\
+             if (-not $installed) {{\n\
+               Write-UpdateLog \"Falling back to visible NSIS installer: $installer\"\n\
+               try {{\n\
+                 $proc = Start-Process -FilePath $installer -Wait -PassThru -ErrorAction Stop\n\
+                 $code = if ($proc) {{ $proc.ExitCode }} else {{ -1 }}\n\
+                 Write-UpdateLog \"Visible NSIS install exited with code $code\"\n\
+               }} catch {{\n\
+                 Write-UpdateLog \"Visible NSIS install threw: $($_.Exception.Message)\"\n\
+               }}\n\
              }}"
         )
     };
 
     format!(
-        "$ErrorActionPreference = 'SilentlyContinue'\n\
+        "$ErrorActionPreference = 'Continue'\n\
          $targetPid = {pid}\n\
-         try {{ Wait-Process -Id $targetPid -Timeout 30 -ErrorAction SilentlyContinue }} catch {{}}\n\
-         Start-Sleep -Milliseconds 450\n\
-         {install_block}\n\
-         $appExe = {app_exe_q}\n\
-         if ($appExe -and (Test-Path -LiteralPath $appExe)) {{\n\
-           Start-Sleep -Milliseconds 350\n\
-           Start-Process -FilePath $appExe\n\
+         $logPath = {log_q}\n\
+         function Write-UpdateLog([string]$msg) {{\n\
+           try {{\n\
+             $ts = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss.fffK')\n\
+             Add-Content -LiteralPath $logPath -Value \"[$ts] $msg\" -Encoding UTF8 -ErrorAction SilentlyContinue\n\
+           }} catch {{}}\n\
          }}\n\
-         Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\n"
+         try {{ Set-Content -LiteralPath $logPath -Value \"=== AtrisStream Update Log (PID $targetPid) ===\" -Encoding UTF8 -ErrorAction SilentlyContinue }} catch {{}}\n\
+         Write-UpdateLog \"Waiting for PID $targetPid and any remaining AtrisStream processes (up to 30s)...\"\n\
+         $deadline = (Get-Date).AddSeconds(30)\n\
+         while ((Get-Date) -lt $deadline) {{\n\
+           $pidAlive = $false\n\
+           try {{ $pidAlive = [bool](Get-Process -Id $targetPid -ErrorAction SilentlyContinue) }} catch {{}}\n\
+           $otherProcs = @()\n\
+           try {{ $otherProcs = @(Get-Process -Name 'AtrisStream' -ErrorAction SilentlyContinue) }} catch {{}}\n\
+           if (-not $pidAlive -and $otherProcs.Count -eq 0) {{ break }}\n\
+           Start-Sleep -Milliseconds 200\n\
+         }}\n\
+         Write-UpdateLog \"Process wait completed.\"\n\
+         $relaunchCandidates = @({candidates_ps})\n\
+         $lockTarget = $null\n\
+         foreach ($c in $relaunchCandidates) {{\n\
+           if ($c -and (Test-Path -LiteralPath $c)) {{\n\
+             $lockTarget = $c\n\
+             break\n\
+           }}\n\
+         }}\n\
+         if ($lockTarget) {{\n\
+           Write-UpdateLog \"Checking file lock on $lockTarget (up to 10s)...\"\n\
+           $lockDeadline = (Get-Date).AddSeconds(10)\n\
+           while ((Get-Date) -lt $lockDeadline) {{\n\
+             try {{\n\
+               $fs = [System.IO.File]::Open($lockTarget, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)\n\
+               $fs.Close()\n\
+               Write-UpdateLog \"File lock released on $lockTarget.\"\n\
+               break\n\
+             }} catch [System.UnauthorizedAccessException] {{\n\
+               Write-UpdateLog \"Skipping write-lock probe (access denied): $lockTarget\"\n\
+               break\n\
+             }} catch [System.IO.IOException] {{\n\
+               Start-Sleep -Milliseconds 250\n\
+             }} catch {{\n\
+               Write-UpdateLog \"Lock probe note: $($_.Exception.Message)\"\n\
+               break\n\
+             }}\n\
+           }}\n\
+         }}\n\
+         Start-Sleep -Milliseconds 400\n\
+         {install_block}\n\
+         $relaunched = $false\n\
+         foreach ($candidate in $relaunchCandidates) {{\n\
+           if ($candidate -and (Test-Path -LiteralPath $candidate)) {{\n\
+             Write-UpdateLog \"Relaunching AtrisStream from: $candidate\"\n\
+             Start-Sleep -Milliseconds 350\n\
+             try {{\n\
+               Start-Process -FilePath $candidate -ErrorAction Stop\n\
+               $relaunched = $true\n\
+               Write-UpdateLog \"Relaunch succeeded.\"\n\
+               break\n\
+             }} catch {{\n\
+               Write-UpdateLog \"Relaunch failed for ${{candidate}}: $($_.Exception.Message)\"\n\
+             }}\n\
+           }}\n\
+         }}\n\
+         if (-not $relaunched) {{\n\
+           Write-UpdateLog \"No valid relaunch candidate succeeded.\"\n\
+         }}\n"
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn cmd_escape_path(path: &Path) -> String {
+    path.to_string_lossy().replace('%', "%%")
+}
+
+#[cfg(target_os = "windows")]
+fn build_windows_cmd_fallback_script(
+    pid: u32,
+    installer_path: &Path,
+    relaunch_candidates: &[PathBuf],
+    log_path: &Path,
+    is_msi: bool,
+) -> String {
+    let installer = cmd_escape_path(installer_path);
+    let log = cmd_escape_path(log_path);
+
+    let install_cmd = if is_msi {
+        format!(
+            "echo Running MSI passive install >> \"{log}\"\r\n\
+             start \"\" /wait msiexec.exe /i \"{installer}\" /passive /norestart\r\n\
+             if errorlevel 1 (\r\n\
+               echo MSI passive failed, launching visible installer >> \"{log}\"\r\n\
+               start \"\" /wait msiexec.exe /i \"{installer}\"\r\n\
+             )"
+        )
+    } else {
+        format!(
+            "echo Running NSIS silent install >> \"{log}\"\r\n\
+             start \"\" /wait \"{installer}\" /S\r\n\
+             if errorlevel 1 (\r\n\
+               echo NSIS silent failed, launching visible installer >> \"{log}\"\r\n\
+               start \"\" /wait \"{installer}\"\r\n\
+             )"
+        )
+    };
+
+    let mut relaunch_block = String::new();
+    for candidate in relaunch_candidates {
+        let c = cmd_escape_path(candidate);
+        relaunch_block.push_str(&format!(
+            "if exist \"{c}\" (\r\n\
+               echo Relaunching \"{c}\" >> \"{log}\"\r\n\
+               start \"\" \"{c}\"\r\n\
+               goto :cleanup\r\n\
+             )\r\n"
+        ));
+    }
+
+    format!(
+        "@echo off\r\n\
+         chcp 65001 >nul\r\n\
+         echo === AtrisStream CMD Fallback Update Log (PID {pid}) === > \"{log}\"\r\n\
+         set /a count=0\r\n\
+         :wait_loop\r\n\
+         if %count% geq 30 goto :wait_done\r\n\
+         tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
+         if not errorlevel 1 (\r\n\
+           set /a count+=1\r\n\
+           ping -n 2 127.0.0.1 >nul\r\n\
+           goto :wait_loop\r\n\
+         )\r\n\
+         tasklist /FI \"IMAGENAME eq AtrisStream.exe\" 2>nul | find /I \"AtrisStream.exe\" >nul\r\n\
+         if not errorlevel 1 (\r\n\
+           set /a count+=1\r\n\
+           ping -n 2 127.0.0.1 >nul\r\n\
+           goto :wait_loop\r\n\
+         )\r\n\
+         :wait_done\r\n\
+         ping -n 2 127.0.0.1 >nul\r\n\
+         {install_cmd}\r\n\
+         {relaunch_block}\
+         :cleanup\r\n\
+         del /f /q \"%~f0\" >nul 2>&1\r\n"
     )
 }
 
@@ -829,46 +1178,79 @@ fn launch_installer(path: &Path) -> Result<bool, String> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const DETACHED_FLAGS: u32 = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
 
         let is_msi = lower.ends_with(".msi");
         let pid = std::process::id();
         let current_exe = std::env::current_exe().ok();
-        let script_dir = path
+        let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
+        let relaunch_candidates = resolve_windows_relaunch_candidates(
+            current_exe.as_deref(),
+            is_msi,
+            local_app_data.as_deref(),
+            program_files.as_deref(),
+        );
+        let updates_dir = path
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(std::env::temp_dir);
-        let script_path = script_dir.join(format!("atris-apply-update-{pid}.ps1"));
-        let script_body =
-            build_windows_silent_updater_script(pid, path, current_exe.as_deref(), is_msi);
+        let log_path = updates_dir.join("last-update.log");
+        let script_body = build_windows_silent_updater_script(
+            pid,
+            path,
+            &relaunch_candidates,
+            &log_path,
+            is_msi,
+        );
+        let encoded = encode_powershell_utf16le_base64(&script_body);
+        let ps_exe = resolve_powershell_exe();
 
-        if std::fs::write(&script_path, script_body).is_ok() {
-            let spawned = std::process::Command::new("powershell.exe")
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                ])
-                .arg(&script_path)
-                .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
-                .spawn();
-
-            if spawned.is_ok() {
-                return Ok(true);
-            }
-            let _ = std::fs::remove_file(&script_path);
+        if std::process::Command::new(&ps_exe)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-EncodedCommand",
+            ])
+            .arg(&encoded)
+            .creation_flags(DETACHED_FLAGS)
+            .spawn()
+            .is_ok()
+        {
+            return Ok(true);
         }
 
-        // Fallback if PowerShell helper cannot be spawned: run silent installer directly.
+        // Fallback if PowerShell itself fails to spawn: UTF-8 .cmd helper in updates_dir.
+        let cmd_path = updates_dir.join(format!("atris-apply-update-{pid}.cmd"));
+        let cmd_body = build_windows_cmd_fallback_script(
+            pid,
+            path,
+            &relaunch_candidates,
+            &log_path,
+            is_msi,
+        );
+        if std::fs::write(&cmd_path, cmd_body.as_bytes()).is_ok() {
+            if std::process::Command::new("cmd.exe")
+                .args(["/d", "/c"])
+                .arg(&cmd_path)
+                .creation_flags(DETACHED_FLAGS)
+                .spawn()
+                .is_ok()
+            {
+                return Ok(true);
+            }
+            let _ = std::fs::remove_file(&cmd_path);
+        }
+
+        // Last-resort fallback if both PowerShell and cmd.exe fail to spawn: run installer directly.
         if is_msi {
             std::process::Command::new("msiexec")
                 .args(["/i"])
                 .arg(path)
-                .args(["/passive", "/norestart", "REINSTALLMODE=amus"])
+                .args(["/passive", "/norestart"])
                 .spawn()
                 .map_err(|e| format!("Failed to launch MSI installer: {e}"))?;
         } else {
@@ -1436,5 +1818,154 @@ mod tests {
                 .file_name,
             "AtrisStream-iOS-Unsigned-v0.3.0.ipa"
         );
+    }
+
+    #[test]
+    fn windows_install_scope_detection_and_asset_selection() {
+        assert!(!is_per_machine_windows_install(None));
+        assert!(!is_per_machine_windows_install(Some(Path::new(
+            r"C:\Users\alice\AppData\Local\AtrisStream\AtrisStream.exe"
+        ))));
+        assert!(is_per_machine_windows_install(Some(Path::new(
+            r"C:\Program Files\AtrisStream\AtrisStream.exe"
+        ))));
+        assert!(is_per_machine_windows_install(Some(Path::new(
+            r"D:\program files (x86)\AtrisStream\AtrisStream.exe"
+        ))));
+
+        let assets = UpdateManifestAssets {
+            windows_x64_nsis: Some(UpdateAsset {
+                file_name: "AtrisStream_0.2.3_x64-setup.exe".to_string(),
+                url: "https://github.com/merteren97/AtrisStream/releases/download/v0.2.3/setup.exe".to_string(),
+                sha256: "aaa".to_string(),
+                size: 100,
+                version_code: None,
+                signing_cert_sha256: None,
+            }),
+            windows_x64_msi: Some(UpdateAsset {
+                file_name: "AtrisStream_0.2.3_x64_en-US.msi".to_string(),
+                url: "https://github.com/merteren97/AtrisStream/releases/download/v0.2.3/setup.msi".to_string(),
+                sha256: "bbb".to_string(),
+                size: 200,
+                version_code: None,
+                signing_cert_sha256: None,
+            }),
+            ..Default::default()
+        };
+
+        let per_machine = select_desktop_asset_for_install(
+            &assets,
+            "windows",
+            "x86_64",
+            Some(Path::new(r"C:\Program Files\AtrisStream\AtrisStream.exe")),
+        )
+        .unwrap();
+        assert_eq!(per_machine.file_name, "AtrisStream_0.2.3_x64_en-US.msi");
+
+        let per_user = select_desktop_asset_for_install(
+            &assets,
+            "windows",
+            "x86_64",
+            Some(Path::new(
+                r"C:\Users\alice\AppData\Local\AtrisStream\AtrisStream.exe",
+            )),
+        )
+        .unwrap();
+        assert_eq!(per_user.file_name, "AtrisStream_0.2.3_x64-setup.exe");
+    }
+
+    #[test]
+    fn windows_relaunch_candidates_ordering_and_dedup() {
+        let local_app_data = Path::new(r"C:\Users\alice\AppData\Local");
+        let program_files = Path::new(r"C:\Program Files");
+        let current_nsis = Path::new(r"C:\Users\alice\AppData\Local\AtrisStream\AtrisStream.exe");
+
+        let nsis_candidates = resolve_windows_relaunch_candidates(
+            Some(current_nsis),
+            false,
+            Some(local_app_data),
+            Some(program_files),
+        );
+        assert_eq!(
+            nsis_candidates,
+            vec![
+                PathBuf::from(r"C:\Users\alice\AppData\Local\AtrisStream\AtrisStream.exe"),
+                PathBuf::from(
+                    r"C:\Users\alice\AppData\Local\Programs\AtrisStream\AtrisStream.exe"
+                ),
+                PathBuf::from(r"C:\Program Files\AtrisStream\AtrisStream.exe"),
+            ]
+        );
+
+        let current_msi = Path::new(r"D:\Apps\AtrisStream\AtrisStream.exe");
+        let msi_candidates = resolve_windows_relaunch_candidates(
+            Some(current_msi),
+            true,
+            Some(local_app_data),
+            Some(program_files),
+        );
+        assert_eq!(
+            msi_candidates,
+            vec![
+                PathBuf::from(r"D:\Apps\AtrisStream\AtrisStream.exe"),
+                PathBuf::from(r"C:\Program Files\AtrisStream\AtrisStream.exe"),
+                PathBuf::from(r"C:\Users\alice\AppData\Local\AtrisStream\AtrisStream.exe"),
+            ]
+        );
+    }
+
+    #[test]
+    fn powershell_utf16le_base64_encoding() {
+        // "abc" in UTF-16LE is [0x61, 0x00, 0x62, 0x00, 0x63, 0x00] -> "YQBiAGMA"
+        assert_eq!(encode_powershell_utf16le_base64("abc"), "YQBiAGMA");
+        // Empty string -> empty base64
+        assert_eq!(encode_powershell_utf16le_base64(""), "");
+    }
+
+    #[test]
+    fn windows_silent_updater_script_contents() {
+        let installer = Path::new(r"C:\Users\alice\AppData\Local\AtrisStream\updates\setup.msi");
+        let log_path = Path::new(r"C:\Users\alice\AppData\Local\AtrisStream\updates\last-update.log");
+        let candidates = vec![
+            PathBuf::from(r"C:\Program Files\AtrisStream\AtrisStream.exe"),
+            PathBuf::from(r"C:\Users\alice\AppData\Local\AtrisStream\AtrisStream.exe"),
+        ];
+
+        let msi_script = build_windows_silent_updater_script(
+            4242,
+            installer,
+            &candidates,
+            log_path,
+            true,
+        );
+        assert!(msi_script.contains("last-update.log"));
+        assert!(!msi_script.contains("REINSTALLMODE=amus"));
+        assert!(!msi_script.contains("$ErrorActionPreference = 'SilentlyContinue'"));
+        assert!(msi_script.contains("Get-Process -Name 'AtrisStream'"));
+        assert!(msi_script.contains(r"C:\Program Files\AtrisStream\AtrisStream.exe"));
+        assert!(msi_script.contains(r"C:\Users\alice\AppData\Local\AtrisStream\AtrisStream.exe"));
+        assert!(msi_script.contains("'/passive', '/norestart'"));
+
+        let nsis_script = build_windows_silent_updater_script(
+            4242,
+            Path::new(r"C:\Users\alice\AppData\Local\AtrisStream\updates\setup.exe"),
+            &candidates,
+            log_path,
+            false,
+        );
+        assert!(nsis_script.contains("'/S'"));
+        assert!(nsis_script.contains("-Verb RunAs"));
+        assert!(nsis_script.contains("last-update.log"));
+    }
+
+    #[test]
+    fn update_in_flight_guard_prevents_overlapping_calls() {
+        let guard = UpdateInFlightGuard::acquire().expect("first acquire should succeed");
+        let err = UpdateInFlightGuard::acquire()
+            .err()
+            .expect("second acquire while held should fail");
+        assert_eq!(err, "An update installation is already in progress.");
+        drop(guard);
+        assert!(UpdateInFlightGuard::acquire().is_ok());
     }
 }

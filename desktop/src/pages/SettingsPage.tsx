@@ -45,6 +45,11 @@ export function SettingsPage() {
     openModal,
   } = useUpdaterStore();
 
+  const isUpdateBusy =
+    updateStatus === "downloading" ||
+    updateStatus === "verifying" ||
+    updateStatus === "installing";
+
   useEffect(() => {
     getVersion()
       .then((v) => setAppVersion(v))
@@ -529,12 +534,25 @@ export function SettingsPage() {
                 </button>
               ) : (
                 <button
-                  onClick={() => void installUpdate()}
-                  disabled={!updateInfo.desktopAsset}
+                  onClick={() => {
+                    openModal();
+                    void installUpdate();
+                  }}
+                  disabled={
+                    !updateInfo.desktopAsset ||
+                    isUpdateBusy ||
+                    updateStatus === "installed"
+                  }
                   className="btn-obsidian-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs"
                 >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>{t.updates.installBtn}</span>
+                  {isUpdateBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {isUpdateBusy ? t.updates.installing : t.updates.installBtn}
+                  </span>
                 </button>
               )}
             </div>

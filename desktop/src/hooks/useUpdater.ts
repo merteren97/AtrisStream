@@ -101,7 +101,13 @@ export const useUpdaterStore = create<UpdaterStore>((set, get) => ({
             : event.stage === "error"
               ? "error"
               : get().status;
-    set({ progress: event, status: nextStatus });
+    set({
+      progress: event,
+      status: nextStatus,
+      ...(event.stage === "error"
+        ? { error: event.message || get().error || "Update failed." }
+        : {}),
+    });
   },
 
   checkForUpdates: async (manual = false) => {
@@ -140,6 +146,16 @@ export const useUpdaterStore = create<UpdaterStore>((set, get) => ({
   },
 
   installUpdate: async () => {
+    const current = get().status;
+    if (
+      current === "downloading" ||
+      current === "verifying" ||
+      current === "installing" ||
+      current === "installed"
+    ) {
+      return;
+    }
+
     const info = get().updateInfo;
     if (!info?.desktopAsset) {
       set({
@@ -246,12 +262,17 @@ export function useAutoUpdateCheck() {
 
   useEffect(() => {
     if (isMobileOS()) return;
+    let cancelled = false;
     let unlisten: (() => void) | undefined;
     api
       .onUpdateProgress((evt) => {
         setProgress(evt);
       })
       .then((fn) => {
+        if (cancelled) {
+          fn();
+          return;
+        }
         unlisten = fn;
       })
       .catch(() => {
@@ -259,6 +280,7 @@ export function useAutoUpdateCheck() {
       });
 
     return () => {
+      cancelled = true;
       if (unlisten) unlisten();
     };
   }, [setProgress]);

@@ -522,20 +522,28 @@ export const api = {
       ? invoke<UpdateCheckResult>("check_for_updates")
       : mockApi.checkForUpdates(),
   downloadAndInstallUpdate: (asset: UpdateAsset, targetVersion: string) =>
-    invoke<UpdateInstallOutcome>("download_and_install_update", {
-      asset,
-      targetVersion,
-    }),
+    isTauriRuntime()
+      ? invoke<UpdateInstallOutcome>("download_and_install_update", {
+          asset,
+          targetVersion,
+        })
+      : Promise.reject(
+          new Error("Desktop updater is only available inside the Tauri app.")
+        ),
   pushUpdateToTv: (
     deviceId: string,
     androidAsset: UpdateAsset,
     targetVersion: string
   ) =>
-    invoke<string>("push_update_to_tv", {
-      deviceId,
-      androidAsset,
-      targetVersion,
-    }),
+    isTauriRuntime()
+      ? invoke<string>("push_update_to_tv", {
+          deviceId,
+          androidAsset,
+          targetVersion,
+        })
+      : Promise.reject(
+          new Error("Desktop updater is only available inside the Tauri app.")
+        ),
   onUpdateProgress: (
     handler: (event: UpdateProgressEvent) => void
   ): Promise<UnlistenFn> =>
