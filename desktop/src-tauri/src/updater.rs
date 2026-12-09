@@ -1889,11 +1889,12 @@ mod tests {
         assert_eq!(
             nsis_candidates,
             vec![
-                PathBuf::from(r"C:\Users\alice\AppData\Local\AtrisStream\AtrisStream.exe"),
-                PathBuf::from(
-                    r"C:\Users\alice\AppData\Local\Programs\AtrisStream\AtrisStream.exe"
-                ),
-                PathBuf::from(r"C:\Program Files\AtrisStream\AtrisStream.exe"),
+                local_app_data.join("AtrisStream").join("AtrisStream.exe"),
+                local_app_data
+                    .join("Programs")
+                    .join("AtrisStream")
+                    .join("AtrisStream.exe"),
+                program_files.join("AtrisStream").join("AtrisStream.exe"),
             ]
         );
 
@@ -1907,9 +1908,9 @@ mod tests {
         assert_eq!(
             msi_candidates,
             vec![
-                PathBuf::from(r"D:\Apps\AtrisStream\AtrisStream.exe"),
-                PathBuf::from(r"C:\Program Files\AtrisStream\AtrisStream.exe"),
-                PathBuf::from(r"C:\Users\alice\AppData\Local\AtrisStream\AtrisStream.exe"),
+                current_msi.to_path_buf(),
+                program_files.join("AtrisStream").join("AtrisStream.exe"),
+                local_app_data.join("AtrisStream").join("AtrisStream.exe"),
             ]
         );
     }
