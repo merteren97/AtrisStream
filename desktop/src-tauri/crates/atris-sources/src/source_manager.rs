@@ -6,12 +6,13 @@ use crate::movy::{self, MovyProvider};
 use crate::provider::{MediaProvider, SourceError};
 use crate::reanime::{self, ReAnimeProvider};
 use crate::schedule::{score_title_match, AnimeScheduleService};
+use crate::subtitles::{self, ExternalSubtitleQuery};
 use atris_core::{
     AddScheduleAnimeResult, AnimeScheduleItem, AnimeScheduleResponse, AnimeSeason, BrowseFilter,
     BrowsePreset, Episode, ExternalIds, HomeSection, InstalledSource, MediaCard, MediaDetails,
     MediaType, PagedResult, ProviderManifest, RepoCatalogSource, RepoSourceInstallState,
     SourceDriverType, SourceHealthResult, SourceRepository, SourceRepositoryView,
-    SourceSearchResult, SourceSwitchCandidate, StreamResult, WatchlistItem,
+    SourceSearchResult, SourceSwitchCandidate, StreamResult, SubtitleTrack, WatchlistItem,
 };
 use atris_storage::AtrisStorage;
 use serde::Deserialize;
@@ -1548,6 +1549,13 @@ impl SourceManager {
                 error: Some(err.to_string()),
             },
         }
+    }
+
+    pub async fn search_external_subtitles(
+        &self,
+        query: ExternalSubtitleQuery,
+    ) -> Result<Vec<SubtitleTrack>, SourceError> {
+        subtitles::search_external_subtitles(&self.http, &query).await
     }
 }
 

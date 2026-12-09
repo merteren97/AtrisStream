@@ -106,6 +106,16 @@ export interface SubtitleTrack {
   isExternal: boolean;
 }
 
+export interface ExternalSubtitleQuery {
+  title: string;
+  mediaType: MediaType;
+  season?: number | null;
+  episode?: number | null;
+  anilistId?: number | null;
+  imdbId?: string | null;
+  lang?: string | null;
+}
+
 export interface StreamResult {
   streams: StreamSource[];
   subtitles: SubtitleTrack[];

@@ -310,6 +310,34 @@ pub async fn get_streams(
         .map_err(|e| e.to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn search_external_subtitles(
+    state: State<'_, AppState>,
+    title: String,
+    media_type: MediaType,
+    season: Option<i32>,
+    episode: Option<i32>,
+    anilist_id: Option<i64>,
+    imdb_id: Option<String>,
+    lang: Option<String>,
+) -> Result<Vec<SubtitleTrack>, String> {
+    let query = atris_sources::ExternalSubtitleQuery {
+        title,
+        media_type,
+        season,
+        episode,
+        anilist_id,
+        imdb_id,
+        lang,
+    };
+    state
+        .sources
+        .search_external_subtitles(query)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn get_continue_watching(
     state: State<'_, AppState>,
@@ -800,6 +828,16 @@ pub async fn register_proxy_subtitle(
         .register_subtitle(url, headers.unwrap_or_default(), format))
 }
 
+#[tauri::command]
+pub async fn register_inline_subtitle(
+    state: State<'_, AppState>,
+    content: String,
+    format: SubtitleFormat,
+) -> Result<String, String> {
+    state.proxy.ensure_alive().await?;
+    Ok(state.proxy.register_inline_subtitle(content, format))
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn mpv_load(
@@ -875,6 +913,14 @@ pub async fn mpv_add_subtitle(
     _headers: Option<HashMap<String, String>>,
 ) -> Result<(), String> {
     state.mpv.add_subtitle(&url)
+}
+
+#[tauri::command]
+pub async fn mpv_set_sub_delay(
+    state: State<'_, AppState>,
+    delay_secs: f64,
+) -> Result<(), String> {
+    state.mpv.set_sub_delay(delay_secs)
 }
 
 #[tauri::command]

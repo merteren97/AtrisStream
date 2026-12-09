@@ -13,6 +13,7 @@ import com.atrishub.atrisstream.core.model.PagedResult
 import com.atrishub.atrisstream.core.model.ProviderManifest
 import com.atrishub.atrisstream.core.model.StreamResult
 import com.atrishub.atrisstream.core.network.AtrisNetworkClient
+import com.atrishub.atrisstream.core.network.HttpResponseData
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -31,6 +32,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 interface AtrisHttpBridge {
     fun get(url: String, headersJson: String?): String
     fun post(url: String, body: String, contentType: String?, headersJson: String?): String
+    fun getResponse(url: String, headersJson: String?): String
+    fun postResponse(url: String, body: String, contentType: String?, headersJson: String?): String
 }
 
 /**
@@ -51,7 +54,7 @@ class JsPluginProvider(
     private var quickJs: QuickJs? = null
     private val closed = AtomicBoolean(false)
 
-    private val bridge = object : AtrisHttpBridge {
+    internal val bridge: AtrisHttpBridge = object : AtrisHttpBridge {
         override fun get(url: String, headersJson: String?): String = runBlocking {
             networkClient.getText(url, parseHeaders(headersJson))
         }
@@ -67,6 +70,28 @@ class JsPluginProvider(
                 body = body,
                 contentType = contentType?.takeIf { it.isNotBlank() } ?: "application/json",
                 headers = parseHeaders(headersJson)
+            )
+        }
+
+        override fun getResponse(url: String, headersJson: String?): String = runBlocking {
+            encodeHttpResponse(
+                networkClient.getResponse(url, parseHeaders(headersJson))
+            )
+        }
+
+        override fun postResponse(
+            url: String,
+            body: String,
+            contentType: String?,
+            headersJson: String?
+        ): String = runBlocking {
+            encodeHttpResponse(
+                networkClient.postResponse(
+                    url = url,
+                    body = body,
+                    contentType = contentType?.takeIf { it.isNotBlank() } ?: "application/json",
+                    headers = parseHeaders(headersJson)
+                )
             )
         }
     }
@@ -183,7 +208,24 @@ class JsPluginProvider(
         }.getOrDefault(emptyMap())
     }
 
+    private fun encodeHttpResponse(response: HttpResponseData): String =
+        json.encodeToString(
+            HttpResponsePayload.serializer(),
+            HttpResponsePayload(
+                status = response.status,
+                headers = response.headers,
+                body = response.body
+            )
+        )
+
     private fun quoteJs(value: String): String = json.encodeToString(kotlinx.serialization.serializer<String>(), value)
+
+    @Serializable
+    private data class HttpResponsePayload(
+        val status: Int,
+        val headers: Map<String, String>,
+        val body: String
+    )
 
     @Serializable
     private data class JsManifestDto(
@@ -202,12 +244,18 @@ class JsPluginProvider(
             coerceInputValues = true
         }
 
-        private val HTTP_SHIM = """
+        internal val HTTP_SHIM = """
             function httpGet(url, headersJson) {
                 return atrisHttp.get(url, headersJson || "{}");
             }
             function httpPost(url, body, headersJson) {
                 return atrisHttp.post(url, body, "application/json", headersJson || "{}");
+            }
+            function httpGetResponse(url, headersJson) {
+                return JSON.parse(atrisHttp.getResponse(url, headersJson || "{}"));
+            }
+            function httpPostResponse(url, body, headersJson) {
+                return JSON.parse(atrisHttp.postResponse(url, body, "application/json", headersJson || "{}"));
             }
             if (typeof globalThis.atob === 'undefined') {
                 globalThis.atob = function(input) {

@@ -655,6 +655,18 @@ impl MpvController {
         sess.api.command(sess.handle.0, &["sub-add", url, "select"])
     }
 
+    pub fn set_sub_delay(&self, delay_secs: f64) -> Result<(), String> {
+        let guard = self.session.lock().map_err(|_| "Session lock poisoned")?;
+        let sess = guard.as_ref().ok_or("No active mpv session")?;
+        let clamped = if delay_secs.is_finite() {
+            delay_secs.clamp(-120.0, 120.0)
+        } else {
+            0.0
+        };
+        sess.api
+            .set_property_str(sess.handle.0, "sub-delay", &format!("{clamped:.2}"))
+    }
+
     pub fn stop(&self) -> Result<(), String> {
         let mut sess_opt = {
             let mut guard = self.session.lock().map_err(|_| "Session lock poisoned")?;

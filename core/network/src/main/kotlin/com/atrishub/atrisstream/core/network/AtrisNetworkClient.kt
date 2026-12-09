@@ -11,7 +11,18 @@ import okhttp3.logging.HttpLoggingInterceptor
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+
+/**
+ * HTTP response metadata and body returned by [AtrisNetworkClient.getResponse] and
+ * [AtrisNetworkClient.postResponse].
+ */
+data class HttpResponseData(
+    val status: Int,
+    val headers: Map<String, String>,
+    val body: String
+)
 
 /**
  * Shared HTTP client and suspend helpers for AtrisStream source providers and Media3 playback.
@@ -81,6 +92,25 @@ open class AtrisNetworkClient(
         }
     }
 
+    suspend fun getResponse(
+        url: String,
+        headers: Map<String, String> = emptyMap()
+    ): HttpResponseData = withContext(Dispatchers.IO) {
+        val request = buildRequest(url, headers).get().build()
+        executeResponse(request)
+    }
+
+    suspend fun postResponse(
+        url: String,
+        body: String,
+        contentType: String = "application/json",
+        headers: Map<String, String> = emptyMap()
+    ): HttpResponseData = withContext(Dispatchers.IO) {
+        val requestBody = body.toRequestBody(contentType.toMediaType())
+        val request = buildRequest(url, headers).post(requestBody).build()
+        executeResponse(request)
+    }
+
     suspend fun getDocument(
         url: String,
         headers: Map<String, String> = emptyMap()
@@ -119,6 +149,21 @@ open class AtrisNetworkClient(
                 chain.proceed(builder.build())
             }
             .build()
+    }
+
+    private fun executeResponse(request: Request): HttpResponseData {
+        return baseClient.newCall(request).execute().use { response ->
+            val responseHeaders = linkedMapOf<String, MutableList<String>>()
+            for (i in 0 until response.headers.size) {
+                val name = response.headers.name(i).lowercase(Locale.ROOT)
+                responseHeaders.getOrPut(name) { mutableListOf() }.add(response.headers.value(i))
+            }
+            HttpResponseData(
+                status = response.code,
+                headers = responseHeaders.mapValues { (_, values) -> values.joinToString("\n") },
+                body = response.body?.string().orEmpty()
+            )
+        }
     }
 
     private fun buildRequest(

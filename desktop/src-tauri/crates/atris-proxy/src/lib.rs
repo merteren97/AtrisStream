@@ -33,6 +33,7 @@ struct RegisteredStream {
 #[derive(Clone)]
 struct RegisteredSubtitle {
     url: String,
+    inline_content: Option<String>,
     headers: HashMap<String, String>,
     format: SubtitleFormat,
 }
@@ -207,22 +208,10 @@ impl StreamProxyServer {
         )
     }
 
-    pub fn register_subtitle(
-        &self,
-        url: String,
-        headers: HashMap<String, String>,
-        format: SubtitleFormat,
-    ) -> String {
+    fn insert_registered_subtitle(&self, entry: RegisteredSubtitle) -> String {
         let id = Uuid::new_v4().to_string();
         if let Ok(mut reg) = self.state.subtitles.write() {
-            reg.insert(
-                id.clone(),
-                RegisteredSubtitle {
-                    url,
-                    headers,
-                    format,
-                },
-            );
+            reg.insert(id.clone(), entry);
         }
         format!(
             "http://127.0.0.1:{}/subtitle/{}?t={}",
@@ -230,6 +219,29 @@ impl StreamProxyServer {
             id,
             self.state.auth_token
         )
+    }
+
+    pub fn register_subtitle(
+        &self,
+        url: String,
+        headers: HashMap<String, String>,
+        format: SubtitleFormat,
+    ) -> String {
+        self.insert_registered_subtitle(RegisteredSubtitle {
+            url,
+            inline_content: None,
+            headers,
+            format,
+        })
+    }
+
+    pub fn register_inline_subtitle(&self, content: String, format: SubtitleFormat) -> String {
+        self.insert_registered_subtitle(RegisteredSubtitle {
+            url: String::new(),
+            inline_content: Some(content),
+            headers: HashMap::new(),
+            format,
+        })
     }
 }
 
@@ -459,28 +471,32 @@ async fn handle_subtitle(
         return (StatusCode::NOT_FOUND, "Subtitle not found").into_response();
     };
 
-    let req_headers = build_upstream_headers(&entry.headers, &incoming_headers);
-    let resp = match state.client.get(&entry.url).headers(req_headers).send().await {
-        Ok(r) => r,
-        Err(e) => return (StatusCode::BAD_GATEWAY, format!("Upstream error: {e}")).into_response(),
-    };
+    let raw = if let Some(inline) = entry.inline_content {
+        inline
+    } else {
+        let req_headers = build_upstream_headers(&entry.headers, &incoming_headers);
+        let resp = match state.client.get(&entry.url).headers(req_headers).send().await {
+            Ok(r) => r,
+            Err(e) => return (StatusCode::BAD_GATEWAY, format!("Upstream error: {e}")).into_response(),
+        };
 
-    if !resp.status().is_success() {
-        return (
-            StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
-            "Subtitle fetch failed",
-        )
-            .into_response();
-    }
-
-    let raw = match resp.text().await {
-        Ok(t) => t,
-        Err(e) => {
+        if !resp.status().is_success() {
             return (
-                StatusCode::BAD_GATEWAY,
-                format!("Failed to read subtitle: {e}"),
+                StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
+                "Subtitle fetch failed",
             )
-                .into_response()
+                .into_response();
+        }
+
+        match resp.text().await {
+            Ok(t) => t,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    format!("Failed to read subtitle: {e}"),
+                )
+                    .into_response()
+            }
         }
     };
 
@@ -1006,5 +1022,46 @@ mod tests {
         );
         assert!(rewritten.contains("http://127.0.0.1:45678/proxy-asset?u="));
         assert!(rewritten.contains("&ref=stream-9&t=tok-xyz"));
+    }
+
+    #[tokio::test]
+    async fn register_inline_subtitle_serves_converted_vtt_from_srt() {
+        let proxy = StreamProxyServer::start().await.expect("proxy starts");
+        let srt = "1\r\n00:00:01,250 --> 00:00:03,750\r\nMerhaba dünya!\r\n";
+        let sub_url = proxy.register_inline_subtitle(srt.to_string(), SubtitleFormat::SRT);
+
+        let resp = reqwest::Client::new()
+            .get(&sub_url)
+            .send()
+            .await
+            .expect("inline subtitle request succeeds");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("text/vtt; charset=utf-8")
+        );
+        let body = resp.text().await.expect("reads vtt body");
+        assert!(body.starts_with("WEBVTT\n\n"));
+        assert!(body.contains("00:00:01.250 --> 00:00:03.750"));
+        assert!(body.contains("Merhaba dünya!"));
+    }
+
+    #[test]
+    fn build_upstream_headers_forwards_cookie_header() {
+        let mut custom = HashMap::new();
+        custom.insert("Cookie".to_string(), "sid=abc123; cf_clearance=xyz".to_string());
+        custom.insert("Referer".to_string(), "https://example.com/".to_string());
+
+        let upstream = build_upstream_headers(&custom, &HeaderMap::new());
+        assert_eq!(
+            upstream.get("cookie").and_then(|v| v.to_str().ok()),
+            Some("sid=abc123; cf_clearance=xyz")
+        );
+        assert_eq!(
+            upstream.get("referer").and_then(|v| v.to_str().ok()),
+            Some("https://example.com/")
+        );
     }
 }

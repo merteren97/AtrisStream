@@ -25,6 +25,12 @@ function httpGet(url, headersJson) {
 function httpPost(url, body, headersJson) {
     return atrisHttp.post(url, body, "application/json", headersJson || "{}");
 }
+function httpGetResponse(url, headersJson) {
+    return JSON.parse(atrisHttp.getResponse(url, headersJson || "{}"));
+}
+function httpPostResponse(url, body, headersJson) {
+    return JSON.parse(atrisHttp.postResponse(url, body, "application/json", headersJson || "{}"));
+}
 if (typeof globalThis.atob === 'undefined') {
     globalThis.atob = function(input) {
         var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -168,6 +174,70 @@ impl JsPluginProvider {
                                             &format!("atrisHttp.post failed: {e}"),
                                         )
                                     })
+                            },
+                        )?,
+                    )?;
+
+                    let http_get_resp = http.clone();
+                    let handle_get_resp = handle.clone();
+                    atris_http.set(
+                        "getResponse",
+                        Function::new(
+                            ctx.clone(),
+                            move |ctx: Ctx<'_>,
+                                  url: String,
+                                  headers_json: Opt<String>|
+                                  -> rquickjs::Result<String> {
+                                let hdrs = parse_headers(headers_json.0.as_deref());
+                                let data = handle_get_resp
+                                    .block_on(http_get_resp.get_response(&url, &hdrs))
+                                    .map_err(|e| {
+                                        Exception::throw_message(
+                                            &ctx,
+                                            &format!("atrisHttp.getResponse failed: {e}"),
+                                        )
+                                    })?;
+                                serde_json::to_string(&data).map_err(|e| {
+                                    Exception::throw_message(
+                                        &ctx,
+                                        &format!("atrisHttp.getResponse serialize failed: {e}"),
+                                    )
+                                })
+                            },
+                        )?,
+                    )?;
+
+                    let http_post_resp = http.clone();
+                    let handle_post_resp = handle.clone();
+                    atris_http.set(
+                        "postResponse",
+                        Function::new(
+                            ctx.clone(),
+                            move |ctx: Ctx<'_>,
+                                  url: String,
+                                  body: String,
+                                  content_type: Opt<String>,
+                                  headers_json: Opt<String>|
+                                  -> rquickjs::Result<String> {
+                                let ct = content_type
+                                    .0
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or_else(|| "application/json".to_string());
+                                let hdrs = parse_headers(headers_json.0.as_deref());
+                                let data = handle_post_resp
+                                    .block_on(http_post_resp.post_response(&url, &body, &ct, &hdrs))
+                                    .map_err(|e| {
+                                        Exception::throw_message(
+                                            &ctx,
+                                            &format!("atrisHttp.postResponse failed: {e}"),
+                                        )
+                                    })?;
+                                serde_json::to_string(&data).map_err(|e| {
+                                    Exception::throw_message(
+                                        &ctx,
+                                        &format!("atrisHttp.postResponse serialize failed: {e}"),
+                                    )
+                                })
                             },
                         )?,
                     )?;
@@ -609,5 +679,58 @@ mod tests {
         assert_eq!(sub.format, SubtitleFormat::VTT);
         assert_eq!(sub.language, "und");
         assert_eq!(sub.label, "Subtitle");
+    }
+
+    #[tokio::test]
+    async fn js_plugin_http_get_response_returns_status_set_cookie_and_body() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"ok":true}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: sid=abc123; Path=/\r\nSet-Cookie: theme=dark; HttpOnly\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.flush().await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let script = format!(
+            r#"
+            var manifest = {{ id: "resp-test", name: "Resp Test", version: "1.0.0", baseUrl: "http://{addr}" }};
+            function getDetails(id, type) {{
+                var res = httpGetResponse("http://{addr}/auth");
+                return {{
+                    id: String(res.status),
+                    sourceId: "resp-test",
+                    title: res.body,
+                    type: type,
+                    description: res.headers["set-cookie"] || ""
+                }};
+            }}
+            "#
+        );
+
+        let manifest = JsPluginProvider::extract_manifest(&script, "https://example.com/resp.js");
+        let provider = JsPluginProvider::new(manifest, script, HttpClient::new());
+        let details = provider.get_details("1", MediaType::MOVIE).await.unwrap();
+        let _ = server.await;
+
+        assert_eq!(details.id, "200");
+        assert_eq!(details.title, r#"{"ok":true}"#);
+        assert_eq!(
+            details.description.as_deref(),
+            Some("sid=abc123; Path=/\ntheme=dark; HttpOnly")
+        );
     }
 }

@@ -17,9 +17,11 @@ import {
   RefreshCw,
   RotateCcw,
   RotateCw,
+  Search,
   Server,
   SkipForward,
   Subtitles,
+  Upload,
   Volume2,
   VolumeX,
   X,
@@ -35,6 +37,7 @@ import { useAppStore } from "../../store/appStore";
 import type {
   PlayerSession,
   StreamSource,
+  SubtitleFormat,
   SubtitleTrack,
 } from "../../types/models";
 
@@ -43,6 +46,37 @@ const isTauriEnv = () =>
 
 interface PlayerOverlayProps {
   session: PlayerSession;
+}
+
+function deriveAnilistId(sourceId: string, mediaId: string): number | null {
+  if (mediaId.includes("|")) {
+    const parts = mediaId.split("|");
+    const candidate = parts[parts.length - 1]?.trim();
+    if (candidate && /^\d+$/.test(candidate)) {
+      const parsed = Number(candidate);
+      return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+    }
+  }
+  if (
+    (sourceId === "reanime" || sourceId === "builtin_reanime") &&
+    /^\d+$/.test(mediaId.trim())
+  ) {
+    const parsed = Number(mediaId.trim());
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+function detectSubtitleFormat(fileName: string): SubtitleFormat {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith(".ass") || lower.endsWith(".ssa")) return "ASS";
+  if (lower.endsWith(".srt")) return "SRT";
+  return "VTT";
+}
+
+function formatSubDelay(secs: number): string {
+  if (Math.abs(secs) < 0.05) return "0.0s";
+  return `${secs > 0 ? "+" : ""}${secs.toFixed(1)}s`;
 }
 
 function formatTime(ms: number): string {
@@ -111,6 +145,21 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const [extraSubtitles, setExtraSubtitles] = useState<SubtitleTrack[]>([]);
   const [proxySubUrls, setProxySubUrls] = useState<Record<number, string>>({});
   const [extSubUrl, setExtSubUrl] = useState("");
+  const [searchingSubs, setSearchingSubs] = useState(false);
+  const [subSearchNotice, setSubSearchNotice] = useState<string | null>(null);
+  const [subDelaySecs, setSubDelaySecs] = useState(0);
+  const [mpvReadyEpoch, setMpvReadyEpoch] = useState(0);
+
+  const subFileInputRef = useRef<HTMLInputElement>(null);
+  const cueOrigTimesRef = useRef<
+    WeakMap<TextTrackCue, { start: number; end: number }>
+  >(new WeakMap());
+  const mpvRegisteredSubUrlsRef = useRef<Set<string>>(new Set());
+  const mpvLoadedRef = useRef(false);
+  const pendingSelectSubIdxRef = useRef<number | null>(null);
+  const userSelectedSubRef = useRef(false);
+  const subDelaySecsRef = useRef(subDelaySecs);
+  subDelaySecsRef.current = subDelaySecs;
 
   const latestPosRef = useRef(positionMs);
   const latestDurRef = useRef(durationMs);
@@ -232,8 +281,25 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     setSelectedStreamIdx(0);
   }, [streams, prefs.preferredQuality]);
 
-  // Auto-select preferred subtitle
+  // Reset episode-scoped subtitle state on episode/session change
   useEffect(() => {
+    userSelectedSubRef.current = false;
+    pendingSelectSubIdxRef.current = null;
+    setExtraSubtitles([]);
+    setProxySubUrls({});
+    setSelectedSubIdx(null);
+    setSubSearchNotice(null);
+    setSubDelaySecs(0);
+  }, [
+    session.sourceId,
+    session.mediaId,
+    session.seasonNumber,
+    session.episodeNumber,
+  ]);
+
+  // Auto-select preferred subtitle (unless user explicitly picked or loaded a track)
+  useEffect(() => {
+    if (userSelectedSubRef.current) return;
     if (allSubtitles.length === 0 || prefs.preferredSubtitleLang === "off") {
       setSelectedSubIdx(null);
       return;
@@ -245,6 +311,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   }, [allSubtitles, prefs.preferredSubtitleLang]);
 
   const activeStream: StreamSource | undefined = streams[selectedStreamIdx];
+
+  // Reset subtitle sync offset when active stream changes
+  useEffect(() => {
+    setSubDelaySecs(0);
+  }, [activeStream]);
 
   const persistProgress = useCallback(
     async (isEnded: boolean) => {
@@ -428,11 +499,17 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     (async () => {
       const subEntries = await Promise.all(
         allSubtitles.map(async (sub, i) => {
-          const url = await api.registerProxySubtitle(
-            sub.url,
-            sub.headers,
-            sub.format
-          );
+          const isLocalOrInline =
+            sub.url.startsWith("http://127.0.0.1:") ||
+            sub.url.startsWith("http://localhost:") ||
+            sub.url.startsWith("blob:");
+          const url = isLocalOrInline
+            ? sub.url
+            : await api.registerProxySubtitle(
+                sub.url,
+                sub.headers,
+                sub.format
+              );
           return [i, url] as const;
         })
       );
@@ -450,6 +527,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     if (!useLibmpv || !activeStream) return;
     let cancelled = false;
     let unlisten: (() => void) | undefined;
+    const initialSubs = [...allSubtitlesRef.current];
+    mpvLoadedRef.current = false;
+    mpvRegisteredSubUrlsRef.current = new Set(initialSubs.map((s) => s.url));
 
     (async () => {
       setBuffering(true);
@@ -473,10 +553,14 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           url: activeStream.url,
           headers: activeStream.headers,
           resumePositionMs: session.resumePositionMs,
-          subtitles: allSubtitlesRef.current,
+          subtitles: initialSubs,
           subtitleAppearance: prefs.subtitleAppearance,
           topInsetLogical: isFullscreenRef.current ? 0 : 36,
         });
+        if (!cancelled) {
+          mpvLoadedRef.current = true;
+          setMpvReadyEpoch((e) => e + 1);
+        }
       } catch (err) {
         if (!cancelled) {
           console.warn("libmpv load failed, falling back to WebView player:", err);
@@ -488,6 +572,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
     return () => {
       cancelled = true;
+      mpvLoadedRef.current = false;
+      mpvRegisteredSubUrlsRef.current.clear();
       unlisten?.();
       api.mpvStop().catch(() => {});
     };
@@ -498,6 +584,34 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     prefs.subtitleAppearance,
     persistProgress,
   ]);
+
+  // Register newly added extraSubtitles with libmpv without duplicating tracks already passed to mpvLoad
+  useEffect(() => {
+    if (!useLibmpv || !activeStream || !mpvLoadedRef.current) return;
+    const pending = extraSubtitles.filter(
+      (sub) => !mpvRegisteredSubUrlsRef.current.has(sub.url)
+    );
+    if (pending.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      for (const sub of pending) {
+        if (cancelled) break;
+        if (mpvRegisteredSubUrlsRef.current.has(sub.url)) continue;
+        mpvRegisteredSubUrlsRef.current.add(sub.url);
+        await api.mpvAddSubtitle(sub.url, sub.headers ?? {}).catch(() => {});
+      }
+      if (!cancelled && pendingSelectSubIdxRef.current !== null) {
+        const targetIdx = pendingSelectSubIdxRef.current;
+        pendingSelectSubIdxRef.current = null;
+        await api.mpvSelectSubtitle(targetIdx + 1).catch(() => {});
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [useLibmpv, activeStream, extraSubtitles, mpvReadyEpoch]);
 
   // Engine B: WebView HLS.js initialization
   useEffect(() => {
@@ -610,6 +724,42 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     };
   }, [useLibmpv, activeStream, session.resumePositionMs, proxyEpoch]);
 
+  const applyWebViewSubDelay = useCallback(
+    (delaySecs: number) => {
+      const video = videoRef.current;
+      if (!video || useLibmpv) return;
+      const tracks = video.textTracks;
+      for (let i = 0; i < tracks.length; i++) {
+        const cues = tracks[i].cues;
+        if (!cues) continue;
+        for (let j = 0; j < cues.length; j++) {
+          const cue = cues[j];
+          let orig = cueOrigTimesRef.current.get(cue);
+          if (!orig) {
+            orig = { start: cue.startTime, end: cue.endTime };
+            cueOrigTimesRef.current.set(cue, orig);
+          }
+          cue.startTime = Math.max(0, orig.start + delaySecs);
+          cue.endTime = Math.max(0, orig.end + delaySecs);
+        }
+      }
+    },
+    [useLibmpv]
+  );
+
+  const adjustSubDelay = useCallback(
+    (nextDelay: number) => {
+      const rounded = Math.round(nextDelay * 10) / 10;
+      setSubDelaySecs(rounded);
+      if (useLibmpv) {
+        api.mpvSetSubDelay(rounded).catch(() => {});
+      } else {
+        applyWebViewSubDelay(rounded);
+      }
+    },
+    [applyWebViewSubDelay, useLibmpv]
+  );
+
   // Sync HTML5 video.textTracks[i].mode for iOS WKWebView & WebView subtitle switching
   const syncWebViewTextTracks = useCallback(() => {
     const video = videoRef.current;
@@ -625,7 +775,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           ? "showing"
           : "disabled";
     }
-  }, [allSubtitles, proxySubUrls, selectedSubIdx, useLibmpv]);
+    applyWebViewSubDelay(subDelaySecsRef.current);
+  }, [allSubtitles, applyWebViewSubDelay, proxySubUrls, selectedSubIdx, useLibmpv]);
 
   useEffect(() => {
     syncWebViewTextTracks();
@@ -1019,11 +1170,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const handleAddExternalSub = async () => {
     const url = extSubUrl.trim();
     if (!url) return;
-    const format = url.toLowerCase().endsWith(".srt")
-      ? "SRT"
-      : url.toLowerCase().endsWith(".ass")
-        ? "ASS"
-        : "VTT";
+    const format = detectSubtitleFormat(url);
     const track: SubtitleTrack = {
       url,
       language: "ext",
@@ -1032,10 +1179,104 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       headers: {},
       isExternal: true,
     };
-    setExtraSubtitles((prev) => [...prev, track]);
+    setExtraSubtitles((prev) =>
+      prev.some((s) => s.url === url) ? prev : [...prev, track]
+    );
     setExtSubUrl("");
-    if (useLibmpv) {
-      await api.mpvAddSubtitle(url, {}).catch(() => {});
+  };
+
+  const handleSearchTurkishSubtitles = async () => {
+    if (searchingSubs) return;
+    setSearchingSubs(true);
+    setSubSearchNotice(null);
+    try {
+      const anilistId = deriveAnilistId(session.sourceId, session.mediaId);
+      const results = await api.searchExternalSubtitles({
+        title: session.title,
+        mediaType: session.mediaType,
+        season: session.seasonNumber ?? null,
+        episode: session.episodeNumber ?? null,
+        anilistId,
+        lang: "tr",
+      });
+
+      if (results.length === 0) {
+        setSubSearchNotice(t.player.noTurkishSubsFound);
+        return;
+      }
+
+      const prevAll = allSubtitlesRef.current;
+      const existingUrls = new Set(prevAll.map((s) => s.url));
+      const uniqueNew = results.filter((s) => !existingUrls.has(s.url));
+      const nextAll = [...prevAll, ...uniqueNew];
+
+      if (uniqueNew.length > 0) {
+        setExtraSubtitles((prev) => {
+          const prevSet = new Set(prev.map((s) => s.url));
+          const additions = uniqueNew.filter((s) => !prevSet.has(s.url));
+          return additions.length > 0 ? [...prev, ...additions] : prev;
+        });
+      }
+
+      const currentSelected =
+        selectedSubIdx !== null ? prevAll[selectedSubIdx] : null;
+      const hasSelectedTr = Boolean(
+        currentSelected &&
+          currentSelected.language.toLowerCase().startsWith("tr")
+      );
+
+      if (!hasSelectedTr) {
+        const firstTr =
+          results.find((s) => s.language.toLowerCase().startsWith("tr")) ??
+          results[0];
+        const targetIdx = nextAll.findIndex((s) => s.url === firstTr.url);
+        if (targetIdx >= 0) {
+          userSelectedSubRef.current = true;
+          setSelectedSubIdx(targetIdx);
+          if (useLibmpv) {
+            if (uniqueNew.some((s) => s.url === firstTr.url)) {
+              pendingSelectSubIdxRef.current = targetIdx;
+            } else {
+              await api.mpvSelectSubtitle(targetIdx + 1).catch(() => {});
+            }
+          }
+        }
+      }
+    } catch (err) {
+      setSubSearchNotice(String(err));
+    } finally {
+      setSearchingSubs(false);
+    }
+  };
+
+  const handleSubtitleFileSelected = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const format = detectSubtitleFormat(file.name);
+      const proxyUrl = await api.registerInlineSubtitle(text, format);
+      const track: SubtitleTrack = {
+        url: proxyUrl,
+        language: "tr",
+        label: file.name,
+        format,
+        headers: {},
+        isExternal: true,
+      };
+      const targetIdx = allSubtitlesRef.current.length;
+      setExtraSubtitles((prev) => [...prev, track]);
+      userSelectedSubRef.current = true;
+      setSelectedSubIdx(targetIdx);
+      setSubSearchNotice(null);
+      if (useLibmpv) {
+        pendingSelectSubIdxRef.current = targetIdx;
+      }
+    } catch (err) {
+      setSubSearchNotice(String(err));
     }
   };
 
@@ -1103,6 +1344,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                 srcLang={sub.language}
                 src={proxySubUrls[i]}
                 default={selectedSubIdx === i}
+                onLoad={() => applyWebViewSubDelay(subDelaySecsRef.current)}
               />
             ) : null
           )}
@@ -1412,13 +1654,57 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="max-h-56 space-y-2 overflow-y-auto">
+              {/* External Turkish Subtitle Search & Local File Picker */}
+              <div className="grid grid-cols-1 gap-2">
+                <button
+                  type="button"
+                  disabled={searchingSubs}
+                  onClick={() => void handleSearchTurkishSubtitles()}
+                  className="flex min-h-[38px] w-full items-center justify-center gap-2 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/15 px-3 py-2 text-xs font-semibold text-[#38BDF8] transition hover:bg-[#38BDF8]/25 disabled:opacity-60"
+                >
+                  {searchingSubs ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Search className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {searchingSubs
+                      ? t.player.searchingSubs
+                      : t.player.searchTurkishSubs}
+                  </span>
+                </button>
+
+                <input
+                  ref={subFileInputRef}
+                  type="file"
+                  accept=".srt,.ass,.ssa,.vtt"
+                  onChange={(e) => void handleSubtitleFileSelected(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => subFileInputRef.current?.click()}
+                  className="flex min-h-[36px] w-full items-center justify-center gap-2 rounded-xl border border-[#283347] bg-[#1C2331] px-3 py-1.5 text-xs font-medium text-[#F8FAFC] transition hover:border-[#38BDF8]/40 hover:bg-[#283347]"
+                >
+                  <Upload className="h-3.5 w-3.5 text-[#38BDF8]" />
+                  <span>{t.player.uploadSubFile}</span>
+                </button>
+
+                {subSearchNotice && (
+                  <p className="rounded-lg bg-white/5 px-2.5 py-1.5 text-center text-[11px] text-slate-300">
+                    {subSearchNotice}
+                  </p>
+                )}
+              </div>
+
+              <div className="max-h-48 space-y-2 overflow-y-auto">
                 <button
                   onClick={() => {
+                    userSelectedSubRef.current = true;
                     setSelectedSubIdx(null);
                     if (useLibmpv) api.mpvSelectSubtitle(null).catch(() => {});
                   }}
-                  className={`flex min-h-[48px] w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs transition ${
+                  className={`flex min-h-[44px] w-full items-center justify-between rounded-xl px-3.5 py-2 text-left text-xs transition ${
                     selectedSubIdx === null
                       ? "border border-[#38BDF8]/40 bg-[#38BDF8]/20 font-semibold text-[#38BDF8]"
                       : "bg-[#1C2331] text-[#F8FAFC] hover:bg-[#283347]"
@@ -1431,24 +1717,63 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                   <button
                     key={`${sub.url}_${idx}`}
                     onClick={() => {
+                      userSelectedSubRef.current = true;
                       setSelectedSubIdx(idx);
                       if (useLibmpv) {
                         api.mpvSelectSubtitle(idx + 1).catch(() => {});
                       }
                     }}
-                    className={`flex min-h-[48px] w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs transition ${
+                    className={`flex min-h-[44px] w-full items-center justify-between rounded-xl px-3.5 py-2 text-left text-xs transition ${
                       selectedSubIdx === idx
                         ? "border border-[#38BDF8]/40 bg-[#38BDF8]/20 font-semibold text-[#38BDF8]"
                         : "bg-[#1C2331] text-[#F8FAFC] hover:bg-[#283347]"
                     }`}
                   >
-                    <div className="flex items-center gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
                       {selectedSubIdx === idx && <Check className="h-4 w-4 shrink-0" />}
-                      <span>{sub.label || sub.language}</span>
+                      <span className="truncate">{sub.label || sub.language}</span>
                     </div>
-                    <span className="text-[10px] opacity-70">{sub.format}</span>
+                    <span className="ml-2 shrink-0 text-[10px] opacity-70">
+                      {sub.format}
+                    </span>
                   </button>
                 ))}
+              </div>
+
+              {/* Subtitle Sync Offset */}
+              <div className="space-y-2 border-t border-[#283347] pt-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-slate-300">
+                    {t.player.subSync}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={Math.abs(subDelaySecs) < 0.05}
+                    onClick={() => adjustSubDelay(0)}
+                    className="text-[11px] font-medium text-[#38BDF8] hover:underline disabled:cursor-default disabled:text-slate-500 disabled:no-underline"
+                  >
+                    {t.player.reset}
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => adjustSubDelay(subDelaySecs - 0.5)}
+                    className="rounded-lg border border-[#283347] bg-[#1C2331] py-1.5 font-mono text-xs font-medium text-[#F8FAFC] transition hover:border-[#38BDF8]/40 hover:bg-[#283347]"
+                  >
+                    -0.5s
+                  </button>
+                  <div className="flex items-center justify-center rounded-lg border border-[#283347] bg-[#0B0E14] py-1.5 font-mono text-xs font-semibold text-[#38BDF8] tabular-nums">
+                    {formatSubDelay(subDelaySecs)}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => adjustSubDelay(subDelaySecs + 0.5)}
+                    className="rounded-lg border border-[#283347] bg-[#1C2331] py-1.5 font-mono text-xs font-medium text-[#F8FAFC] transition hover:border-[#38BDF8]/40 hover:bg-[#283347]"
+                  >
+                    +0.5s
+                  </button>
+                </div>
               </div>
 
               <div className="flex gap-1.5 border-t border-[#283347] pt-3">

@@ -28,6 +28,8 @@ import type {
   SourceSwitchCandidate,
   SourceSwitchResult,
   StreamResult,
+  SubtitleFormat,
+  SubtitleTrack,
   SyncSummary,
   UpdateCheckResult,
   WatchlistItem,
@@ -1271,6 +1273,12 @@ export const mockApi = {
   }),
   registerProxyStream: async (url: string): Promise<string> => url,
   registerProxySubtitle: async (url: string): Promise<string> => url,
+  searchExternalSubtitles: async (): Promise<SubtitleTrack[]> => [],
+  registerInlineSubtitle: async (
+    content: string,
+    _format: SubtitleFormat
+  ): Promise<string> =>
+    URL.createObjectURL(new Blob([content], { type: "text/vtt" })),
   mpvLoad: async (): Promise<void> => {},
   mpvSetPaused: async (): Promise<void> => {},
   mpvSeek: async (): Promise<void> => {},
@@ -1278,6 +1286,7 @@ export const mockApi = {
   mpvSetSpeed: async (): Promise<void> => {},
   mpvSelectSubtitle: async (): Promise<void> => {},
   mpvAddSubtitle: async (): Promise<void> => {},
+  mpvSetSubDelay: async (): Promise<void> => {},
   mpvStop: async (): Promise<void> => {},
   mpvSetViewport: async (): Promise<void> => {},
   mpvGetState: async (): Promise<MpvPlaybackState> => ({

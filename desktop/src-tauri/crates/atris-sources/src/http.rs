@@ -1,10 +1,18 @@
 use crate::provider::SourceError;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE, USER_AGENT};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::time::Duration;
 
 pub const DEFAULT_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HttpResponseData {
+    pub status: u16,
+    pub headers: HashMap<String, String>,
+    pub body: String,
+}
 
 #[derive(Clone)]
 pub struct HttpClient {
@@ -105,6 +113,67 @@ impl HttpClient {
         }
         Ok(resp.text().await?)
     }
+
+    pub async fn get_response(
+        &self,
+        url: &str,
+        headers: &HashMap<String, String>,
+    ) -> Result<HttpResponseData, SourceError> {
+        let resp = self
+            .client
+            .get(url)
+            .headers(build_header_map(headers))
+            .send()
+            .await?;
+        read_response_data(resp).await
+    }
+
+    pub async fn post_response(
+        &self,
+        url: &str,
+        body: &str,
+        content_type: &str,
+        headers: &HashMap<String, String>,
+    ) -> Result<HttpResponseData, SourceError> {
+        let mut hdrs = build_header_map(headers);
+        if let Ok(ct) = HeaderValue::from_str(content_type) {
+            hdrs.insert(CONTENT_TYPE, ct);
+        }
+        let resp = self
+            .client
+            .post(url)
+            .headers(hdrs)
+            .body(body.to_string())
+            .send()
+            .await?;
+        read_response_data(resp).await
+    }
+}
+
+async fn read_response_data(resp: reqwest::Response) -> Result<HttpResponseData, SourceError> {
+    let status = resp.status().as_u16();
+    let mut headers = HashMap::new();
+    for (name, value) in resp.headers() {
+        let key = name.as_str().to_ascii_lowercase();
+        let val = value.to_str().unwrap_or_default().to_string();
+        if key == "set-cookie" {
+            headers
+                .entry(key)
+                .and_modify(|existing: &mut String| {
+                    existing.push('\n');
+                    existing.push_str(&val);
+                })
+                .or_insert(val);
+        } else {
+            headers.insert(key, val);
+        }
+    }
+    let body = resp.text().await?;
+    Ok(HttpResponseData {
+        status,
+        headers,
+        body,
+    })
 }
 
 impl Default for HttpClient {

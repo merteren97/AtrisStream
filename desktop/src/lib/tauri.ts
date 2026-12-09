@@ -14,6 +14,7 @@ import type {
   DiscoveredDevice,
   Episode,
   ExternalIds,
+  ExternalSubtitleQuery,
   HomeSection,
   InstalledSource,
   LocalSyncServerInfo,
@@ -418,6 +419,14 @@ export const api = {
     isTauriRuntime()
       ? invoke<string>("register_proxy_subtitle", { url, headers, format })
       : mockApi.registerProxySubtitle(url),
+  searchExternalSubtitles: (query: ExternalSubtitleQuery) =>
+    isTauriRuntime()
+      ? invoke<SubtitleTrack[]>("search_external_subtitles", { ...query })
+      : mockApi.searchExternalSubtitles(),
+  registerInlineSubtitle: (content: string, format: SubtitleFormat) =>
+    isTauriRuntime()
+      ? invoke<string>("register_inline_subtitle", { content, format })
+      : mockApi.registerInlineSubtitle(content, format),
 
   // libmpv Controls
   mpvLoad: (params: {
@@ -455,6 +464,10 @@ export const api = {
     isTauriRuntime()
       ? invoke<void>("mpv_add_subtitle", { url, headers })
       : mockApi.mpvAddSubtitle(),
+  mpvSetSubDelay: (delaySecs: number) =>
+    isTauriRuntime()
+      ? invoke<void>("mpv_set_sub_delay", { delaySecs })
+      : mockApi.mpvSetSubDelay(),
   mpvStop: () =>
     isTauriRuntime() ? invoke<void>("mpv_stop") : mockApi.mpvStop(),
   mpvSetViewport: (topInsetLogical: number) =>
