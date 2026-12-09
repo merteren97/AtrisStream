@@ -1,10 +1,15 @@
 package com.atrishub.atrisstream.core.database.mapper
 
+import com.atrishub.atrisstream.core.database.entity.CanonicalMediaEntity
 import com.atrishub.atrisstream.core.database.entity.InstalledSourceEntity
+import com.atrishub.atrisstream.core.database.entity.MediaSourceLinkEntity
 import com.atrishub.atrisstream.core.database.entity.SourceRepositoryEntity
 import com.atrishub.atrisstream.core.database.entity.WatchProgressEntity
 import com.atrishub.atrisstream.core.database.entity.WatchlistEntity
+import com.atrishub.atrisstream.core.model.CanonicalMedia
+import com.atrishub.atrisstream.core.model.ExternalIds
 import com.atrishub.atrisstream.core.model.InstalledSource
+import com.atrishub.atrisstream.core.model.MediaSourceLink
 import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.core.model.SourceDriverType
 import com.atrishub.atrisstream.core.model.SourceRepository
@@ -90,7 +95,8 @@ fun WatchProgressEntity.toModel(): WatchProgress = WatchProgress(
     positionMs = positionMs,
     durationMs = durationMs,
     updatedAt = updatedAt,
-    isCompleted = isCompleted
+    isCompleted = isCompleted,
+    canonicalId = canonicalId
 )
 
 fun WatchProgress.toEntity(): WatchProgressEntity = WatchProgressEntity(
@@ -110,7 +116,8 @@ fun WatchProgress.toEntity(): WatchProgressEntity = WatchProgressEntity(
     positionMs = positionMs,
     durationMs = durationMs,
     updatedAt = updatedAt,
-    isCompleted = isCompleted
+    isCompleted = isCompleted,
+    canonicalId = canonicalId
 )
 
 fun WatchlistEntity.toModel(): WatchlistItem = WatchlistItem(
@@ -130,7 +137,11 @@ fun WatchlistEntity.toModel(): WatchlistItem = WatchlistItem(
     latestEpisodeCount = latestEpisodeCount,
     hasNewEpisode = hasNewEpisode,
     unwatchedAheadCount = unwatchedAheadCount,
-    lastCheckedAt = lastCheckedAt
+    lastCheckedAt = lastCheckedAt,
+    canonicalId = canonicalId,
+    externalIds = decodeExternalIds(externalIdsJson),
+    nextAiringAt = nextAiringAt,
+    nextAiringEpisode = nextAiringEpisode
 )
 
 fun WatchlistItem.toEntity(cachedReleasedEpisodesJson: String? = null): WatchlistEntity = WatchlistEntity(
@@ -152,8 +163,62 @@ fun WatchlistItem.toEntity(cachedReleasedEpisodesJson: String? = null): Watchlis
     hasNewEpisode = hasNewEpisode,
     unwatchedAheadCount = unwatchedAheadCount,
     lastCheckedAt = lastCheckedAt,
-    cachedReleasedEpisodesJson = cachedReleasedEpisodesJson
+    cachedReleasedEpisodesJson = cachedReleasedEpisodesJson,
+    canonicalId = canonicalId,
+    externalIdsJson = encodeExternalIds(externalIds),
+    nextAiringAt = nextAiringAt,
+    nextAiringEpisode = nextAiringEpisode
 )
+
+fun CanonicalMediaEntity.toModel(): CanonicalMedia = CanonicalMedia(
+    canonicalId = canonicalId,
+    type = runCatching { MediaType.valueOf(type) }.getOrDefault(MediaType.ANIME),
+    title = title,
+    altTitles = runCatching { mapperJson.decodeFromString<List<String>>(altTitlesJson) }.getOrDefault(emptyList()),
+    posterUrl = posterUrl,
+    year = year,
+    externalIds = decodeExternalIds(externalIdsJson),
+    createdAt = createdAt,
+    updatedAt = updatedAt
+)
+
+fun CanonicalMedia.toEntity(): CanonicalMediaEntity = CanonicalMediaEntity(
+    canonicalId = canonicalId,
+    type = type.name,
+    title = title,
+    altTitlesJson = mapperJson.encodeToString(altTitles),
+    posterUrl = posterUrl,
+    year = year,
+    externalIdsJson = encodeExternalIds(externalIds),
+    createdAt = createdAt,
+    updatedAt = updatedAt
+)
+
+fun MediaSourceLinkEntity.toModel(): MediaSourceLink = MediaSourceLink(
+    sourceId = sourceId,
+    mediaId = mediaId,
+    canonicalId = canonicalId,
+    type = runCatching { MediaType.valueOf(type) }.getOrDefault(MediaType.ANIME),
+    title = title,
+    linkedAt = linkedAt
+)
+
+fun MediaSourceLink.toEntity(): MediaSourceLinkEntity = MediaSourceLinkEntity(
+    sourceId = sourceId,
+    mediaId = mediaId,
+    canonicalId = canonicalId,
+    type = type.name,
+    title = title,
+    linkedAt = linkedAt
+)
+
+fun encodeExternalIds(externalIds: ExternalIds?): String? =
+    externalIds?.let { mapperJson.encodeToString(it) }
+
+fun decodeExternalIds(jsonStr: String?): ExternalIds? {
+    if (jsonStr.isNullOrBlank()) return null
+    return runCatching { mapperJson.decodeFromString<ExternalIds>(jsonStr) }.getOrNull()
+}
 
 fun encodeCachedReleasedPairs(pairs: List<Pair<Int, Int>>): String =
     mapperJson.encodeToString(pairs.map { listOf(it.first, it.second) })

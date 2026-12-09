@@ -6,7 +6,9 @@ import com.atrishub.atrisstream.BuildConfig
 import com.atrishub.atrisstream.core.database.AtrisDatabase
 import com.atrishub.atrisstream.core.database.preferences.UserPreferencesRepository
 import com.atrishub.atrisstream.core.database.repository.AtrisRepository
+import com.atrishub.atrisstream.core.model.CanonicalMedia
 import com.atrishub.atrisstream.core.model.InstalledSource
+import com.atrishub.atrisstream.core.model.MediaSourceLink
 import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.core.model.SourceRepository
 import com.atrishub.atrisstream.core.model.SubtitleAppearance
@@ -51,7 +53,9 @@ data class SyncPayload(
     val sources: List<InstalledSource> = emptyList(),
     val watchProgress: List<WatchProgress> = emptyList(),
     val watchlist: List<WatchlistItem> = emptyList(),
-    val repositories: List<SourceRepository> = emptyList()
+    val repositories: List<SourceRepository> = emptyList(),
+    val canonicalMedia: List<CanonicalMedia> = emptyList(),
+    val mediaSourceLinks: List<MediaSourceLink> = emptyList()
 )
 
 @Serializable
@@ -114,6 +118,8 @@ data class LanBackupPayload(
     val watchProgress: List<WatchProgress> = emptyList(),
     val watchlist: List<WatchlistItem> = emptyList(),
     val repositories: List<SourceRepository> = emptyList(),
+    val canonicalMedia: List<CanonicalMedia> = emptyList(),
+    val mediaSourceLinks: List<MediaSourceLink> = emptyList(),
     val preferences: LanBackupPreferences? = null
 )
 
@@ -238,6 +244,49 @@ object LanSyncMerger {
             toUpsert = toUpsert,
             merged = byKey.values.toList()
         )
+    }
+
+    fun mergeCanonicalMedia(
+        local: List<CanonicalMedia>,
+        incoming: List<CanonicalMedia>
+    ): MergeOutcome<CanonicalMedia> {
+        val byId = LinkedHashMap<String, CanonicalMedia>()
+        for (item in local) {
+            byId[item.canonicalId] = item
+        }
+        val toUpsert = mutableListOf<CanonicalMedia>()
+        for (candidate in incoming) {
+            if (candidate.canonicalId.isBlank()) continue
+            val existing = byId[candidate.canonicalId]
+            val shouldTakeIncoming = existing == null || candidate.updatedAt > existing.updatedAt
+            if (shouldTakeIncoming) {
+                byId[candidate.canonicalId] = candidate
+                toUpsert += candidate
+            }
+        }
+        return MergeOutcome(toUpsert = toUpsert, merged = byId.values.toList())
+    }
+
+    fun mergeMediaSourceLinks(
+        local: List<MediaSourceLink>,
+        incoming: List<MediaSourceLink>
+    ): MergeOutcome<MediaSourceLink> {
+        val byKey = LinkedHashMap<Pair<String, String>, MediaSourceLink>()
+        for (link in local) {
+            byKey[link.sourceId to link.mediaId] = link
+        }
+        val toUpsert = mutableListOf<MediaSourceLink>()
+        for (candidate in incoming) {
+            if (candidate.sourceId.isBlank() || candidate.mediaId.isBlank() || candidate.canonicalId.isBlank()) continue
+            val key = candidate.sourceId to candidate.mediaId
+            val existing = byKey[key]
+            val shouldTakeIncoming = existing == null || candidate.linkedAt > existing.linkedAt
+            if (shouldTakeIncoming) {
+                byKey[key] = candidate
+                toUpsert += candidate
+            }
+        }
+        return MergeOutcome(toUpsert = toUpsert, merged = byKey.values.toList())
     }
 
     private fun sanitizeWatchlistCandidate(item: WatchlistItem): WatchlistItem {
@@ -574,13 +623,23 @@ class LanPasteServer(
         val localWatchProgress = readAllWatchProgress()
         val localWatchlist = repository?.observeWatchlist()?.first().orEmpty()
         val localRepositories = repository?.getSourceRepositories().orEmpty()
+        val localCanonical = repository?.getAllCanonicalMedia().orEmpty()
+        val localLinks = repository?.getAllMediaSourceLinks().orEmpty()
 
         val progressMerge = LanSyncMerger.mergeWatchProgress(localWatchProgress, incoming.watchProgress)
         val sourceMerge = LanSyncMerger.mergeSources(localSources, incoming.sources)
         val watchlistMerge = LanSyncMerger.mergeWatchlist(localWatchlist, incoming.watchlist)
         val repoMerge = LanSyncMerger.mergeRepositories(localRepositories, incoming.repositories)
+        val canonicalMerge = LanSyncMerger.mergeCanonicalMedia(localCanonical, incoming.canonicalMedia)
+        val linkMerge = LanSyncMerger.mergeMediaSourceLinks(localLinks, incoming.mediaSourceLinks)
 
         if (repository != null) {
+            for (canonical in canonicalMerge.toUpsert) {
+                repository.upsertCanonicalMedia(canonical)
+            }
+            for (link in linkMerge.toUpsert) {
+                repository.upsertMediaSourceLink(link)
+            }
             for (progress in progressMerge.toUpsert) {
                 repository.upsertWatchProgress(progress)
             }
@@ -599,7 +658,9 @@ class LanPasteServer(
             sources = repository?.observeAllSources()?.first() ?: sourceMerge.merged,
             watchProgress = repository?.getAllWatchProgress() ?: progressMerge.merged,
             watchlist = repository?.observeWatchlist()?.first() ?: watchlistMerge.merged,
-            repositories = repository?.getSourceRepositories() ?: repoMerge.merged
+            repositories = repository?.getSourceRepositories() ?: repoMerge.merged,
+            canonicalMedia = repository?.getAllCanonicalMedia() ?: canonicalMerge.merged,
+            mediaSourceLinks = repository?.getAllMediaSourceLinks() ?: linkMerge.merged
         )
 
         _lastStatusMessage.value = "Synced (${progressMerge.toUpsert.size} progress, ${sourceMerge.toUpsert.size} sources, ${watchlistMerge.toUpsert.size} watchlist, ${repoMerge.toUpsert.size} repos)"
@@ -643,6 +704,8 @@ class LanPasteServer(
             watchProgress = readAllWatchProgress(),
             watchlist = repository?.observeWatchlist()?.first().orEmpty(),
             repositories = repository?.getSourceRepositories().orEmpty(),
+            canonicalMedia = repository?.getAllCanonicalMedia().orEmpty(),
+            mediaSourceLinks = repository?.getAllMediaSourceLinks().orEmpty(),
             preferences = prefsSnapshot
         )
 
@@ -689,6 +752,8 @@ class LanPasteServer(
         val localSources = repository?.observeAllSources()?.first().orEmpty()
         val localWatchlist = repository?.observeWatchlist()?.first().orEmpty()
         val localWatchProgress = readAllWatchProgress()
+        val localCanonical = repository?.getAllCanonicalMedia().orEmpty()
+        val localLinks = repository?.getAllMediaSourceLinks().orEmpty()
 
         val repoMerge = LanSyncMerger.mergeRepositories(
             localRepositories,
@@ -706,9 +771,17 @@ class LanPasteServer(
             localWatchProgress,
             incoming.watchProgress.filter { it.sourceId.isNotBlank() && it.mediaId.isNotBlank() }
         )
+        val canonicalMerge = LanSyncMerger.mergeCanonicalMedia(localCanonical, incoming.canonicalMedia)
+        val linkMerge = LanSyncMerger.mergeMediaSourceLinks(localLinks, incoming.mediaSourceLinks)
 
-        // Merge repositories, sources, watchlist, then watchProgress in order to respect WatchlistTrackingPolicy.
+        // Merge repositories, sources, canonical links, watchlist, then watchProgress in order to respect WatchlistTrackingPolicy.
         if (repository != null) {
+            for (canonical in canonicalMerge.toUpsert) {
+                repository.upsertCanonicalMedia(canonical)
+            }
+            for (link in linkMerge.toUpsert) {
+                repository.upsertMediaSourceLink(link)
+            }
             for (repo in repoMerge.toUpsert) {
                 repository.upsertSourceRepository(repo)
             }

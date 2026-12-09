@@ -2,8 +2,8 @@ use crate::http::HttpClient;
 use crate::provider::{MediaProvider, SourceError};
 use async_trait::async_trait;
 use atris_core::{
-    Episode, HomeSection, MediaCard, MediaDetails, MediaType, PagedResult, ProviderManifest,
-    StreamResult,
+    BrowseFilter, BrowsePreset, Episode, HomeSection, MediaCard, MediaDetails, MediaType,
+    PagedResult, ProviderManifest, StreamResult,
 };
 use regex::Regex;
 use rquickjs::function::Opt;
@@ -74,11 +74,13 @@ enum JsCommand {
 
 pub struct JsPluginProvider {
     manifest: ProviderManifest,
+    browse_presets: Vec<BrowsePreset>,
     tx: mpsc::Sender<JsCommand>,
 }
 
 impl JsPluginProvider {
     pub fn new(manifest: ProviderManifest, script: String, http: HttpClient) -> Self {
+        let browse_presets = Self::extract_browse_presets(&script);
         let (tx, rx) = mpsc::channel::<JsCommand>();
         let rt_handle = tokio::runtime::Handle::try_current().ok();
         let thread_name = format!("QuickJs-{}", manifest.id);
@@ -210,7 +212,32 @@ impl JsPluginProvider {
             })
             .expect("failed to spawn QuickJS worker thread");
 
-        Self { manifest, tx }
+        Self {
+            manifest,
+            browse_presets,
+            tx,
+        }
+    }
+
+    pub fn extract_browse_presets(script: &str) -> Vec<BrowsePreset> {
+        let Ok(re) = Regex::new(r"(?m)(?:var|let|const)\s+manifest\s*=\s*(\{[\s\S]*?\})\s*;") else {
+            return Vec::new();
+        };
+        let Some(caps) = re.captures(script) else {
+            return Vec::new();
+        };
+        let Some(raw_match) = caps.get(1) else {
+            return Vec::new();
+        };
+        let Ok(key_re) = Regex::new(r"(?m)(^|[{,])\s*(\w+)\s*:") else {
+            return Vec::new();
+        };
+        let json_like = key_re
+            .replace_all(raw_match.as_str(), r#"$1"$2":"#)
+            .replace('\'', "\"");
+        serde_json::from_str::<JsManifestDto>(&json_like)
+            .map(|dto| dto.browse_presets)
+            .unwrap_or_default()
     }
 
     async fn eval_string(&self, expression: String) -> Result<String, SourceError> {
@@ -313,6 +340,14 @@ impl MediaProvider for JsPluginProvider {
         &self.manifest
     }
 
+    fn get_browse_presets(&self, media_type: MediaType) -> Vec<BrowsePreset> {
+        self.browse_presets
+            .iter()
+            .filter(|p| p.media_types.is_empty() || p.media_types.contains(&media_type))
+            .cloned()
+            .collect()
+    }
+
     async fn get_home(&self) -> Result<Vec<HomeSection>, SourceError> {
         let raw = self
             .eval_string("(function(){ var r = getHome(); return typeof r === 'string' ? r : JSON.stringify(r); })()".to_string())
@@ -325,10 +360,23 @@ impl MediaProvider for JsPluginProvider {
         media_type: MediaType,
         page: u32,
     ) -> Result<PagedResult<MediaCard>, SourceError> {
+        self.browse_filtered(media_type, page, None).await
+    }
+
+    async fn browse_filtered(
+        &self,
+        media_type: MediaType,
+        page: u32,
+        filter: Option<BrowseFilter>,
+    ) -> Result<PagedResult<MediaCard>, SourceError> {
         let type_arg = serde_json::to_string(&media_type)?;
+        let filter_arg = match filter {
+            Some(ref f) => serde_json::to_string(&serde_json::to_string(f)?)?,
+            None => "null".to_string(),
+        };
         let raw = self
             .eval_string(format!(
-                "(function(){{ var r = browse({type_arg}, {page}); return typeof r === 'string' ? r : JSON.stringify(r); }})()"
+                "(function(){{ var r = browse({type_arg}, {page}, {filter_arg}); return typeof r === 'string' ? r : JSON.stringify(r); }})()"
             ))
             .await?;
         Ok(serde_json::from_str(&raw)?)
@@ -406,6 +454,8 @@ struct JsManifestDto {
     supported_types: Vec<String>,
     #[serde(default = "default_langs")]
     languages: Vec<String>,
+    #[serde(default)]
+    browse_presets: Vec<BrowsePreset>,
 }
 
 fn default_version() -> String {

@@ -10,6 +10,14 @@ interface MediaProvider {
 
     suspend fun browse(type: MediaType, page: Int = 1): PagedResult<MediaCard>
 
+    fun getBrowsePresets(type: MediaType): List<BrowsePreset> = emptyList()
+
+    suspend fun browseFiltered(
+        type: MediaType,
+        page: Int = 1,
+        filter: BrowseFilter? = null
+    ): PagedResult<MediaCard> = browse(type, page)
+
     suspend fun search(query: String, page: Int = 1): PagedResult<MediaCard>
 
     suspend fun getDetails(id: String, type: MediaType): MediaDetails

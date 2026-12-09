@@ -1,10 +1,19 @@
 package com.atrishub.atrisstream.core.sourceengine
 
 import com.atrishub.atrisstream.core.database.repository.AtrisRepository
+import com.atrishub.atrisstream.core.model.AddScheduleAnimeResult
+import com.atrishub.atrisstream.core.model.AnimeScheduleItem
+import com.atrishub.atrisstream.core.model.AnimeScheduleResponse
+import com.atrishub.atrisstream.core.model.AnimeSeason
+import com.atrishub.atrisstream.core.model.BrowseFilter
+import com.atrishub.atrisstream.core.model.BrowsePreset
 import com.atrishub.atrisstream.core.model.Episode
+import com.atrishub.atrisstream.core.model.ExternalIds
 import com.atrishub.atrisstream.core.model.InstalledSource
+import com.atrishub.atrisstream.core.model.MediaCard
 import com.atrishub.atrisstream.core.model.MediaProvider
 import com.atrishub.atrisstream.core.model.MediaType
+import com.atrishub.atrisstream.core.model.PagedResult
 import com.atrishub.atrisstream.core.model.ProviderManifest
 import com.atrishub.atrisstream.core.model.RepoCatalogSource
 import com.atrishub.atrisstream.core.model.RepoSourceInstallState
@@ -12,6 +21,9 @@ import com.atrishub.atrisstream.core.model.Season
 import com.atrishub.atrisstream.core.model.SourceDriverType
 import com.atrishub.atrisstream.core.model.SourceRepository
 import com.atrishub.atrisstream.core.model.SourceRepositoryView
+import com.atrishub.atrisstream.core.model.SourceSwitchCandidate
+import com.atrishub.atrisstream.core.model.SourceSwitchResult
+import com.atrishub.atrisstream.core.model.WatchlistItem
 import com.atrishub.atrisstream.core.model.WatchlistTrackingPolicy
 import com.atrishub.atrisstream.core.network.AtrisNetworkClient
 import com.atrishub.atrisstream.core.sourceengine.animex.AnimeXProvider
@@ -19,6 +31,8 @@ import com.atrishub.atrisstream.core.sourceengine.driver.JsPluginProvider
 import com.atrishub.atrisstream.core.sourceengine.driver.JsonManifestProvider
 import com.atrishub.atrisstream.core.sourceengine.movy.MovyProvider
 import com.atrishub.atrisstream.core.sourceengine.reanime.ReAnimeProvider
+import com.atrishub.atrisstream.core.sourceengine.schedule.AnimeScheduleService
+import com.atrishub.atrisstream.core.sourceengine.schedule.TitleMatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -53,6 +67,7 @@ class SourceManager(
     )
 
     private val providerCache = ConcurrentHashMap<String, CachedProvider>()
+    private val scheduleService = AnimeScheduleService(networkClient, repository)
 
     suspend fun initialize() {
         val now = System.currentTimeMillis()
@@ -117,6 +132,292 @@ class SourceManager(
         return providerCache.getOrPut(sourceId) {
             CachedProvider("builtin", fallback)
         }.provider
+    }
+
+    suspend fun getBrowsePresets(sourceId: String, type: MediaType): List<BrowsePreset> {
+        val provider = getProvider(sourceId) ?: return emptyList()
+        return runCatching { provider.getBrowsePresets(type) }.getOrDefault(emptyList())
+    }
+
+    suspend fun browseFiltered(
+        sourceId: String,
+        type: MediaType,
+        page: Int = 1,
+        filter: BrowseFilter? = null
+    ): PagedResult<MediaCard> {
+        val provider = getProvider(sourceId) ?: return PagedResult(emptyList(), page, false)
+        return provider.browseFiltered(type, page, filter)
+    }
+
+    suspend fun searchSourceSwitchCandidates(
+        currentSourceId: String,
+        currentMediaId: String,
+        mediaType: MediaType,
+        title: String,
+        altTitles: List<String> = emptyList(),
+        externalIds: ExternalIds? = null,
+        year: Int? = null,
+        targetSourceId: String? = null,
+        customQuery: String? = null
+    ): List<SourceSwitchCandidate> = coroutineScope {
+        val enabledSources = repository.getAllSources().filter { src ->
+            src.enabled &&
+                mediaType in src.supportedTypes &&
+                (targetSourceId == null || src.id == targetSourceId) &&
+                (targetSourceId != null || src.id != currentSourceId)
+        }
+        if (enabledSources.isEmpty()) return@coroutineScope emptyList()
+
+        val referenceTitles = (listOf(title) + altTitles)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val query = customQuery?.trim()?.takeIf { it.isNotEmpty() } ?: title.trim()
+        if (query.isBlank()) return@coroutineScope emptyList()
+
+        val semaphore = Semaphore(3)
+        val candidates = enabledSources.map { source ->
+            async {
+                semaphore.withPermit {
+                    runCatching {
+                        val provider = buildProvider(source) ?: return@withPermit emptyList()
+                        val searchResult = provider.search(query, 1)
+                        searchResult.items
+                            .filter { it.type == mediaType }
+                            .filterNot { it.sourceId == currentSourceId && it.id == currentMediaId }
+                            .take(10)
+                            .map { card ->
+                                val (score, isExactTitle) = TitleMatcher.bestMatchScore(
+                                    referenceTitles = referenceTitles,
+                                    referenceYear = year,
+                                    candidateTitle = card.title,
+                                    candidateYear = card.year
+                                )
+                                val anilistExact = externalIds?.anilistId != null &&
+                                    card.id == externalIds.anilistId.toString()
+                                val tmdbExact = externalIds?.tmdbId != null &&
+                                    card.id == externalIds.tmdbId.toString()
+                                val isExact = anilistExact || tmdbExact || isExactTitle
+                                val finalScore = if (anilistExact || tmdbExact) 1.0 else score
+                                val matchedBy = when {
+                                    anilistExact -> "anilist_id"
+                                    tmdbExact -> "tmdb_id"
+                                    isExactTitle -> "title_exact"
+                                    else -> "title_fuzzy"
+                                }
+                                SourceSwitchCandidate(
+                                    sourceId = source.id,
+                                    sourceName = source.name,
+                                    mediaId = card.id,
+                                    title = card.title,
+                                    type = card.type,
+                                    posterUrl = card.posterUrl,
+                                    year = card.year,
+                                    rating = card.rating,
+                                    matchScore = finalScore,
+                                    isExactMatch = isExact,
+                                    matchedBy = matchedBy
+                                )
+                            }
+                    }.getOrElse { err ->
+                        if (err is CancellationException) throw err
+                        emptyList()
+                    }
+                }
+            }
+        }.awaitAll().flatten()
+
+        candidates.sortedWith(
+            compareByDescending<SourceSwitchCandidate> { it.isExactMatch }
+                .thenByDescending { it.matchScore }
+                .thenByDescending { it.rating ?: 0.0 }
+        )
+    }
+
+    suspend fun switchMediaSource(
+        oldSourceId: String,
+        oldMediaId: String,
+        newSourceId: String,
+        newMediaId: String,
+        mediaType: MediaType,
+        title: String,
+        altTitles: List<String> = emptyList(),
+        posterUrl: String? = null,
+        year: Int? = null,
+        externalIds: ExternalIds? = null
+    ): SourceSwitchResult = repository.switchMediaSource(
+        oldSourceId = oldSourceId,
+        oldMediaId = oldMediaId,
+        newSourceId = newSourceId,
+        newMediaId = newMediaId,
+        mediaType = mediaType,
+        title = title,
+        altTitles = altTitles,
+        posterUrl = posterUrl,
+        year = year,
+        externalIds = externalIds
+    )
+
+    suspend fun getSeasonalAnime(
+        season: AnimeSeason,
+        year: Int,
+        forceRefresh: Boolean = false
+    ): AnimeScheduleResponse {
+        val response = scheduleService.getSeasonalAnime(season, year, forceRefresh)
+        return annotateScheduleWithWatchlist(response)
+    }
+
+    suspend fun getWeeklyAnimeSchedule(forceRefresh: Boolean = false): AnimeScheduleResponse {
+        val response = scheduleService.getWeeklySchedule(forceRefresh)
+        return annotateScheduleWithWatchlist(response)
+    }
+
+    private suspend fun annotateScheduleWithWatchlist(
+        response: AnimeScheduleResponse
+    ): AnimeScheduleResponse {
+        val watchlist = repository.getAllWatchlistItems().filter { it.type == MediaType.ANIME }
+        if (watchlist.isEmpty() || response.items.isEmpty()) return response
+
+        val annotated = response.items.map { item ->
+            val matched = watchlist.firstOrNull { wl ->
+                matchesScheduleItem(wl, item)
+            }
+            if (matched != null) {
+                item.copy(
+                    inWatchlist = true,
+                    linkedSourceId = matched.sourceId.takeIf { it != PENDING_SCHEDULE_SOURCE_ID },
+                    linkedMediaId = matched.mediaId.takeIf { matched.sourceId != PENDING_SCHEDULE_SOURCE_ID }
+                )
+            } else {
+                item
+            }
+        }
+        return response.copy(items = annotated)
+    }
+
+    private fun matchesScheduleItem(wl: WatchlistItem, item: AnimeScheduleItem): Boolean {
+        if (wl.sourceId == PENDING_SCHEDULE_SOURCE_ID && wl.mediaId == item.id) return true
+        val wlExt = wl.externalIds
+        val itExt = item.externalIds
+        if (wlExt?.anilistId != null && itExt?.anilistId != null && wlExt.anilistId == itExt.anilistId) return true
+        if (wlExt?.malId != null && itExt?.malId != null && wlExt.malId == itExt.malId) return true
+        if (wlExt?.livechartId != null && itExt?.livechartId != null && wlExt.livechartId == itExt.livechartId) return true
+        if (itExt?.anilistId != null && wl.mediaId == itExt.anilistId.toString()) return true
+        val (score, _) = TitleMatcher.bestMatchScore(
+            referenceTitles = listOf(item.title) + item.altTitles,
+            referenceYear = item.year,
+            candidateTitle = wl.title,
+            candidateYear = wl.year
+        )
+        return score >= 0.88
+    }
+
+    suspend fun addScheduleAnimeToWatchlist(
+        item: AnimeScheduleItem,
+        preferredSourceId: String? = null
+    ): AddScheduleAnimeResult {
+        val nowMs = System.currentTimeMillis()
+        val candidates = searchSourceSwitchCandidates(
+            currentSourceId = PENDING_SCHEDULE_SOURCE_ID,
+            currentMediaId = item.id,
+            mediaType = MediaType.ANIME,
+            title = item.title,
+            altTitles = item.altTitles,
+            externalIds = item.externalIds,
+            year = item.year,
+            targetSourceId = preferredSourceId
+        ).ifEmpty {
+            if (preferredSourceId != null) {
+                searchSourceSwitchCandidates(
+                    currentSourceId = PENDING_SCHEDULE_SOURCE_ID,
+                    currentMediaId = item.id,
+                    mediaType = MediaType.ANIME,
+                    title = item.title,
+                    altTitles = item.altTitles,
+                    externalIds = item.externalIds,
+                    year = item.year,
+                    targetSourceId = null
+                )
+            } else {
+                emptyList()
+            }
+        }
+
+        val bestExact = candidates.firstOrNull { it.isExactMatch }
+        if (bestExact != null) {
+            val saved = WatchlistItem(
+                mediaId = bestExact.mediaId,
+                sourceId = bestExact.sourceId,
+                type = MediaType.ANIME,
+                title = item.title,
+                posterUrl = item.posterUrl ?: bestExact.posterUrl,
+                year = item.year ?: bestExact.year,
+                rating = item.rating ?: bestExact.rating,
+                addedAt = nowMs,
+                externalIds = item.externalIds,
+                nextAiringAt = item.nextAiringAt,
+                nextAiringEpisode = item.nextEpisode
+            )
+            repository.upsertWatchlistItem(saved)
+            return AddScheduleAnimeResult(
+                added = true,
+                watchlistItem = saved,
+                linkedSourceId = bestExact.sourceId,
+                linkedMediaId = bestExact.mediaId,
+                isPending = false,
+                candidates = candidates
+            )
+        }
+
+        val pendingItem = WatchlistItem(
+            mediaId = item.id,
+            sourceId = PENDING_SCHEDULE_SOURCE_ID,
+            type = MediaType.ANIME,
+            title = item.title,
+            posterUrl = item.posterUrl,
+            year = item.year,
+            rating = item.rating,
+            addedAt = nowMs,
+            externalIds = item.externalIds,
+            nextAiringAt = item.nextAiringAt,
+            nextAiringEpisode = item.nextEpisode
+        )
+        repository.upsertWatchlistItem(pendingItem)
+        return AddScheduleAnimeResult(
+            added = true,
+            watchlistItem = pendingItem,
+            isPending = true,
+            candidates = candidates
+        )
+    }
+
+    suspend fun linkScheduleAnimeCandidate(
+        scheduleItem: AnimeScheduleItem,
+        candidate: SourceSwitchCandidate
+    ): SourceSwitchResult {
+        val result = repository.switchMediaSource(
+            oldSourceId = PENDING_SCHEDULE_SOURCE_ID,
+            oldMediaId = scheduleItem.id,
+            newSourceId = candidate.sourceId,
+            newMediaId = candidate.mediaId,
+            mediaType = MediaType.ANIME,
+            title = scheduleItem.title,
+            altTitles = scheduleItem.altTitles,
+            posterUrl = scheduleItem.posterUrl ?: candidate.posterUrl,
+            year = scheduleItem.year ?: candidate.year,
+            externalIds = scheduleItem.externalIds
+        )
+        val existing = repository.getWatchlistItem(candidate.sourceId, candidate.mediaId)
+        if (existing != null) {
+            repository.upsertWatchlistItem(
+                existing.copy(
+                    nextAiringAt = scheduleItem.nextAiringAt ?: existing.nextAiringAt,
+                    nextAiringEpisode = scheduleItem.nextEpisode ?: existing.nextAiringEpisode,
+                    externalIds = scheduleItem.externalIds ?: existing.externalIds
+                )
+            )
+        }
+        return result
     }
 
     suspend fun refreshWatchlistNewEpisodes(trackSeries: Boolean): Int = coroutineScope {
@@ -575,6 +876,7 @@ class SourceManager(
     }
 
     companion object {
+        const val PENDING_SCHEDULE_SOURCE_ID = "schedule_pending"
         const val MAX_REPO_INDEX_BYTES = 2 * 1024 * 1024
         const val MAX_PLUGIN_BYTES = 512 * 1024
 

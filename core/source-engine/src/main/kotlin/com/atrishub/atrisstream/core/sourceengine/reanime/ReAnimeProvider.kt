@@ -1,6 +1,9 @@
 package com.atrishub.atrisstream.core.sourceengine.reanime
 
+import com.atrishub.atrisstream.core.model.BrowseFilter
+import com.atrishub.atrisstream.core.model.BrowsePreset
 import com.atrishub.atrisstream.core.model.Episode
+import com.atrishub.atrisstream.core.model.ExternalIds
 import com.atrishub.atrisstream.core.model.HomeSection
 import com.atrishub.atrisstream.core.model.MediaCard
 import com.atrishub.atrisstream.core.model.MediaDetails
@@ -62,6 +65,35 @@ class ReAnimeProvider(
     override suspend fun getHome(): List<HomeSection> {
         val body = networkClient.getText("$SITE_URL/api/v1/home", SITE_HEADERS)
         return parseHomeResponse(body)
+    }
+
+    override fun getBrowsePresets(type: MediaType): List<BrowsePreset> = listOf(
+        BrowsePreset("latest_aired", "Latest Aired", "preset_latest_aired", listOf(MediaType.ANIME), isDefault = true),
+        BrowsePreset("new_on_site", "New on Site", "preset_new_on_site", listOf(MediaType.ANIME)),
+        BrowsePreset("trending", "Trending", "preset_trending", listOf(MediaType.ANIME)),
+        BrowsePreset("all", "All", "preset_all", listOf(MediaType.ANIME))
+    )
+
+    override suspend fun browseFiltered(
+        type: MediaType,
+        page: Int,
+        filter: BrowseFilter?
+    ): PagedResult<MediaCard> {
+        val safePage = page.coerceAtLeast(1)
+        val preset = filter?.presetId?.lowercase()?.takeIf { it.isNotBlank() }
+        if (preset == null || preset == "all" || safePage > 1) {
+            return browse(type, safePage)
+        }
+        val body = networkClient.getText("$SITE_URL/api/v1/home", SITE_HEADERS)
+        val root = json.parseToJsonElement(body).jsonObject
+        val data = root["data"] as? JsonObject ?: root
+        val arr = data[preset] as? JsonArray
+        val items = arr?.mapNotNull { parseAnimeCard(it as? JsonObject) }.orEmpty()
+        return if (items.isNotEmpty()) {
+            PagedResult(items = items, page = 1, hasNextPage = false)
+        } else {
+            browse(type, safePage)
+        }
     }
 
     override suspend fun browse(type: MediaType, page: Int): PagedResult<MediaCard> {
@@ -225,6 +257,29 @@ class ReAnimeProvider(
             emptyList()
         }
 
+        val titleObj = obj["title"] as? JsonObject
+        val synonyms = (obj["synonyms"] as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+            .orEmpty()
+        val altTitles = (listOfNotNull(
+            titleObj?.str("english"),
+            titleObj?.str("romaji"),
+            titleObj?.str("native"),
+            titleObj?.str("user_preferred"),
+            titleObj?.str("userPreferred"),
+            obj.str("title_english"),
+            obj.str("title_romaji"),
+            obj.str("title_japanese")
+        ) + synonyms).filter { it.isNotBlank() && !it.equals(title, ignoreCase = true) }.distinct()
+
+        val anilistId = obj.int("anilist_id")?.toLong() ?: obj.int("anilistId")?.toLong()
+        val malId = obj.int("mal_id")?.toLong() ?: obj.int("malId")?.toLong()
+        val externalIds = if (anilistId != null || malId != null) {
+            ExternalIds(anilistId = anilistId, malId = malId)
+        } else {
+            null
+        }
+
         return MediaDetails(
             id = obj.str("anime_id") ?: obj.str("slug") ?: id,
             sourceId = SOURCE_ID,
@@ -237,7 +292,9 @@ class ReAnimeProvider(
             rating = extractRating(obj),
             genres = genres,
             runtimeMinutes = obj.int("duration"),
-            seasons = seasons
+            seasons = seasons,
+            externalIds = externalIds,
+            altTitles = altTitles
         )
     }
 

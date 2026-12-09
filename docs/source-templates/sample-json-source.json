@@ -14,9 +14,29 @@
     "home": "/",
     "browseMovie": "/movies?page={page}",
     "browseTv": "/series?page={page}",
+    "presets": {
+      "popular": "/movies?sort=popular&page={page}",
+      "latest": "/movies?sort=latest&page={page}"
+    },
     "search": "/search?q={query}&page={page}",
     "details": "/title/{id}"
   },
+  "browsePresets": [
+    {
+      "id": "popular",
+      "label": "Popular",
+      "labelKey": "browse.preset.popular",
+      "mediaTypes": ["MOVIE", "TV"],
+      "isDefault": true
+    },
+    {
+      "id": "latest",
+      "label": "Latest",
+      "labelKey": "browse.preset.latest",
+      "mediaTypes": ["MOVIE", "TV"],
+      "isDefault": false
+    }
+  ],
   "selectors": {
     "homeSection": "section.media-row",
     "homeSectionTitle": "h2.row-title",

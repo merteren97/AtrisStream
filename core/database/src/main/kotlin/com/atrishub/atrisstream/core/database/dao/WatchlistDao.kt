@@ -18,6 +18,15 @@ interface WatchlistDao {
     @Query("SELECT * FROM watchlist WHERE keyId = :keyId LIMIT 1")
     suspend fun getByKey(keyId: String): WatchlistEntity?
 
+    @Query("SELECT * FROM watchlist WHERE canonicalId = :canonicalId LIMIT 1")
+    suspend fun getByCanonicalId(canonicalId: String): WatchlistEntity?
+
+    @Query("SELECT * FROM watchlist WHERE canonicalId = :canonicalId")
+    suspend fun getAllByCanonicalId(canonicalId: String): List<WatchlistEntity>
+
+    @Query("UPDATE watchlist SET canonicalId = :targetCanonicalId WHERE canonicalId = :oldCanonicalId")
+    suspend fun reassignCanonicalId(oldCanonicalId: String, targetCanonicalId: String)
+
     suspend fun getByKey(sourceId: String, mediaId: String): WatchlistEntity? =
         getByKey(WatchlistEntity.buildKeyId(sourceId, mediaId))
 

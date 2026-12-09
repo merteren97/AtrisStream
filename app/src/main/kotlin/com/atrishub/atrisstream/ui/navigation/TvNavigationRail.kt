@@ -85,68 +85,78 @@ fun TvNavigationRail(
         label = "railWidth"
     )
 
-    Column(
+    Row(
         modifier = modifier
             .fillMaxHeight()
             .width(railWidth)
-            .background(
-                Brush.horizontalGradient(
-                    colors = listOf(AtrisColors.Surface, AtrisColors.Background.copy(alpha = 0.96f))
-                )
-            )
+            .background(AtrisColors.RailSurface)
             .onFocusChanged { isRailFocused = it.hasFocus }
-            .padding(vertical = 20.dp, horizontal = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Brand emblem
-        Row(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .weight(1f)
+                .fillMaxHeight()
+                .padding(vertical = 20.dp, horizontal = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Box(
+            // Brand emblem
+            Row(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(AtrisColors.AccentCyan, AtrisColors.SecondaryIndigo)
-                        )
-                    ),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = null,
-                    tint = AtrisColors.Background,
-                    modifier = Modifier.size(22.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(AtrisColors.AccentCyan, Color(0xFF0284C7))
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = AtrisColors.PrimaryCtaInk,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                if (isRailFocused) {
+                    Text(
+                        text = "AtrisStream",
+                        color = AtrisColors.TextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Clip
+                    )
+                }
             }
-            if (isRailFocused) {
-                Text(
-                    text = "AtrisStream",
-                    color = AtrisColors.TextPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Clip
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            topLevelDestinations.forEach { dest ->
+                val selected = currentRoute == dest.route
+                RailItem(
+                    destination = dest,
+                    selected = selected,
+                    expanded = isRailFocused,
+                    onClick = { onNavigate(dest.route) }
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
-
-        topLevelDestinations.forEach { dest ->
-            val selected = currentRoute == dest.route
-            RailItem(
-                destination = dest,
-                selected = selected,
-                expanded = isRailFocused,
-                onClick = { onNavigate(dest.route) }
-            )
-        }
+        // Hairline right divider
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .width(1.dp)
+                .background(AtrisColors.CardBorder)
+        )
     }
 }
 
@@ -161,7 +171,7 @@ private fun RailItem(
 
     val bgColor by animateColorAsState(
         targetValue = when {
-            itemFocused -> AtrisColors.AccentCyan.copy(alpha = 0.22f)
+            itemFocused -> AtrisColors.ActiveControl
             selected -> AtrisColors.ElevatedCard
             else -> Color.Transparent
         },
@@ -181,10 +191,10 @@ private fun RailItem(
             .clip(RoundedCornerShape(10.dp))
             .background(bgColor)
             .then(
-                if (itemFocused) {
-                    Modifier.border(1.5.dp, AtrisColors.AccentCyan, RoundedCornerShape(10.dp))
-                } else {
-                    Modifier
+                when {
+                    itemFocused -> Modifier.border(1.5.dp, AtrisColors.AccentCyan, RoundedCornerShape(10.dp))
+                    selected -> Modifier.border(1.dp, AtrisColors.CardBorder, RoundedCornerShape(10.dp))
+                    else -> Modifier
                 }
             )
             .onFocusChanged { itemFocused = it.isFocused }

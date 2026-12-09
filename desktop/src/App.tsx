@@ -140,8 +140,8 @@ export default function App() {
   return (
     <div
       data-app-root
-      className={`flex h-screen w-screen flex-col overflow-hidden bg-[#0B0E14] text-[#F8FAFC] ${
-        !mobileOS && isFrameEdgeVisible ? "border border-[#283347]" : "border-0"
+      className={`flex h-screen w-screen flex-col overflow-hidden bg-[#08090C] text-[#F8FAFC] ${
+        !mobileOS && isFrameEdgeVisible ? "border border-white/[0.10]" : "border-0"
       }`}
     >
       {!mobileOS && (

@@ -25,17 +25,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.atrishub.atrisstream.R
 import com.atrishub.atrisstream.core.model.MediaCard
 import com.atrishub.atrisstream.core.model.MediaType
+import com.atrishub.atrisstream.core.sourceengine.SourceManager
 import com.atrishub.atrisstream.ui.theme.AtrisColors
 import com.atrishub.atrisstream.ui.theme.TvFilterChip
 import com.atrishub.atrisstream.ui.theme.TvFocusButton
 import com.atrishub.atrisstream.ui.theme.TvPosterCard
+import com.atrishub.atrisstream.util.formatAiringCountdown
 import com.atrishub.atrisstream.util.formatNewEpisodeBadge
 import com.atrishub.atrisstream.util.formatWatchedSubtitle
 
@@ -92,7 +93,7 @@ fun WatchlistScreen(
                     Text(
                         text = statusText,
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (found > 0) Color(0xFF10B981) else AtrisColors.TextSecondary
+                        color = if (found > 0) AtrisColors.SavedEmerald else AtrisColors.TextSecondary
                     )
                 }
             }
@@ -178,9 +179,22 @@ fun WatchlistScreen(
                     contentType = { "watchlist_card" }
                 ) { item ->
                     val isEnglish = LocalConfiguration.current.locales[0]?.language == "en"
+                    val isPending = item.sourceId == SourceManager.PENDING_SCHEDULE_SOURCE_ID
                     val newLabel = stringResource(R.string.watchlist_filter_new)
+                    val pendingLabel = stringResource(R.string.watchlist_pending_source)
                     val newBadge = formatNewEpisodeBadge(item, newLabel, isEnglish)
-                    val watchedSubtitle = formatWatchedSubtitle(item, isEnglish) ?: item.type.name
+                    val airingBadge = remember(item.nextAiringEpisode, item.nextAiringAt, isEnglish) {
+                        formatAiringCountdown(item.nextAiringEpisode, item.nextAiringAt, isEnglish)
+                    }
+                    val displayBadge = newBadge ?: airingBadge ?: if (isPending) pendingLabel else null
+                    val badgeColor = when {
+                        item.hasNewEpisode -> AtrisColors.SavedEmerald
+                        airingBadge != null -> AtrisColors.AccentCyan
+                        isPending -> AtrisColors.Warning
+                        else -> AtrisColors.AccentCyan
+                    }
+                    val watchedSubtitle = formatWatchedSubtitle(item, isEnglish)
+                        ?: if (isPending) pendingLabel else item.type.name
 
                     val card = remember(item, watchedSubtitle) {
                         MediaCard(
@@ -197,8 +211,8 @@ fun WatchlistScreen(
                     TvPosterCard(
                         item = card,
                         onClick = { onOpenDetails(item.sourceId, item.mediaId, item.type) },
-                        badgeText = newBadge,
-                        badgeColor = if (item.hasNewEpisode) Color(0xFF10B981) else AtrisColors.AccentCyan,
+                        badgeText = displayBadge,
+                        badgeColor = badgeColor,
                         highlightBorder = item.hasNewEpisode
                     )
                 }

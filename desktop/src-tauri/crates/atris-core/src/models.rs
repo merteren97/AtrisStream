@@ -41,6 +41,98 @@ pub enum PlayerEngine {
     Webview,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum AnimeSeason {
+    WINTER,
+    SPRING,
+    SUMMER,
+    FALL,
+}
+
+impl AnimeSeason {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AnimeSeason::WINTER => "WINTER",
+            AnimeSeason::SPRING => "SPRING",
+            AnimeSeason::SUMMER => "SUMMER",
+            AnimeSeason::FALL => "FALL",
+        }
+    }
+
+    pub fn as_lower_str(&self) -> &'static str {
+        match self {
+            AnimeSeason::WINTER => "winter",
+            AnimeSeason::SPRING => "spring",
+            AnimeSeason::SUMMER => "summer",
+            AnimeSeason::FALL => "fall",
+        }
+    }
+
+    pub fn from_month(month: u32) -> Self {
+        match month {
+            1..=3 => AnimeSeason::WINTER,
+            4..=6 => AnimeSeason::SPRING,
+            7..=9 => AnimeSeason::SUMMER,
+            _ => AnimeSeason::FALL,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowsePreset {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub label_key: Option<String>,
+    #[serde(default)]
+    pub media_types: Vec<MediaType>,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseFilter {
+    #[serde(default)]
+    pub preset_id: Option<String>,
+    #[serde(default)]
+    pub genre: Option<String>,
+    #[serde(default)]
+    pub year: Option<i32>,
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalIds {
+    #[serde(default)]
+    pub anilist_id: Option<i64>,
+    #[serde(default)]
+    pub mal_id: Option<i64>,
+    #[serde(default)]
+    pub tmdb_id: Option<i64>,
+    #[serde(default)]
+    pub imdb_id: Option<String>,
+    #[serde(default)]
+    pub livechart_id: Option<i64>,
+}
+
+impl ExternalIds {
+    pub fn is_empty(&self) -> bool {
+        self.anilist_id.is_none()
+            && self.mal_id.is_none()
+            && self.tmdb_id.is_none()
+            && self
+                .imdb_id
+                .as_deref()
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true)
+            && self.livechart_id.is_none()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaCard {
@@ -151,6 +243,10 @@ pub struct MediaDetails {
     pub seasons: Vec<Season>,
     #[serde(default)]
     pub browser_playback_url: Option<String>,
+    #[serde(default)]
+    pub external_ids: Option<ExternalIds>,
+    #[serde(default)]
+    pub alt_titles: Vec<String>,
 }
 
 fn default_stream_quality() -> String {
@@ -360,6 +456,8 @@ pub struct WatchProgress {
     pub updated_at: i64,
     #[serde(default)]
     pub is_completed: bool,
+    #[serde(default)]
+    pub canonical_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -394,6 +492,158 @@ pub struct WatchlistItem {
     pub unwatched_ahead_count: i32,
     #[serde(default)]
     pub last_checked_at: i64,
+    #[serde(default)]
+    pub canonical_id: Option<String>,
+    #[serde(default)]
+    pub external_ids: Option<ExternalIds>,
+    #[serde(default)]
+    pub next_airing_at: Option<i64>,
+    #[serde(default)]
+    pub next_airing_episode: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CanonicalMedia {
+    pub canonical_id: String,
+    pub media_type: MediaType,
+    pub primary_title: String,
+    #[serde(default)]
+    pub alt_titles: Vec<String>,
+    #[serde(default)]
+    pub anilist_id: Option<i64>,
+    #[serde(default)]
+    pub mal_id: Option<i64>,
+    #[serde(default)]
+    pub tmdb_id: Option<i64>,
+    #[serde(default)]
+    pub imdb_id: Option<String>,
+    #[serde(default)]
+    pub livechart_id: Option<i64>,
+    #[serde(default)]
+    pub poster_url: Option<String>,
+    #[serde(default)]
+    pub year: Option<i32>,
+    #[serde(default)]
+    pub preferred_source_id: Option<String>,
+    #[serde(default)]
+    pub preferred_media_id: Option<String>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaSourceLink {
+    pub source_id: String,
+    pub media_id: String,
+    pub canonical_id: String,
+    pub media_type: MediaType,
+    pub source_title: String,
+    pub match_kind: String,
+    #[serde(default)]
+    pub episode_offset: i32,
+    pub linked_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceSwitchCandidate {
+    pub card: MediaCard,
+    pub source_name: String,
+    pub match_score: f64,
+    #[serde(default)]
+    pub is_exact_id_match: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceSwitchResult {
+    pub canonical_id: String,
+    pub new_source_id: String,
+    pub new_media_id: String,
+    pub migrated_progress_count: usize,
+    pub watchlist_updated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnimeScheduleItem {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub english_title: Option<String>,
+    #[serde(default)]
+    pub romaji_title: Option<String>,
+    #[serde(default)]
+    pub native_title: Option<String>,
+    #[serde(default)]
+    pub alt_titles: Vec<String>,
+    #[serde(default)]
+    pub poster_url: Option<String>,
+    #[serde(default)]
+    pub banner_url: Option<String>,
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub season: Option<AnimeSeason>,
+    #[serde(default)]
+    pub season_year: Option<i32>,
+    #[serde(default)]
+    pub episodes: Option<i32>,
+    #[serde(default)]
+    pub next_airing_episode: Option<i32>,
+    #[serde(default)]
+    pub next_airing_at: Option<i64>,
+    #[serde(default)]
+    pub rating: Option<f64>,
+    #[serde(default)]
+    pub popularity: Option<i64>,
+    #[serde(default)]
+    pub studios: Vec<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub external_ids: ExternalIds,
+    pub provider_source: String,
+    #[serde(default)]
+    pub is_in_watchlist: bool,
+    #[serde(default)]
+    pub linked_source_id: Option<String>,
+    #[serde(default)]
+    pub linked_media_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnimeScheduleResponse {
+    #[serde(default)]
+    pub items: Vec<AnimeScheduleItem>,
+    #[serde(default)]
+    pub season: Option<AnimeSeason>,
+    #[serde(default)]
+    pub season_year: Option<i32>,
+    pub provider_used: String,
+    pub cached_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AddScheduleAnimeResult {
+    pub status: String,
+    #[serde(default)]
+    pub canonical_id: Option<String>,
+    #[serde(default)]
+    pub matched_source_id: Option<String>,
+    #[serde(default)]
+    pub matched_media_id: Option<String>,
+    #[serde(default)]
+    pub matched_source_name: Option<String>,
+    #[serde(default)]
+    pub matched_title: Option<String>,
+    #[serde(default)]
+    pub candidates: Vec<SourceSwitchCandidate>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -484,6 +734,10 @@ pub struct SyncPayload {
     pub watchlist: Vec<WatchlistItem>,
     #[serde(default)]
     pub repositories: Vec<SourceRepository>,
+    #[serde(default)]
+    pub canonical_media: Vec<CanonicalMedia>,
+    #[serde(default)]
+    pub media_source_links: Vec<MediaSourceLink>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -542,6 +796,7 @@ mod tests {
             duration_ms: 120_000,
             updated_at: 1_700_000_000_000,
             is_completed: false,
+            canonical_id: None,
         };
         let json = serde_json::to_string(&wp).unwrap();
         assert!(json.contains("\"mediaId\":\"550\""));
@@ -633,5 +888,26 @@ mod tests {
         }"#;
         let payload: SyncPayload = serde_json::from_str(legacy_sync_json).unwrap();
         assert!(payload.repositories.is_empty());
+        assert!(payload.canonical_media.is_empty());
+        assert!(payload.media_source_links.is_empty());
+    }
+
+    #[test]
+    fn anime_season_and_new_models_serialize_cleanly() {
+        assert_eq!(serde_json::to_string(&AnimeSeason::WINTER).unwrap(), "\"WINTER\"");
+        assert_eq!(serde_json::to_string(&AnimeSeason::FALL).unwrap(), "\"FALL\"");
+
+        let preset = BrowsePreset {
+            id: "trending".into(),
+            label: "Trending".into(),
+            label_key: Some("browse.preset.trending".into()),
+            media_types: vec![MediaType::ANIME],
+            is_default: true,
+        };
+        let json = serde_json::to_string(&preset).unwrap();
+        assert!(json.contains("\"labelKey\":\"browse.preset.trending\""));
+        assert!(json.contains("\"isDefault\":true"));
+        let decoded: BrowsePreset = serde_json::from_str(&json).unwrap();
+        assert_eq!(preset, decoded);
     }
 }

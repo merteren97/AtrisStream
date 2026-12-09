@@ -32,10 +32,12 @@ import androidx.compose.ui.unit.dp
 import com.atrishub.atrisstream.R
 import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.ui.theme.AtrisColors
+import com.atrishub.atrisstream.ui.theme.TvChipStyle
 import com.atrishub.atrisstream.ui.theme.TvErrorBanner
 import com.atrishub.atrisstream.ui.theme.TvFilterChip
 import com.atrishub.atrisstream.ui.theme.TvFocusButton
 import com.atrishub.atrisstream.ui.theme.TvPosterCard
+import com.atrishub.atrisstream.ui.theme.TvUnderlineTab
 
 @Composable
 fun BrowseScreen(
@@ -78,17 +80,41 @@ fun BrowseScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = stringResource(titleRes),
-                style = MaterialTheme.typography.headlineMedium
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = stringResource(titleRes),
+                    style = MaterialTheme.typography.headlineMedium
+                )
 
-            if (state.providers.isNotEmpty()) {
+                if (state.mediaType == MediaType.ANIME) {
+                    TvUnderlineTab(
+                        label = stringResource(R.string.browse_tab_discover),
+                        selected = state.activeTab == BrowseTab.DISCOVER,
+                        onClick = { viewModel.selectTab(BrowseTab.DISCOVER) }
+                    )
+                    TvUnderlineTab(
+                        label = stringResource(R.string.browse_tab_seasonal),
+                        selected = state.activeTab == BrowseTab.SEASONAL,
+                        onClick = { viewModel.selectTab(BrowseTab.SEASONAL) }
+                    )
+                    TvUnderlineTab(
+                        label = stringResource(R.string.browse_tab_schedule),
+                        selected = state.activeTab == BrowseTab.SCHEDULE,
+                        onClick = { viewModel.selectTab(BrowseTab.SCHEDULE) }
+                    )
+                }
+            }
+
+            if (state.providers.isNotEmpty() && state.activeTab == BrowseTab.DISCOVER) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(state.providers, key = { it.manifest.id }) { provider ->
                         TvFilterChip(
                             label = provider.manifest.name,
                             selected = provider.manifest.id == state.selectedSourceId,
+                            style = TvChipStyle.SOURCE,
                             onClick = { viewModel.selectSource(provider.manifest.id) }
                         )
                     }
@@ -96,7 +122,48 @@ fun BrowseScreen(
             }
         }
 
+        if (state.activeTab == BrowseTab.DISCOVER && state.presets.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(state.presets, key = { "preset_${it.id}" }) { preset ->
+                    TvFilterChip(
+                        label = presetDisplayLabel(preset),
+                        selected = preset.id == state.selectedPresetId,
+                        onClick = { viewModel.selectPreset(preset.id) }
+                    )
+                }
+            }
+        }
+
         when {
+            state.mediaType == MediaType.ANIME && state.activeTab == BrowseTab.SEASONAL -> {
+                SeasonalAnimeContent(
+                    selectedSeason = state.selectedSeason,
+                    selectedYear = state.selectedSeasonYear,
+                    items = state.seasonalItems,
+                    isLoading = state.isLoadingSeasonal,
+                    error = state.seasonalError,
+                    addingItemId = state.addingScheduleItemId,
+                    onSelectSeason = { season, year -> viewModel.selectSeason(season, year) },
+                    onAddWatchlist = { viewModel.addScheduleItemToWatchlist(it) },
+                    onOpenLinked = onOpenDetails,
+                    onRetry = { viewModel.retry() }
+                )
+            }
+            state.mediaType == MediaType.ANIME && state.activeTab == BrowseTab.SCHEDULE -> {
+                WeeklyScheduleContent(
+                    items = state.scheduleItems,
+                    selectedDayOfWeek = state.selectedDayOfWeek,
+                    onlyWatchlist = state.onlyWatchlistSchedule,
+                    isLoading = state.isLoadingSchedule,
+                    error = state.scheduleError,
+                    addingItemId = state.addingScheduleItemId,
+                    onSelectDay = { viewModel.selectDayOfWeek(it) },
+                    onToggleOnlyWatchlist = { viewModel.toggleOnlyWatchlistSchedule() },
+                    onAddWatchlist = { viewModel.addScheduleItemToWatchlist(it) },
+                    onOpenLinked = onOpenDetails,
+                    onRetry = { viewModel.retry() }
+                )
+            }
             state.providers.isEmpty() && !state.isLoading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(

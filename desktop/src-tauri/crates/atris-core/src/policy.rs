@@ -468,6 +468,10 @@ mod tests {
             has_new_episode: false,
             unwatched_ahead_count: 0,
             last_checked_at: 0,
+            canonical_id: None,
+            external_ids: None,
+            next_airing_at: None,
+            next_airing_episode: None,
         }
     }
 
@@ -484,6 +488,7 @@ mod tests {
             duration_ms: 2_700_000,
             updated_at,
             is_completed: completed,
+            canonical_id: None,
         }
     }
 

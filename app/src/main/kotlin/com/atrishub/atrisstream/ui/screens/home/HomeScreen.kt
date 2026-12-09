@@ -65,6 +65,7 @@ import com.atrishub.atrisstream.core.model.WatchlistItem
 import com.atrishub.atrisstream.util.formatNewEpisodeBadge
 import com.atrishub.atrisstream.util.formatWatchedSubtitle
 import com.atrishub.atrisstream.ui.theme.AtrisColors
+import com.atrishub.atrisstream.ui.theme.TvChipStyle
 import com.atrishub.atrisstream.ui.theme.TvErrorBanner
 import com.atrishub.atrisstream.ui.theme.TvFilterChip
 import com.atrishub.atrisstream.ui.theme.TvFocusButton
@@ -121,6 +122,7 @@ fun HomeScreen(
                             TvFilterChip(
                                 label = provider.manifest.name,
                                 selected = provider.manifest.id == state.selectedSourceId,
+                                style = TvChipStyle.SOURCE,
                                 onClick = { viewModel.selectSource(provider.manifest.id) }
                             )
                         }
@@ -398,7 +400,8 @@ private fun HeroSpotlightBanner(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(AtrisColors.AccentCyan.copy(alpha = 0.2f))
+                        .background(AtrisColors.IceTintBg)
+                        .border(1.dp, AtrisColors.IceTintBorder, RoundedCornerShape(6.dp))
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
@@ -468,7 +471,7 @@ private fun NewEpisodesWatchlistRow(
         Text(
             text = stringResource(R.string.home_new_episodes_watchlist),
             style = MaterialTheme.typography.titleLarge,
-            color = Color(0xFF10B981),
+            color = AtrisColors.SavedEmerald,
             modifier = Modifier.padding(horizontal = 24.dp)
         )
         LazyRow(
@@ -500,7 +503,7 @@ private fun NewEpisodesWatchlistRow(
                     item = card,
                     onClick = { onClick(item) },
                     badgeText = newBadge,
-                    badgeColor = Color(0xFF10B981),
+                    badgeColor = AtrisColors.SavedEmerald,
                     highlightBorder = true
                 )
             }

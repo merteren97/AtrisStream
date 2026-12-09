@@ -9,6 +9,11 @@ var manifest = {
   supportedTypes: ["MOVIE", "TV", "ANIME"],
   languages: ["tr", "en"]
 };
+// Optional manifest.browsePresets example:
+// browsePresets: [
+//   { id: "popular", label: "Popular", mediaTypes: ["MOVIE", "TV"], isDefault: true },
+//   { id: "latest", label: "Latest", mediaTypes: ["MOVIE", "TV"], isDefault: false }
+// ]
 
 function getHome() {
   return JSON.stringify([
@@ -29,7 +34,9 @@ function getHome() {
   ]);
 }
 
-function browse(type, page) {
+// Optional 3rd argument `filterJson` is a JSON string (or null) like:
+// '{"presetId":"popular","genre":"Action","year":2025,"status":null}'
+function browse(type, page, filterJson) {
   return JSON.stringify({
     items: [],
     page: page,

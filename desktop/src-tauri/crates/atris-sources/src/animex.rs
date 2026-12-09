@@ -3,8 +3,8 @@ use crate::http::HttpClient;
 use crate::provider::{MediaProvider, SourceError};
 use async_trait::async_trait;
 use atris_core::{
-    Episode, HomeSection, MediaCard, MediaDetails, MediaType, PagedResult, ProviderManifest,
-    Season, StreamResult,
+    BrowseFilter, BrowsePreset, Episode, ExternalIds, HomeSection, MediaCard, MediaDetails,
+    MediaType, PagedResult, ProviderManifest, Season, StreamResult,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -77,16 +77,75 @@ impl MediaProvider for AnimeXProvider {
         Ok(parse_animex_home(&merged))
     }
 
+    fn get_browse_presets(&self, media_type: MediaType) -> Vec<BrowsePreset> {
+        if media_type != MediaType::ANIME {
+            return Vec::new();
+        }
+        vec![
+            BrowsePreset {
+                id: "trending".into(),
+                label: "Trending".into(),
+                label_key: Some("browse.preset.trending".into()),
+                media_types: vec![MediaType::ANIME],
+                is_default: true,
+            },
+            BrowsePreset {
+                id: "popular".into(),
+                label: "Popular".into(),
+                label_key: Some("browse.preset.popular".into()),
+                media_types: vec![MediaType::ANIME],
+                is_default: false,
+            },
+            BrowsePreset {
+                id: "latest".into(),
+                label: "Latest".into(),
+                label_key: Some("browse.preset.latest".into()),
+                media_types: vec![MediaType::ANIME],
+                is_default: false,
+            },
+            BrowsePreset {
+                id: "top_rated".into(),
+                label: "Top Rated".into(),
+                label_key: Some("browse.preset.topRated".into()),
+                media_types: vec![MediaType::ANIME],
+                is_default: false,
+            },
+            BrowsePreset {
+                id: "airing".into(),
+                label: "Airing".into(),
+                label_key: Some("browse.preset.airing".into()),
+                media_types: vec![MediaType::ANIME],
+                is_default: false,
+            },
+            BrowsePreset {
+                id: "upcoming".into(),
+                label: "Upcoming".into(),
+                label_key: Some("browse.preset.upcoming".into()),
+                media_types: vec![MediaType::ANIME],
+                is_default: false,
+            },
+        ]
+    }
+
     async fn browse(
+        &self,
+        media_type: MediaType,
+        page: u32,
+    ) -> Result<PagedResult<MediaCard>, SourceError> {
+        self.browse_filtered(media_type, page, None).await
+    }
+
+    async fn browse_filtered(
         &self,
         _media_type: MediaType,
         page: u32,
+        filter: Option<BrowseFilter>,
     ) -> Result<PagedResult<MediaCard>, SourceError> {
         const QUERY: &str = r#"
-            query ($page: Int, $perPage: Int) {
+            query ($page: Int, $perPage: Int, $sort: [MediaSort], $status: MediaStatus, $genre: String, $seasonYear: Int) {
                 Page(page: $page, perPage: $perPage) {
                     pageInfo { hasNextPage }
-                    media(type: ANIME, sort: TRENDING_DESC, isAdult: false) {
+                    media(type: ANIME, sort: $sort, status: $status, genre: $genre, seasonYear: $seasonYear, isAdult: false) {
                         id
                         title { english romaji native userPreferred }
                         coverImage { extraLarge large medium }
@@ -97,12 +156,41 @@ impl MediaProvider for AnimeXProvider {
                 }
             }
         "#;
-        self.query_anilist(
-            QUERY,
-            serde_json::json!({ "page": page, "perPage": 24 }),
-            page,
-        )
-        .await
+        let preset = filter
+            .as_ref()
+            .and_then(|f| f.preset_id.as_deref())
+            .unwrap_or("trending");
+        let (sort, status_override) = match preset {
+            "popular" => ("POPULARITY_DESC", None),
+            "latest" => ("START_DATE_DESC", None),
+            "top_rated" => ("SCORE_DESC", None),
+            "airing" => ("POPULARITY_DESC", Some("RELEASING")),
+            "upcoming" => ("POPULARITY_DESC", Some("NOT_YET_RELEASED")),
+            _ => ("TRENDING_DESC", None),
+        };
+        let mut vars = serde_json::Map::new();
+        vars.insert("page".into(), serde_json::json!(page));
+        vars.insert("perPage".into(), serde_json::json!(24));
+        vars.insert("sort".into(), serde_json::json!([sort]));
+        if let Some(st) = status_override.or_else(|| {
+            filter
+                .as_ref()
+                .and_then(|f| f.status.as_deref())
+                .filter(|s| !s.trim().is_empty())
+        }) {
+            vars.insert("status".into(), serde_json::json!(st));
+        }
+        if let Some(genre) = filter
+            .as_ref()
+            .and_then(|f| f.genre.as_deref())
+            .filter(|s| !s.trim().is_empty())
+        {
+            vars.insert("genre".into(), serde_json::json!(genre));
+        }
+        if let Some(year) = filter.as_ref().and_then(|f| f.year) {
+            vars.insert("seasonYear".into(), serde_json::json!(year));
+        }
+        self.query_anilist(QUERY, Value::Object(vars), page).await
     }
 
     async fn search(&self, query: &str, page: u32) -> Result<PagedResult<MediaCard>, SourceError> {
@@ -271,6 +359,18 @@ pub fn parse_animex_details(merged: &Value, id: &str) -> MediaDetails {
         }]
     };
 
+    let anilist_id = int_field(info, &["anilistId", "id"])
+        .or_else(|| int_field(merged, &["anilistId", "id"]))
+        .map(|n| n as i64)
+        .or_else(|| id.parse::<i64>().ok());
+    let mal_id = int_field(info, &["malId", "idMal", "mal_id"]).map(|n| n as i64);
+    let external_ids = ExternalIds {
+        anilist_id,
+        mal_id,
+        ..Default::default()
+    };
+    let alt_titles = extract_alt_titles(info, &title);
+
     MediaDetails {
         id: id.to_string(),
         source_id: SOURCE_ID.to_string(),
@@ -286,6 +386,12 @@ pub fn parse_animex_details(merged: &Value, id: &str) -> MediaDetails {
         runtime_minutes: int_field(info, &["duration"]),
         seasons,
         browser_playback_url: None,
+        external_ids: if external_ids.is_empty() {
+            None
+        } else {
+            Some(external_ids)
+        },
+        alt_titles,
     }
 }
 
@@ -459,6 +565,38 @@ fn extract_title(val: &Value) -> Option<String> {
     str_field(val, &["titleEnglish", "titleRomaji", "name"])
 }
 
+fn extract_alt_titles(val: &Value, primary: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(primary.trim().to_lowercase());
+    let mut push = |s: &str| {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_lowercase()) {
+            out.push(trimmed.to_string());
+        }
+    };
+    if let Some(obj) = val.get("title").and_then(|v| v.as_object()) {
+        for k in ["english", "romaji", "native", "userPreferred", "user_preferred"] {
+            if let Some(s) = obj.get(k).and_then(|v| v.as_str()) {
+                push(s);
+            }
+        }
+    }
+    for k in ["titleEnglish", "titleRomaji", "titleNative"] {
+        if let Some(s) = val.get(k).and_then(|v| v.as_str()) {
+            push(s);
+        }
+    }
+    if let Some(arr) = val.get("synonyms").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                push(s);
+            }
+        }
+    }
+    out
+}
+
 fn extract_image_url(val: &Value, keys: &[&str]) -> Option<String> {
     for k in keys {
         if let Some(field) = val.get(*k) {
@@ -613,5 +751,35 @@ mod tests {
         assert_eq!(paged.items.len(), 1);
         assert_eq!(paged.items[0].id, "154587");
         assert_eq!(paged.items[0].rating, Some(9.1));
+    }
+
+    #[test]
+    fn animex_presets_and_details_external_ids() {
+        let provider = AnimeXProvider::new(HttpClient::new());
+        let presets = provider.get_browse_presets(MediaType::ANIME);
+        let ids: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["trending", "popular", "latest", "top_rated", "airing", "upcoming"]
+        );
+        assert!(provider.get_browse_presets(MediaType::MOVIE).is_empty());
+
+        let details_merged = serde_json::json!({
+            "animeInfo": {
+                "anilistId": 154587,
+                "malId": 52991,
+                "title": {
+                    "english": "Frieren: Beyond Journey's End",
+                    "romaji": "Sousou no Frieren",
+                    "native": "葬送のフリーレン"
+                }
+            }
+        });
+        let details = parse_animex_details(&details_merged, "154587");
+        let ext = details.external_ids.unwrap();
+        assert_eq!(ext.anilist_id, Some(154587));
+        assert_eq!(ext.mal_id, Some(52991));
+        assert!(details.alt_titles.contains(&"Sousou no Frieren".to_string()));
+        assert!(details.alt_titles.contains(&"葬送のフリーレン".to_string()));
     }
 }

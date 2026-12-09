@@ -6,11 +6,16 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.atrishub.atrisstream.core.database.dao.AnimeScheduleCacheDao
+import com.atrishub.atrisstream.core.database.dao.CanonicalMediaDao
 import com.atrishub.atrisstream.core.database.dao.SourceDao
 import com.atrishub.atrisstream.core.database.dao.SourceRepositoryDao
 import com.atrishub.atrisstream.core.database.dao.WatchProgressDao
 import com.atrishub.atrisstream.core.database.dao.WatchlistDao
+import com.atrishub.atrisstream.core.database.entity.AnimeScheduleCacheEntity
+import com.atrishub.atrisstream.core.database.entity.CanonicalMediaEntity
 import com.atrishub.atrisstream.core.database.entity.InstalledSourceEntity
+import com.atrishub.atrisstream.core.database.entity.MediaSourceLinkEntity
 import com.atrishub.atrisstream.core.database.entity.SourceRepositoryEntity
 import com.atrishub.atrisstream.core.database.entity.WatchProgressEntity
 import com.atrishub.atrisstream.core.database.entity.WatchlistEntity
@@ -20,9 +25,12 @@ import com.atrishub.atrisstream.core.database.entity.WatchlistEntity
         InstalledSourceEntity::class,
         SourceRepositoryEntity::class,
         WatchProgressEntity::class,
-        WatchlistEntity::class
+        WatchlistEntity::class,
+        CanonicalMediaEntity::class,
+        MediaSourceLinkEntity::class,
+        AnimeScheduleCacheEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AtrisDatabase : RoomDatabase() {
@@ -30,6 +38,8 @@ abstract class AtrisDatabase : RoomDatabase() {
     abstract fun sourceRepositoryDao(): SourceRepositoryDao
     abstract fun watchProgressDao(): WatchProgressDao
     abstract fun watchlistDao(): WatchlistDao
+    abstract fun canonicalMediaDao(): CanonicalMediaDao
+    abstract fun animeScheduleCacheDao(): AnimeScheduleCacheDao
 
     companion object {
         @Volatile
@@ -114,6 +124,58 @@ abstract class AtrisDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE watch_progress ADD COLUMN canonicalId TEXT")
+                db.execSQL("ALTER TABLE watchlist ADD COLUMN canonicalId TEXT")
+                db.execSQL("ALTER TABLE watchlist ADD COLUMN externalIdsJson TEXT")
+                db.execSQL("ALTER TABLE watchlist ADD COLUMN nextAiringAt INTEGER")
+                db.execSQL("ALTER TABLE watchlist ADD COLUMN nextAiringEpisode INTEGER")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS canonical_media (
+                        canonicalId TEXT NOT NULL PRIMARY KEY,
+                        type TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        altTitlesJson TEXT NOT NULL DEFAULT '[]',
+                        posterUrl TEXT,
+                        year INTEGER,
+                        externalIdsJson TEXT,
+                        createdAt INTEGER NOT NULL DEFAULT 0,
+                        updatedAt INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS media_source_links (
+                        sourceId TEXT NOT NULL,
+                        mediaId TEXT NOT NULL,
+                        canonicalId TEXT NOT NULL,
+                        type TEXT NOT NULL,
+                        title TEXT,
+                        linkedAt INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(sourceId, mediaId)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_media_source_links_canonicalId ON media_source_links(canonicalId)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS anime_schedule_cache (
+                        cacheKey TEXT NOT NULL PRIMARY KEY,
+                        payloadJson TEXT NOT NULL,
+                        provider TEXT NOT NULL DEFAULT 'anilist',
+                        fetchedAt INTEGER NOT NULL DEFAULT 0,
+                        expiresAt INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AtrisDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -121,7 +183,7 @@ abstract class AtrisDatabase : RoomDatabase() {
                     AtrisDatabase::class.java,
                     "atris_stream.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { instance = it }
             }

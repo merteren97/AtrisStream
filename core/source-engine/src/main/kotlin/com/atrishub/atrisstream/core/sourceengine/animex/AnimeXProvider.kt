@@ -1,6 +1,9 @@
 package com.atrishub.atrisstream.core.sourceengine.animex
 
+import com.atrishub.atrisstream.core.model.BrowseFilter
+import com.atrishub.atrisstream.core.model.BrowsePreset
 import com.atrishub.atrisstream.core.model.Episode
+import com.atrishub.atrisstream.core.model.ExternalIds
 import com.atrishub.atrisstream.core.model.HomeSection
 import com.atrishub.atrisstream.core.model.MediaCard
 import com.atrishub.atrisstream.core.model.MediaDetails
@@ -50,6 +53,46 @@ class AnimeXProvider(
     override suspend fun getHome(): List<HomeSection> {
         val body = networkClient.getText("$SITE_URL/home/__data.json", SITE_HEADERS)
         return parseHomeData(body)
+    }
+
+    override fun getBrowsePresets(type: MediaType): List<BrowsePreset> = listOf(
+        BrowsePreset("trending", "Trending", "preset_trending", listOf(MediaType.ANIME), isDefault = true),
+        BrowsePreset("popular", "Popular", "preset_popular", listOf(MediaType.ANIME)),
+        BrowsePreset("latest", "Latest", "preset_latest", listOf(MediaType.ANIME)),
+        BrowsePreset("top_rated", "Top Rated", "preset_top_rated", listOf(MediaType.ANIME)),
+        BrowsePreset("airing", "Airing", "preset_airing", listOf(MediaType.ANIME)),
+        BrowsePreset("upcoming", "Upcoming", "preset_upcoming", listOf(MediaType.ANIME))
+    )
+
+    override suspend fun browseFiltered(
+        type: MediaType,
+        page: Int,
+        filter: BrowseFilter?
+    ): PagedResult<MediaCard> {
+        val safePage = page.coerceAtLeast(1)
+        val preset = filter?.presetId?.lowercase()?.takeIf { it.isNotBlank() }
+            ?: return browse(type, safePage)
+        val sort = when (preset) {
+            "trending" -> "TRENDING_DESC"
+            "popular" -> "POPULARITY_DESC"
+            "latest" -> "UPDATED_AT_DESC"
+            "top_rated" -> "SCORE_DESC"
+            "airing" -> "TRENDING_DESC"
+            "upcoming" -> "POPULARITY_DESC"
+            else -> "POPULARITY_DESC"
+        }
+        val status = when (preset) {
+            "airing" -> "RELEASING"
+            "upcoming" -> "NOT_YET_RELEASED"
+            else -> filter.status
+        }
+        return queryAniListFiltered(
+            page = safePage,
+            sort = sort,
+            status = status,
+            genre = filter.genre,
+            year = filter.year
+        )
     }
 
     override suspend fun browse(type: MediaType, page: Int): PagedResult<MediaCard> {
@@ -283,6 +326,27 @@ class AnimeXProvider(
             emptyList()
         }
 
+        val titleObj = animeObj["title"] as? JsonObject
+        val synonyms = (animeObj["synonyms"] as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+            .orEmpty()
+        val altTitles = (listOfNotNull(
+            titleObj?.str("english"),
+            titleObj?.str("romaji"),
+            titleObj?.str("native"),
+            titleObj?.str("userPreferred")
+        ) + synonyms).filter { it.isNotBlank() && !it.equals(title, ignoreCase = true) }.distinct()
+
+        val anilistId = animeObj.int("anilistId")?.toLong()
+            ?: merged.int("anilistId")?.toLong()
+            ?: resolvedId.toLongOrNull()
+        val malId = animeObj.int("idMal")?.toLong() ?: animeObj.int("malId")?.toLong()
+        val externalIds = if (anilistId != null || malId != null) {
+            ExternalIds(anilistId = anilistId, malId = malId)
+        } else {
+            null
+        }
+
         return MediaDetails(
             id = resolvedId,
             sourceId = SOURCE_ID,
@@ -296,7 +360,9 @@ class AnimeXProvider(
                 ?: animeObj.double("score"),
             genres = genres,
             runtimeMinutes = animeObj.int("duration"),
-            seasons = seasons
+            seasons = seasons,
+            externalIds = externalIds,
+            altTitles = altTitles
         )
     }
 
@@ -315,6 +381,30 @@ class AnimeXProvider(
         val zenData = (merged["zen"] as? JsonObject)?.get("data") as? JsonArray
         val zenFirst = zenData?.firstOrNull() as? JsonObject
         return zenFirst?.str("player_url") ?: merged.str("player_url")
+    }
+
+    private suspend fun queryAniListFiltered(
+        page: Int,
+        sort: String,
+        status: String? = null,
+        genre: String? = null,
+        year: Int? = null
+    ): PagedResult<MediaCard> {
+        val args = mutableListOf("type:ANIME", "sort:$sort")
+        if (!status.isNullOrBlank()) args += "status:$status"
+        if (!genre.isNullOrBlank()) args += "genre:\"${genre.replace("\"", "\\\"")}\""
+        if (year != null) args += "seasonYear:$year"
+        val queryStr = "query(\$page:Int){Page(page:\$page,perPage:24){pageInfo{hasNextPage}media(${args.joinToString(",")}){id title{romaji english}coverImage{large extraLarge}bannerImage averageScore seasonYear}}}"
+        val gql = """{"query":${json.encodeToString(kotlinx.serialization.serializer<String>(), queryStr)},"variables":{"page":$page}}"""
+        val body = networkClient.postText(ANILIST_URL, gql)
+        val root = json.parseToJsonElement(body).jsonObject
+        val pageObj = root["data"]?.jsonObject?.get("Page")?.jsonObject
+            ?: return PagedResult(emptyList(), page, false)
+        val hasNext = pageObj["pageInfo"]?.jsonObject?.get("hasNextPage")?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+        val items = (pageObj["media"] as? JsonArray)
+            ?.mapNotNull { parseAnimeCard(it as? JsonObject) }
+            .orEmpty()
+        return PagedResult(items = items, page = page, hasNextPage = hasNext)
     }
 
     private suspend fun queryAniListCatalog(query: String?, page: Int): PagedResult<MediaCard> {

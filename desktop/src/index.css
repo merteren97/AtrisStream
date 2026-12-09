@@ -1,14 +1,30 @@
 @import "tailwindcss";
 
 @theme {
-  --color-atris-bg: #0B0E14;
-  --color-atris-surface: #141923;
-  --color-atris-card: #1C2331;
-  --color-atris-border: #283347;
+  --color-atris-bg: #08090C;
+  --color-atris-surface: #0B0C10;
+  --color-atris-card: #111318;
+  --color-atris-elevated: #171A21;
+  --color-atris-active: #1F242E;
+  --color-atris-border: rgba(255, 255, 255, 0.08);
   --color-atris-cyan: #38BDF8;
   --color-atris-indigo: #818CF8;
   --color-atris-text: #F8FAFC;
-  --color-atris-muted: #94A3B8;
+  --color-atris-muted: #8B95A7;
+}
+
+:root {
+  --bg-canvas: #08090C;
+  --bg-surface: #0B0C10;
+  --bg-surface-2: #111318;
+  --bg-surface-3: #171A21;
+  --bg-surface-active: #1F242E;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text-primary: #F8FAFC;
+  --text-muted: #8B95A7;
+  --accent-ice: #38BDF8;
+  --accent-indigo: #818CF8;
 }
 
 @layer base {
@@ -18,8 +34,8 @@
     height: 100%;
     margin: 0;
     padding: 0;
-    background-color: #0B0E14;
-    color: #F8FAFC;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
     font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     overscroll-behavior: none;
   }
@@ -51,16 +67,38 @@
   }
 
   ::-webkit-scrollbar-track {
-    background: #0B0E14;
+    background: #08090C;
   }
 
   ::-webkit-scrollbar-thumb {
-    background: #283347;
+    background: rgba(255, 255, 255, 0.14);
     border-radius: 9999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
     background: #38BDF8;
+  }
+}
+
+@layer components {
+  .btn-obsidian-primary {
+    @apply rounded-[10px] bg-[#F8FAFC] text-[#090B10] font-semibold shadow-[0_4px_18px_rgba(248,250,252,0.16),inset_0_1px_0_#ffffff] transition-all hover:bg-white active:scale-[0.98] disabled:opacity-50;
+  }
+
+  .btn-obsidian-glass {
+    @apply rounded-[10px] border border-white/[0.11] bg-white/[0.055] text-[#F8FAFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.09)] transition-all hover:border-white/[0.18] hover:bg-white/[0.10] active:scale-[0.98] disabled:opacity-50;
+  }
+
+  .btn-obsidian-saved {
+    @apply rounded-[10px] border border-emerald-400/[0.28] bg-emerald-400/[0.12] text-emerald-300 shadow-[inset_0_1px_0_rgba(110,231,183,0.16)] transition-all hover:bg-emerald-400/[0.18] active:scale-[0.98] disabled:opacity-50;
+  }
+
+  .btn-obsidian-ice {
+    @apply rounded-[9px] border border-[#38BDF8]/[0.36] bg-[#38BDF8]/[0.13] text-[#E0F2FE] shadow-[inset_0_1px_0_rgba(186,230,253,0.18)] transition-all hover:bg-[#38BDF8]/[0.19] active:scale-[0.98] disabled:opacity-50;
+  }
+
+  .btn-obsidian-chip {
+    @apply rounded-[9px] border border-white/[0.08] bg-[#111318] text-[#8B95A7] transition-all hover:border-white/[0.16] hover:bg-[#171A21] hover:text-[#F8FAFC] active:scale-[0.98] disabled:opacity-50;
   }
 }
 

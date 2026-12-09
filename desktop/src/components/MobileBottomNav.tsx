@@ -29,7 +29,7 @@ export function MobileBottomNav() {
     route === "details";
 
   return (
-    <nav className="safe-bottom shrink-0 border-t border-white/10 bg-[#0B0E14]/92 backdrop-blur-xl">
+    <nav className="safe-bottom shrink-0 border-t border-white/[0.08] bg-[#08090C]/92 backdrop-blur-xl">
       <div className="grid grid-cols-5 px-1 py-1">
         {items.map((item) => {
           const Icon = item.icon;
@@ -40,21 +40,17 @@ export function MobileBottomNav() {
               key={item.id}
               type="button"
               onClick={() => navigate(item.id)}
-              className={`flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl px-1 py-1 text-[11px] font-medium transition-all ${
+              className={`flex min-h-[50px] flex-col items-center justify-center gap-1 rounded-xl border px-1.5 py-1.5 text-[11px] font-medium transition-all duration-200 ${
                 active
-                  ? "text-[#38BDF8]"
-                  : "text-[#94A3B8] active:text-[#F8FAFC]"
+                  ? "border-white/[0.14] bg-white/[0.08] text-[#F8FAFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
+                  : "border-transparent bg-transparent text-[#8B95A7] active:text-[#F8FAFC]"
               }`}
             >
-              <span
-                className={`flex h-7 w-12 items-center justify-center rounded-full transition-all duration-200 ${
-                  active
-                    ? "bg-[#38BDF8]/20 text-[#38BDF8] shadow-[0_0_12px_rgba(56,189,248,0.25)]"
-                    : "bg-transparent"
+              <Icon
+                className={`h-4 w-4 shrink-0 ${
+                  active ? "stroke-[2.3] text-[#38BDF8]" : ""
                 }`}
-              >
-                <Icon className={`h-4 w-4 ${active ? "stroke-[2.3]" : ""}`} />
-              </span>
+              />
               <span className="max-w-full truncate leading-none">
                 {item.label}
               </span>

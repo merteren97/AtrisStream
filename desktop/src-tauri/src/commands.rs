@@ -4,10 +4,12 @@ use crate::{
     updater::{UpdateAsset, UpdateCheckResult, UpdateInstallOutcome},
 };
 use atris_core::{
-    AppPreferences, DiscoveredDevice, Episode, HomeSection, InstalledSource, MediaCard,
-    MediaDetails, MediaType, PagedResult, PairedDevice, SourceHealthResult, SourceRepositoryView,
-    SourceSearchResult, StreamResult, SubtitleAppearance, SubtitleFormat, SubtitleTrack,
-    SyncPayload, SyncSummary, WatchProgress, WatchProgressPolicy, WatchlistItem,
+    AddScheduleAnimeResult, AnimeScheduleItem, AnimeScheduleResponse, AnimeSeason, AppPreferences,
+    BrowseFilter, BrowsePreset, DiscoveredDevice, Episode, ExternalIds, HomeSection,
+    InstalledSource, MediaCard, MediaDetails, MediaSourceLink, MediaType, PagedResult,
+    PairedDevice, SourceHealthResult, SourceRepositoryView, SourceSearchResult,
+    SourceSwitchCandidate, SourceSwitchResult, StreamResult, SubtitleAppearance, SubtitleFormat,
+    SubtitleTrack, SyncPayload, SyncSummary, WatchProgress, WatchProgressPolicy, WatchlistItem,
     WatchlistTrackingPolicy,
 };
 use atris_sync::{DeviceSyncOutcome, LocalSyncServerInfo};
@@ -95,15 +97,154 @@ pub async fn get_home(
 }
 
 #[tauri::command]
+pub async fn get_browse_presets(
+    state: State<'_, AppState>,
+    source_id: String,
+    media_type: MediaType,
+) -> Result<Vec<BrowsePreset>, String> {
+    state
+        .sources
+        .get_browse_presets(&source_id, media_type)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn browse_media(
     state: State<'_, AppState>,
     source_id: String,
     media_type: MediaType,
     page: u32,
+    filter: Option<BrowseFilter>,
 ) -> Result<PagedResult<MediaCard>, String> {
     state
         .sources
-        .browse(&source_id, media_type, page)
+        .browse(&source_id, media_type, page, filter)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn search_source_switch_candidates(
+    state: State<'_, AppState>,
+    current_source_id: String,
+    media_id: String,
+    media_type: MediaType,
+    title: String,
+    alt_titles: Option<Vec<String>>,
+    year: Option<i32>,
+    external_ids: Option<ExternalIds>,
+) -> Result<Vec<SourceSwitchCandidate>, String> {
+    state
+        .sources
+        .search_source_switch_candidates(
+            &current_source_id,
+            &media_id,
+            media_type,
+            &title,
+            alt_titles.unwrap_or_default(),
+            year,
+            external_ids,
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn switch_media_source(
+    state: State<'_, AppState>,
+    old_source_id: String,
+    old_media_id: String,
+    new_source_id: String,
+    new_media_id: String,
+    media_type: MediaType,
+    title: String,
+    poster_url: Option<String>,
+    year: Option<i32>,
+    external_ids: Option<ExternalIds>,
+    alt_titles: Option<Vec<String>>,
+) -> Result<SourceSwitchResult, String> {
+    state
+        .storage
+        .switch_media_source(
+            &old_source_id,
+            &old_media_id,
+            &new_source_id,
+            &new_media_id,
+            media_type,
+            &title,
+            poster_url.as_deref(),
+            year,
+            external_ids.as_ref(),
+            &alt_titles.unwrap_or_default(),
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_media_source_links(
+    state: State<'_, AppState>,
+    source_id: String,
+    media_id: String,
+) -> Result<Vec<MediaSourceLink>, String> {
+    state
+        .storage
+        .get_media_source_links(&source_id, &media_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_seasonal_anime(
+    state: State<'_, AppState>,
+    season: AnimeSeason,
+    year: i32,
+    force_refresh: Option<bool>,
+) -> Result<AnimeScheduleResponse, String> {
+    state
+        .sources
+        .get_seasonal_anime(season, year, force_refresh.unwrap_or(false))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_weekly_anime_schedule(
+    state: State<'_, AppState>,
+    force_refresh: Option<bool>,
+) -> Result<AnimeScheduleResponse, String> {
+    state
+        .sources
+        .get_weekly_anime_schedule(force_refresh.unwrap_or(false))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn add_schedule_anime_to_watchlist(
+    state: State<'_, AppState>,
+    item: AnimeScheduleItem,
+    preferred_source_id: Option<String>,
+) -> Result<AddScheduleAnimeResult, String> {
+    state
+        .sources
+        .add_schedule_anime_to_watchlist(item, preferred_source_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn link_schedule_anime_candidate(
+    state: State<'_, AppState>,
+    item: AnimeScheduleItem,
+    source_id: String,
+    media_id: String,
+    matched_title: Option<String>,
+) -> Result<AddScheduleAnimeResult, String> {
+    state
+        .sources
+        .link_schedule_anime_candidate(item, source_id, media_id, matched_title)
         .await
         .map_err(|e| e.to_string())
 }

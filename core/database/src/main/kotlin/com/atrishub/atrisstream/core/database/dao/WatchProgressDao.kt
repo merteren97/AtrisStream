@@ -45,6 +45,15 @@ interface WatchProgressDao {
     @Query("SELECT * FROM watch_progress WHERE sourceId = :sourceId AND mediaId = :mediaId ORDER BY updatedAt DESC")
     suspend fun getAllProgressForMedia(sourceId: String, mediaId: String): List<WatchProgressEntity>
 
+    @Query("SELECT * FROM watch_progress WHERE canonicalId = :canonicalId ORDER BY updatedAt DESC")
+    suspend fun getAllProgressForCanonical(canonicalId: String): List<WatchProgressEntity>
+
+    @Query("UPDATE watch_progress SET canonicalId = :canonicalId WHERE sourceId = :sourceId AND mediaId = :mediaId")
+    suspend fun backfillCanonicalId(sourceId: String, mediaId: String, canonicalId: String)
+
+    @Query("UPDATE watch_progress SET canonicalId = :targetCanonicalId WHERE canonicalId = :oldCanonicalId")
+    suspend fun reassignCanonicalId(oldCanonicalId: String, targetCanonicalId: String)
+
     @Query("UPDATE watch_progress SET isCompleted = 1, updatedAt = :updatedAt WHERE keyId = :keyId")
     suspend fun markCompleted(keyId: String, updatedAt: Long)
 

@@ -102,7 +102,7 @@ export function SettingsPage() {
       </div>
 
       {/* Video Player Engine */}
-      <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-4 sm:p-5">
+      <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-4 sm:p-5">
         {!mobileOS && (
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -115,10 +115,10 @@ export function SettingsPage() {
 
               {capabilities && (
                 <span
-                  className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                  className={`rounded-[8px] px-3 py-1 text-xs font-semibold ${
                     capabilities.libmpvAvailable
-                      ? "bg-emerald-500/15 text-emerald-400"
-                      : "bg-amber-500/15 text-amber-300"
+                      ? "border border-emerald-400/[0.28] bg-emerald-400/[0.12] text-emerald-300"
+                      : "border border-amber-500/30 bg-amber-500/15 text-amber-300"
                   }`}
                 >
                   {capabilities.libmpvAvailable
@@ -137,8 +137,8 @@ export function SettingsPage() {
                     onClick={() => updatePrefs({ playerEngine: engine })}
                     className={`min-h-[44px] rounded-xl border p-4 text-left transition-all ${
                       active
-                        ? "border-[#38BDF8] bg-[#38BDF8]/10"
-                        : "border-[#283347] bg-[#1C2331] hover:border-[#38BDF8]/50"
+                        ? "border-[#38BDF8]/[0.36] bg-[#38BDF8]/[0.11] shadow-[inset_0_1px_0_rgba(186,230,253,0.16)]"
+                        : "border-white/[0.08] bg-[#171A21] hover:border-white/[0.16]"
                     }`}
                   >
                     <p className="text-sm font-semibold text-[#F8FAFC]">
@@ -159,14 +159,14 @@ export function SettingsPage() {
             )}
 
             {/* Hardware Decoding */}
-            <div className="flex items-center justify-between gap-4 border-t border-[#283347] pt-4">
+            <div className="flex items-center justify-between gap-4 border-t border-white/[0.08] pt-4">
               <div className="flex items-center gap-3">
                 <Cpu className="h-5 w-5 text-[#818CF8]" />
                 <div>
                   <p className="text-sm font-medium text-[#F8FAFC]">
                     {t.settings.hardwareDecoding}
                   </p>
-                  <p className="text-xs text-[#94A3B8]">
+                  <p className="text-xs text-[#8B95A7]">
                     {t.settings.hardwareDecodingDesc}
                   </p>
                 </div>
@@ -176,7 +176,7 @@ export function SettingsPage() {
                   updatePrefs({ hardwareDecoding: !prefs.hardwareDecoding })
                 }
                 className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-                  prefs.hardwareDecoding ? "bg-[#38BDF8]" : "bg-[#283347]"
+                  prefs.hardwareDecoding ? "bg-[#38BDF8]" : "bg-[#1F242E] ring-1 ring-white/[0.10]"
                 }`}
               >
                 <span
@@ -192,7 +192,7 @@ export function SettingsPage() {
         {/* Preferred Quality */}
         <div
           className={`flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between ${
-            !mobileOS ? "border-t border-[#283347] pt-4" : ""
+            !mobileOS ? "border-t border-white/[0.08] pt-4" : ""
           }`}
         >
           <span className="text-sm font-medium text-[#F8FAFC]">
@@ -201,7 +201,7 @@ export function SettingsPage() {
           <select
             value={prefs.preferredQuality}
             onChange={(e) => updatePrefs({ preferredQuality: e.target.value })}
-            className="min-h-[44px] w-full rounded-xl border border-[#283347] bg-[#0B0E14] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8] sm:w-auto"
+            className="min-h-[44px] w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8]/60 sm:w-auto"
           >
             <option value="Auto">Auto</option>
             <option value="1080p">1080p</option>
@@ -212,7 +212,7 @@ export function SettingsPage() {
       </section>
 
       {/* Subtitles */}
-      <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5">
+      <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5">
         <div className="flex items-center gap-2">
           <Subtitles className="h-5 w-5 text-[#38BDF8]" />
           <h2 className="text-base font-semibold text-[#F8FAFC]">
@@ -229,7 +229,7 @@ export function SettingsPage() {
             onChange={(e) =>
               updatePrefs({ preferredSubtitleLang: e.target.value })
             }
-            className="rounded-xl border border-[#283347] bg-[#0B0E14] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8]"
+            className="rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8]/60"
           >
             <option value="tr">Türkçe (tr)</option>
             <option value="en">English (en)</option>
@@ -272,7 +272,7 @@ export function SettingsPage() {
                 },
               });
             }}
-            className="h-8 w-14 cursor-pointer rounded border border-[#283347] bg-transparent"
+            className="h-8 w-14 cursor-pointer rounded border border-white/[0.12] bg-transparent"
           />
         </div>
 
@@ -300,7 +300,7 @@ export function SettingsPage() {
       </section>
 
       {/* Primary Sources */}
-      <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5">
+      <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <Layers className="h-5 w-5 text-[#38BDF8]" />
@@ -308,10 +308,10 @@ export function SettingsPage() {
               {t.settings.primarySources}
             </h2>
           </div>
-          <p className="text-xs text-[#94A3B8]">{t.settings.primarySourcesDesc}</p>
+          <p className="text-xs text-[#8B95A7]">{t.settings.primarySourcesDesc}</p>
         </div>
 
-        <div className="space-y-3 border-t border-[#283347] pt-4">
+        <div className="space-y-3 border-t border-white/[0.08] pt-4">
           {/* Movies */}
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
             <span className="text-sm font-medium text-[#F8FAFC]">
@@ -323,7 +323,7 @@ export function SettingsPage() {
               onChange={(e) =>
                 updatePrefs({ primaryMovieSourceId: e.target.value || null })
               }
-              className="min-h-[44px] w-full rounded-xl border border-[#283347] bg-[#0B0E14] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8] disabled:opacity-50 sm:w-auto sm:min-w-[200px]"
+              className="min-h-[44px] w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8]/60 disabled:opacity-50 sm:w-auto sm:min-w-[200px]"
             >
               {movieSources.length === 0 ? (
                 <option value="">{t.settings.noSourcesForType}</option>
@@ -348,7 +348,7 @@ export function SettingsPage() {
               onChange={(e) =>
                 updatePrefs({ primaryTvSourceId: e.target.value || null })
               }
-              className="min-h-[44px] w-full rounded-xl border border-[#283347] bg-[#0B0E14] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8] disabled:opacity-50 sm:w-auto sm:min-w-[200px]"
+              className="min-h-[44px] w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8]/60 disabled:opacity-50 sm:w-auto sm:min-w-[200px]"
             >
               {tvSources.length === 0 ? (
                 <option value="">{t.settings.noSourcesForType}</option>
@@ -373,7 +373,7 @@ export function SettingsPage() {
               onChange={(e) =>
                 updatePrefs({ primaryAnimeSourceId: e.target.value || null })
               }
-              className="min-h-[44px] w-full rounded-xl border border-[#283347] bg-[#0B0E14] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8] disabled:opacity-50 sm:w-auto sm:min-w-[200px]"
+              className="min-h-[44px] w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8]/60 disabled:opacity-50 sm:w-auto sm:min-w-[200px]"
             >
               {animeSources.length === 0 ? (
                 <option value="">{t.settings.noSourcesForType}</option>
@@ -390,7 +390,7 @@ export function SettingsPage() {
       </section>
 
       {/* Watchlist New Episode Tracking */}
-      <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5">
+      <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5">
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-start gap-3">
             <BellRing className="mt-0.5 h-5 w-5 shrink-0 text-[#818CF8]" />
@@ -401,7 +401,7 @@ export function SettingsPage() {
               <p className="mt-0.5 text-sm font-medium text-[#F8FAFC]">
                 {t.settings.trackSeriesNewEpisodes}
               </p>
-              <p className="mt-0.5 text-xs text-[#94A3B8]">
+              <p className="mt-0.5 text-xs text-[#8B95A7]">
                 {t.settings.trackSeriesNewEpisodesDesc}
               </p>
             </div>
@@ -413,7 +413,7 @@ export function SettingsPage() {
               })
             }
             className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-              (prefs.trackSeriesNewEpisodes ?? true) ? "bg-[#38BDF8]" : "bg-[#283347]"
+              (prefs.trackSeriesNewEpisodes ?? true) ? "bg-[#38BDF8]" : "bg-[#1F242E] ring-1 ring-white/[0.10]"
             }`}
           >
             <span
@@ -426,7 +426,7 @@ export function SettingsPage() {
       </section>
 
       {/* Software Updates & LAN TV Relay */}
-      <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5">
+      <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <Sparkles className="h-5 w-5 text-[#38BDF8]" />
@@ -434,7 +434,7 @@ export function SettingsPage() {
               <h2 className="text-base font-semibold text-[#F8FAFC]">
                 {t.updates.title}
               </h2>
-              <p className="text-xs text-[#94A3B8]">
+              <p className="text-xs text-[#8B95A7]">
                 {t.updates.currentVersion}:{" "}
                 <span className="font-semibold text-[#F8FAFC]">
                   v{updateInfo?.currentVersion || appVersion}
@@ -445,25 +445,25 @@ export function SettingsPage() {
 
           <div className="flex items-center gap-2">
             {updateStatus === "up_to_date" && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-400">
+              <span className="inline-flex items-center gap-1 rounded-[8px] border border-emerald-400/[0.28] bg-emerald-400/[0.12] px-3 py-1 text-xs font-medium text-emerald-300">
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 {t.updates.upToDate}
               </span>
             )}
             {updateInfo?.updateAvailable && (
-              <span className="rounded-full bg-[#38BDF8]/15 px-3 py-1 text-xs font-semibold text-[#38BDF8]">
+              <span className="rounded-[8px] border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.12] px-3 py-1 text-xs font-semibold text-[#38BDF8]">
                 v{updateInfo.latestVersion} · {t.updates.availableBadge}
               </span>
             )}
             <button
               onClick={() => void checkForUpdates(true)}
               disabled={updateStatus === "checking"}
-              className="inline-flex items-center gap-2 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-3.5 py-2 text-xs font-semibold text-[#38BDF8] transition-colors hover:bg-[#38BDF8]/20 disabled:opacity-50"
+              className="btn-obsidian-glass inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold"
             >
               {updateStatus === "checking" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#38BDF8]" />
               ) : (
-                <RefreshCw className="h-3.5 w-3.5" />
+                <RefreshCw className="h-3.5 w-3.5 text-[#38BDF8]" />
               )}
               <span>
                 {updateStatus === "checking"
@@ -475,17 +475,17 @@ export function SettingsPage() {
         </div>
 
         {/* Auto-check toggle */}
-        <div className="flex items-center justify-between border-t border-[#283347] pt-4">
+        <div className="flex items-center justify-between border-t border-white/[0.08] pt-4">
           <div>
             <p className="text-sm font-medium text-[#F8FAFC]">
               {t.updates.autoCheck}
             </p>
-            <p className="text-xs text-[#94A3B8]">{t.updates.autoCheckDesc}</p>
+            <p className="text-xs text-[#8B95A7]">{t.updates.autoCheckDesc}</p>
           </div>
           <button
             onClick={() => setAutoCheckUpdates(!autoCheckUpdates)}
             className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-              autoCheckUpdates ? "bg-[#38BDF8]" : "bg-[#283347]"
+              autoCheckUpdates ? "bg-[#38BDF8]" : "bg-[#1F242E] ring-1 ring-white/[0.10]"
             }`}
           >
             <span
@@ -498,7 +498,7 @@ export function SettingsPage() {
 
         {/* Inline update callout */}
         {updateInfo?.updateAvailable && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#38BDF8]/30 bg-[#38BDF8]/10 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.09] p-3.5">
             <div className="space-y-0.5">
               <p className="text-sm font-semibold text-[#F8FAFC]">
                 {t.updates.availableTitle}: v{updateInfo.latestVersion}
@@ -512,14 +512,14 @@ export function SettingsPage() {
             <div className="flex items-center gap-2">
               <button
                 onClick={openModal}
-                className="rounded-xl border border-[#283347] bg-[#1C2331] px-3 py-1.5 text-xs font-medium text-[#F8FAFC] hover:border-[#38BDF8]/50"
+                className="btn-obsidian-glass px-3 py-1.5 text-xs font-medium"
               >
                 {t.updates.releaseNotes}
               </button>
               {mobileOS ? (
                 <button
                   onClick={openModal}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#38BDF8] px-3.5 py-1.5 text-xs font-semibold text-[#0B0E14]"
+                  className="btn-obsidian-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs"
                 >
                   <Download className="h-3.5 w-3.5" />
                   <span>{t.updates.availableBadge}</span>
@@ -528,7 +528,7 @@ export function SettingsPage() {
                 <button
                   onClick={() => void installUpdate()}
                   disabled={!updateInfo.desktopAsset}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#38BDF8] px-3.5 py-1.5 text-xs font-semibold text-[#0B0E14] disabled:opacity-50"
+                  className="btn-obsidian-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs"
                 >
                   <Download className="h-3.5 w-3.5" />
                   <span>{t.updates.installBtn}</span>
@@ -547,16 +547,16 @@ export function SettingsPage() {
 
         {/* LAN TV APK Update Relay */}
         {!mobileOS && (
-        <div className="space-y-3 border-t border-[#283347] pt-4">
+        <div className="space-y-3 border-t border-white/[0.08] pt-4">
           <div>
             <h3 className="text-sm font-semibold text-[#F8FAFC]">
               {t.updates.tvPushTitle}
             </h3>
-            <p className="text-xs text-[#94A3B8]">{t.updates.tvPushDesc}</p>
+            <p className="text-xs text-[#8B95A7]">{t.updates.tvPushDesc}</p>
           </div>
 
           {pairedDevices.length === 0 ? (
-            <p className="text-xs text-[#94A3B8]">{t.updates.noPairedTvs}</p>
+            <p className="text-xs text-[#8B95A7]">{t.updates.noPairedTvs}</p>
           ) : (
             <div className="space-y-2">
               {pairedDevices.map((dev) => {
@@ -565,13 +565,13 @@ export function SettingsPage() {
                 return (
                   <div
                     key={dev.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2.5"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2.5"
                   >
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-[#F8FAFC]">
                         {dev.name}
                       </p>
-                      <p className="text-xs text-[#94A3B8]">
+                      <p className="text-xs text-[#8B95A7]">
                         {dev.host}:{dev.port}
                       </p>
                       {push?.state === "success" && (
@@ -590,7 +590,7 @@ export function SettingsPage() {
                       <button
                         onClick={() => void pushToTv(dev.id)}
                         disabled={isPushing}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#818CF8]/40 bg-[#818CF8]/15 px-3 py-1.5 text-xs font-semibold text-[#C7D2FE] hover:bg-[#818CF8]/25 disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 rounded-[10px] border border-[#818CF8]/40 bg-[#818CF8]/15 px-3 py-1.5 text-xs font-semibold text-[#C7D2FE] hover:bg-[#818CF8]/25 disabled:opacity-50"
                       >
                         {isPushing ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -614,7 +614,7 @@ export function SettingsPage() {
       </section>
 
       {/* UI Language */}
-      <section className="flex items-center justify-between rounded-2xl border border-[#283347] bg-[#141923] p-5">
+      <section className="flex items-center justify-between rounded-2xl border border-white/[0.08] bg-[#111318] p-5">
         <div className="flex items-center gap-2.5">
           <Globe className="h-5 w-5 text-[#818CF8]" />
           <span className="text-base font-semibold text-[#F8FAFC]">
@@ -626,7 +626,7 @@ export function SettingsPage() {
           onChange={(e) =>
             updatePrefs({ language: e.target.value as "tr" | "en" })
           }
-          className="rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8]"
+          className="rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8]/60"
         >
           <option value="tr">Türkçe</option>
           <option value="en">English</option>

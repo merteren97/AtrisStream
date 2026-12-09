@@ -2,8 +2,9 @@ use crate::http::HttpClient;
 use crate::provider::{MediaProvider, SourceError};
 use async_trait::async_trait;
 use atris_core::{
-    Episode, HomeSection, MediaCard, MediaDetails, MediaType, PagedResult, ProviderManifest,
-    Season, StreamFormat, StreamResult, StreamSource, SubtitleFormat, SubtitleTrack,
+    BrowseFilter, BrowsePreset, Episode, HomeSection, MediaCard, MediaDetails, MediaType,
+    PagedResult, ProviderManifest, Season, StreamFormat, StreamResult, StreamSource,
+    SubtitleFormat, SubtitleTrack,
 };
 use regex::Regex;
 use scraper::{ElementRef, Html, Selector};
@@ -11,6 +12,29 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EndpointValue {
+    Url(String),
+    Map(HashMap<String, String>),
+}
+
+impl EndpointValue {
+    pub fn as_url(&self) -> Option<&str> {
+        match self {
+            EndpointValue::Url(s) => Some(s.as_str()),
+            EndpointValue::Map(_) => None,
+        }
+    }
+
+    pub fn as_map(&self) -> Option<&HashMap<String, String>> {
+        match self {
+            EndpointValue::Map(m) => Some(m),
+            EndpointValue::Url(_) => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,9 +53,11 @@ pub struct JsonSourceManifestConfig {
     #[serde(default)]
     pub headers: HashMap<String, String>,
     #[serde(default)]
-    pub endpoints: HashMap<String, String>,
+    pub endpoints: HashMap<String, EndpointValue>,
     #[serde(default)]
     pub selectors: HashMap<String, String>,
+    #[serde(default)]
+    pub browse_presets: Vec<BrowsePreset>,
 }
 
 fn default_version() -> String {
@@ -127,16 +153,25 @@ impl JsonManifestProvider {
         }
     }
 
+    fn endpoint_url(&self, key: &str) -> Option<&str> {
+        self.config.endpoints.get(key).and_then(EndpointValue::as_url)
+    }
+
+    fn preset_endpoint_url(&self, preset_id: &str) -> Option<&str> {
+        self.config
+            .endpoints
+            .get("presets")
+            .and_then(EndpointValue::as_map)
+            .and_then(|m| m.get(preset_id))
+            .map(String::as_str)
+            .or_else(|| self.endpoint_url(&format!("preset_{preset_id}")))
+    }
+
     fn build_details_url(&self, id: &str) -> String {
         if id.starts_with("http://") || id.starts_with("https://") {
             return id.to_string();
         }
-        let template = self
-            .config
-            .endpoints
-            .get("details")
-            .map(|s| s.as_str())
-            .unwrap_or("/title/{id}");
+        let template = self.endpoint_url("details").unwrap_or("/title/{id}");
         self.resolve_url(&template.replace("{id}", id))
     }
 
@@ -242,13 +277,17 @@ impl MediaProvider for JsonManifestProvider {
         &self.manifest
     }
 
+    fn get_browse_presets(&self, media_type: MediaType) -> Vec<BrowsePreset> {
+        self.config
+            .browse_presets
+            .iter()
+            .filter(|p| p.media_types.is_empty() || p.media_types.contains(&media_type))
+            .cloned()
+            .collect()
+    }
+
     async fn get_home(&self) -> Result<Vec<HomeSection>, SourceError> {
-        let home_path = self
-            .config
-            .endpoints
-            .get("home")
-            .map(String::as_str)
-            .unwrap_or("/");
+        let home_path = self.endpoint_url("home").unwrap_or("/");
         let url = self.resolve_url(home_path);
         let html = (self.fetch_text)(url, self.config.headers.clone()).await?;
         let doc = Html::parse_document(&html);
@@ -304,21 +343,47 @@ impl MediaProvider for JsonManifestProvider {
         media_type: MediaType,
         page: u32,
     ) -> Result<PagedResult<MediaCard>, SourceError> {
+        self.browse_filtered(media_type, page, None).await
+    }
+
+    async fn browse_filtered(
+        &self,
+        media_type: MediaType,
+        page: u32,
+        filter: Option<BrowseFilter>,
+    ) -> Result<PagedResult<MediaCard>, SourceError> {
         let endpoint_key = match media_type {
             MediaType::MOVIE => "browseMovie",
             MediaType::TV => "browseTv",
             MediaType::ANIME => "browseAnime",
             MediaType::LIVE => "browseLive",
         };
-        let template = self
-            .config
-            .endpoints
-            .get(endpoint_key)
-            .or_else(|| self.config.endpoints.get("browse"))
-            .or_else(|| self.config.endpoints.get("home"))
-            .map(String::as_str)
+        let preset_template = filter
+            .as_ref()
+            .and_then(|f| f.preset_id.as_deref())
+            .and_then(|pid| self.preset_endpoint_url(pid));
+        let template = preset_template
+            .or_else(|| self.endpoint_url(endpoint_key))
+            .or_else(|| self.endpoint_url("browse"))
+            .or_else(|| self.endpoint_url("home"))
             .unwrap_or("/");
-        let path = template.replace("{page}", &page.to_string());
+        let path = template
+            .replace("{page}", &page.to_string())
+            .replace(
+                "{genre}",
+                filter
+                    .as_ref()
+                    .and_then(|f| f.genre.as_deref())
+                    .unwrap_or(""),
+            )
+            .replace(
+                "{year}",
+                &filter
+                    .as_ref()
+                    .and_then(|f| f.year)
+                    .map(|y| y.to_string())
+                    .unwrap_or_default(),
+            );
         let url = self.resolve_url(&path);
         let html = (self.fetch_text)(url, self.config.headers.clone()).await?;
         let doc = Html::parse_document(&html);
@@ -344,7 +409,7 @@ impl MediaProvider for JsonManifestProvider {
     }
 
     async fn search(&self, query: &str, page: u32) -> Result<PagedResult<MediaCard>, SourceError> {
-        let Some(template) = self.config.endpoints.get("search") else {
+        let Some(template) = self.endpoint_url("search") else {
             return Ok(PagedResult {
                 items: Vec::new(),
                 page,
@@ -477,16 +542,13 @@ impl MediaProvider for JsonManifestProvider {
             runtime_minutes: None,
             seasons,
             browser_playback_url: None,
+            external_ids: None,
+            alt_titles: Vec::new(),
         })
     }
 
     async fn get_episodes(&self, id: &str, season: i32) -> Result<Vec<Episode>, SourceError> {
-        let url = match self
-            .config
-            .endpoints
-            .get("episodes")
-            .filter(|s| !s.trim().is_empty())
-        {
+        let url = match self.endpoint_url("episodes").filter(|s| !s.trim().is_empty()) {
             Some(tpl) => {
                 self.resolve_url(&tpl.replace("{id}", id).replace("{season}", &season.to_string()))
             }

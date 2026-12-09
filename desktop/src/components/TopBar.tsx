@@ -45,13 +45,13 @@ export function TopBar() {
 
   return (
     <header
-      className={`flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-[#0B0E14]/85 px-3 backdrop-blur-xl md:h-16 md:gap-4 md:px-6 ${
+      className={`flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#08090C]/88 px-3 backdrop-blur-xl md:h-16 md:gap-4 md:px-6 ${
         mobileOS ? "" : ""
       }`}
     >
       {/* Quick Search */}
       <div className="relative flex min-w-0 max-w-md flex-1 items-center">
-        <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-[#94A3B8]" />
+        <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-[#8B95A7]" />
         <input
           ref={searchInputRef}
           type="text"
@@ -68,7 +68,7 @@ export function TopBar() {
               ? t.topbar.quickSearchPlaceholderMobile
               : t.topbar.quickSearchPlaceholder
           }
-          className="w-full min-w-0 rounded-full border border-white/10 bg-[#141923]/90 py-2 pl-9 pr-3 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none transition-colors focus:border-[#38BDF8] md:rounded-xl md:pl-10 md:pr-4"
+          className="w-full min-w-0 rounded-[10px] border border-white/[0.08] bg-[#111318] py-2 pl-9 pr-3 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none transition-colors focus:border-[#38BDF8]/60 md:pl-10 md:pr-4"
         />
       </div>
 
@@ -78,7 +78,7 @@ export function TopBar() {
         <select
           value={activeSourceId ?? ""}
           onChange={(e) => setActiveSourceId(e.target.value || null)}
-          className="max-w-[115px] truncate rounded-full border border-white/10 bg-[#141923] px-3 py-2 text-xs font-medium text-[#F8FAFC] outline-none transition-colors hover:border-[#38BDF8]/60 focus:border-[#38BDF8] sm:max-w-[170px] md:rounded-xl"
+          className="max-w-[115px] truncate rounded-[10px] border border-white/[0.08] bg-[#111318] px-3 py-2 text-xs font-medium text-[#F8FAFC] outline-none transition-colors hover:border-white/[0.16] focus:border-[#38BDF8]/60 sm:max-w-[170px]"
         >
           <option value="">{t.topbar.allSources}</option>
           {enabledSources.map((src) => (
@@ -93,13 +93,17 @@ export function TopBar() {
           type="button"
           onClick={openSyncTab}
           title={t.resources.tabTvSync}
-          className={`relative flex min-h-[38px] items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors sm:gap-2 sm:px-3 ${
+          className={`relative flex min-h-[38px] items-center gap-1.5 rounded-[10px] border px-2.5 py-1.5 text-xs font-medium transition-colors sm:gap-2 sm:px-3 ${
             pairedDevices.length > 0
-              ? "border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#38BDF8] hover:bg-[#38BDF8]/20"
-              : "border-white/10 bg-[#141923] text-[#94A3B8] hover:text-[#F8FAFC]"
+              ? "border-[#38BDF8]/[0.32] bg-[#38BDF8]/[0.11] text-[#E0F2FE] hover:bg-[#38BDF8]/[0.18]"
+              : "border-white/[0.08] bg-[#111318] text-[#8B95A7] hover:border-white/[0.16] hover:bg-[#171A21] hover:text-[#F8FAFC]"
           }`}
         >
-          <RefreshCw className="h-3.5 w-3.5" />
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${
+              pairedDevices.length > 0 ? "text-[#38BDF8]" : ""
+            }`}
+          />
           {pairedDevices.length > 0 && (
             <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)] sm:hidden" />
           )}

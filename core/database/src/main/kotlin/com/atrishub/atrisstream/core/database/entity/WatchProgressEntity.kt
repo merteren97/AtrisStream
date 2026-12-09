@@ -16,7 +16,8 @@ data class WatchProgressEntity(
     val positionMs: Long,
     val durationMs: Long,
     val updatedAt: Long,
-    val isCompleted: Boolean = false
+    val isCompleted: Boolean = false,
+    val canonicalId: String? = null
 ) {
     companion object {
         fun buildKeyId(

@@ -548,6 +548,7 @@ mod tests {
                 duration_ms: 3_600_000,
                 is_completed: false,
                 updated_at: 1000,
+                canonical_id: None,
             })
             .expect("insert client progress");
 
@@ -564,6 +565,7 @@ mod tests {
                 duration_ms: 3_600_000,
                 is_completed: false,
                 updated_at: 2000,
+                canonical_id: None,
             })
             .expect("insert server progress");
 

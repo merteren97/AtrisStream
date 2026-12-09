@@ -10,27 +10,38 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 /**
- * Cinematic dark Android TV color palette for AtrisStream.
+ * Theme 1: Obsidian & Ice — 10-foot Android TV color palette for AtrisStream.
  */
 object AtrisColors {
-    val Background = Color(0xFF0B0E14)
-    val Surface = Color(0xFF141923)
-    val ElevatedCard = Color(0xFF1C2331)
-    val CardBorder = Color(0xFF283347)
+    val Background = Color(0xFF08090C)
+    val RailSurface = Color(0xFF0B0C10)
+    val Surface = Color(0xFF111318)
+    val ElevatedCard = Color(0xFF171A21)
+    val ActiveControl = Color(0xFF1F242E)
+    val CardBorder = Color.White.copy(alpha = 0.09f)
+    val GlassFill = Color.White.copy(alpha = 0.06f)
+    val GlassBorder = Color.White.copy(alpha = 0.12f)
     val AccentCyan = Color(0xFF38BDF8)
+    val IceTintBg = Color(0xFF38BDF8).copy(alpha = 0.14f)
+    val IceTintBorder = Color(0xFF38BDF8).copy(alpha = 0.40f)
     val SecondaryIndigo = Color(0xFF818CF8)
     val TextPrimary = Color(0xFFF8FAFC)
-    val TextSecondary = Color(0xFF94A3B8)
-    val Success = Color(0xFF22C55E)
+    val TextSecondary = Color(0xFF8B95A7)
+    val PrimaryCtaFill = Color(0xFFF8FAFC)
+    val PrimaryCtaInk = Color(0xFF090B10)
+    val SavedEmerald = Color(0xFF6EE7B7)
+    val SavedEmeraldBg = Color(0xFF34D399).copy(alpha = 0.13f)
+    val SavedEmeraldBorder = Color(0xFF34D399).copy(alpha = 0.30f)
+    val Success = SavedEmerald
     val Error = Color(0xFFEF4444)
     val Warning = Color(0xFFF59E0B)
 }
 
 private val AtrisDarkColorScheme = darkColorScheme(
     primary = AtrisColors.AccentCyan,
-    onPrimary = AtrisColors.Background,
+    onPrimary = AtrisColors.PrimaryCtaInk,
     secondary = AtrisColors.SecondaryIndigo,
-    onSecondary = AtrisColors.Background,
+    onSecondary = AtrisColors.PrimaryCtaInk,
     background = AtrisColors.Background,
     onBackground = AtrisColors.TextPrimary,
     surface = AtrisColors.Surface,

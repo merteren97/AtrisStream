@@ -17,7 +17,8 @@ data class WatchProgress(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val updatedAt: Long = 0L,
-    val isCompleted: Boolean = false
+    val isCompleted: Boolean = false,
+    val canonicalId: String? = null
 )
 
 /**
@@ -100,7 +101,11 @@ data class WatchlistItem(
     val latestEpisodeCount: Int = 0,
     val hasNewEpisode: Boolean = false,
     val unwatchedAheadCount: Int = 0,
-    val lastCheckedAt: Long = 0L
+    val lastCheckedAt: Long = 0L,
+    val canonicalId: String? = null,
+    val externalIds: ExternalIds? = null,
+    val nextAiringAt: Long? = null,
+    val nextAiringEpisode: Int? = null
 )
 
 /**
@@ -429,4 +434,128 @@ data class PlayerLaunchArgs(
     val seasonNumber: Int? = null,
     val episodeNumber: Int? = null,
     val resumePositionMs: Long = 0L
+)
+
+/**
+ * Canonical cross-source media identity uniting multiple source entries for the same title.
+ */
+@Serializable
+data class CanonicalMedia(
+    val canonicalId: String,
+    val type: MediaType,
+    val title: String,
+    val altTitles: List<String> = emptyList(),
+    val posterUrl: String? = null,
+    val year: Int? = null,
+    val externalIds: ExternalIds? = null,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
+)
+
+/**
+ * Links a specific `(sourceId, mediaId)` pair to a [CanonicalMedia] record.
+ */
+@Serializable
+data class MediaSourceLink(
+    val sourceId: String,
+    val mediaId: String,
+    val canonicalId: String,
+    val type: MediaType,
+    val title: String? = null,
+    val linkedAt: Long = 0L
+)
+
+/**
+ * Candidate match returned when switching sources for a title.
+ */
+@Serializable
+data class SourceSwitchCandidate(
+    val sourceId: String,
+    val sourceName: String,
+    val mediaId: String,
+    val title: String,
+    val type: MediaType,
+    val posterUrl: String? = null,
+    val year: Int? = null,
+    val rating: Double? = null,
+    val matchScore: Double = 0.0,
+    val isExactMatch: Boolean = false,
+    val matchedBy: String? = null
+)
+
+/**
+ * Outcome of atomically switching a title's active source while preserving watch progress.
+ */
+@Serializable
+data class SourceSwitchResult(
+    val canonicalId: String,
+    val oldSourceId: String,
+    val oldMediaId: String,
+    val newSourceId: String,
+    val newMediaId: String,
+    val preservedEpisodeCount: Int = 0,
+    val watchlistUpdated: Boolean = false
+)
+
+/**
+ * Anime broadcast season enum.
+ */
+@Serializable
+enum class AnimeSeason {
+    WINTER,
+    SPRING,
+    SUMMER,
+    FALL
+}
+
+/**
+ * Seasonal or weekly airing schedule entry for an anime.
+ */
+@Serializable
+data class AnimeScheduleItem(
+    val id: String,
+    val title: String,
+    val altTitles: List<String> = emptyList(),
+    val posterUrl: String? = null,
+    val synopsis: String? = null,
+    val genres: List<String> = emptyList(),
+    val studios: List<String> = emptyList(),
+    val rating: Double? = null,
+    val totalEpisodes: Int? = null,
+    val nextEpisode: Int? = null,
+    val nextAiringAt: Long? = null,
+    val dayOfWeek: Int? = null, // 1 = Monday .. 7 = Sunday
+    val season: AnimeSeason? = null,
+    val year: Int? = null,
+    val status: String? = null,
+    val externalIds: ExternalIds? = null,
+    val inWatchlist: Boolean = false,
+    val linkedSourceId: String? = null,
+    val linkedMediaId: String? = null
+)
+
+/**
+ * Wrapper returned by seasonal or weekly anime schedule queries.
+ */
+@Serializable
+data class AnimeScheduleResponse(
+    val items: List<AnimeScheduleItem> = emptyList(),
+    val provider: String = "anilist",
+    val season: AnimeSeason? = null,
+    val year: Int? = null,
+    val fetchedAt: Long = 0L,
+    val fromCache: Boolean = false
+)
+
+/**
+ * Result of adding a schedule anime to the user's watchlist (linked or pending).
+ */
+@Serializable
+data class AddScheduleAnimeResult(
+    val added: Boolean,
+    val watchlistItem: WatchlistItem? = null,
+    val linkedSourceId: String? = null,
+    val linkedMediaId: String? = null,
+    val isPending: Boolean = false,
+    val candidates: List<SourceSwitchCandidate> = emptyList()
 )

@@ -1,13 +1,14 @@
 use atris_core::{
-    AppPreferences, InstalledSource, MediaType, PairedDevice, SourceDriverType, SourceRepository,
-    SyncPayload, SyncSummary, WatchProgress, WatchProgressPolicy, WatchlistItem,
-    WatchlistTrackingPolicy,
+    AppPreferences, CanonicalMedia, ExternalIds, InstalledSource, MediaSourceLink, MediaType,
+    PairedDevice, SourceDriverType, SourceRepository, SourceSwitchResult, SyncPayload, SyncSummary,
+    WatchProgress, WatchProgressPolicy, WatchlistItem, WatchlistTrackingPolicy,
 };
 use rusqlite::{params, Connection, OptionalExtension, Row};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
@@ -145,7 +146,70 @@ impl AtrisStorage {
                 added_at INTEGER NOT NULL,
                 last_synced_at INTEGER NOT NULL DEFAULT 0,
                 last_error TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS canonical_media (
+                canonical_id TEXT PRIMARY KEY,
+                media_type TEXT NOT NULL,
+                primary_title TEXT NOT NULL,
+                alt_titles_json TEXT NOT NULL DEFAULT '[]',
+                anilist_id INTEGER,
+                mal_id INTEGER,
+                tmdb_id INTEGER,
+                imdb_id TEXT,
+                livechart_id INTEGER,
+                poster_url TEXT,
+                year INTEGER,
+                preferred_source_id TEXT,
+                preferred_media_id TEXT,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_canonical_media_anilist
+                ON canonical_media (anilist_id);
+            CREATE INDEX IF NOT EXISTS idx_canonical_media_mal
+                ON canonical_media (mal_id);
+            CREATE INDEX IF NOT EXISTS idx_canonical_media_tmdb
+                ON canonical_media (tmdb_id, media_type);
+            CREATE INDEX IF NOT EXISTS idx_canonical_media_imdb
+                ON canonical_media (imdb_id);
+
+            CREATE TABLE IF NOT EXISTS media_source_links (
+                source_id TEXT NOT NULL,
+                media_id TEXT NOT NULL,
+                canonical_id TEXT NOT NULL,
+                media_type TEXT NOT NULL,
+                source_title TEXT NOT NULL,
+                match_kind TEXT NOT NULL DEFAULT 'manual',
+                episode_offset INTEGER NOT NULL DEFAULT 0,
+                linked_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (source_id, media_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_media_source_links_canonical
+                ON media_source_links (canonical_id);
+
+            CREATE TABLE IF NOT EXISTS anime_schedule_cache (
+                cache_key TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                fetched_at INTEGER NOT NULL
             );",
+        )?;
+
+        // Safely migrate existing watch_progress tables missing canonical_id.
+        let mut existing_wp_cols = HashSet::new();
+        {
+            let mut stmt = conn.prepare("PRAGMA table_info(watch_progress)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            for col in rows {
+                existing_wp_cols.insert(col?);
+            }
+        }
+        if !existing_wp_cols.contains("canonical_id") {
+            conn.execute("ALTER TABLE watch_progress ADD COLUMN canonical_id TEXT", [])?;
+        }
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_watch_progress_canonical
+             ON watch_progress (canonical_id, updated_at DESC)",
+            [],
         )?;
 
         // Safely migrate existing installed_sources tables missing the new repository/metadata columns.
@@ -191,6 +255,10 @@ impl AtrisStorage {
             ("unwatched_ahead_count", "INTEGER NOT NULL DEFAULT 0"),
             ("last_checked_at", "INTEGER NOT NULL DEFAULT 0"),
             ("cached_released_episodes_json", "TEXT"),
+            ("canonical_id", "TEXT"),
+            ("external_ids_json", "TEXT"),
+            ("next_airing_at", "INTEGER"),
+            ("next_airing_episode", "INTEGER"),
         ];
         for (col_name, col_def) in migrations {
             if !existing_cols.contains(col_name) {
@@ -200,6 +268,11 @@ impl AtrisStorage {
                 )?;
             }
         }
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_watchlist_canonical
+             ON watchlist (canonical_id)",
+            [],
+        )?;
 
         // One-time migration: v2_watchlist_next_episode_policy
         let v2_applied: Option<String> = conn
@@ -436,26 +509,23 @@ impl AtrisStorage {
 
     pub fn get_continue_watching(&self, limit: u32) -> Result<Vec<WatchProgress>, StorageError> {
         let conn = self.lock()?;
-        let fetch_limit = (limit.max(1) as i64) * 2;
+        let fetch_limit = (limit.max(1) as i64) * 6;
         let mut stmt = conn.prepare(
             "SELECT wp.media_id, wp.source_id, wp.type, wp.title, wp.poster_url,
                     wp.season_number, wp.episode_number, wp.position_ms, wp.duration_ms,
-                    wp.updated_at, wp.is_completed
+                    wp.updated_at, wp.is_completed, wp.canonical_id
              FROM watch_progress wp
-             INNER JOIN (
-                 SELECT source_id, media_id, MAX(updated_at) AS max_updated_at
-                 FROM watch_progress
-                 WHERE is_completed = 0
-                   AND position_ms >= ?1
-                   AND type != 'LIVE'
-                 GROUP BY source_id, media_id
-             ) latest
-             ON wp.source_id = latest.source_id
-                AND wp.media_id = latest.media_id
-                AND wp.updated_at = latest.max_updated_at
              WHERE wp.is_completed = 0
                AND wp.position_ms >= ?1
                AND wp.type != 'LIVE'
+               AND NOT EXISTS (
+                   SELECT 1 FROM watch_progress wp2
+                   WHERE wp2.is_completed = 1
+                     AND wp2.canonical_id IS NOT NULL
+                     AND wp2.canonical_id = wp.canonical_id
+                     AND COALESCE(wp2.season_number, -1) = COALESCE(wp.season_number, -1)
+                     AND COALESCE(wp2.episode_number, -1) = COALESCE(wp.episode_number, -1)
+               )
              ORDER BY wp.updated_at DESC
              LIMIT ?2",
         )?;
@@ -467,7 +537,11 @@ impl AtrisStorage {
         let mut out = Vec::new();
         for row in rows {
             let item = row?;
-            if seen.insert((item.source_id.clone(), item.media_id.clone())) {
+            let dedup_key = match item.canonical_id.as_deref().filter(|s| !s.is_empty()) {
+                Some(cid) => format!("c:{cid}"),
+                None => format!("s:{}:{}", item.source_id, item.media_id),
+            };
+            if seen.insert(dedup_key) {
                 out.push(item);
                 if out.len() >= limit as usize {
                     break;
@@ -491,23 +565,74 @@ impl AtrisStorage {
         source_id: &str,
         media_id: &str,
     ) -> Result<Vec<WatchProgress>, StorageError> {
+        let canonical_id = self.resolve_canonical_id(source_id, media_id)?;
         let conn = self.lock()?;
-        let mut stmt = conn.prepare(
-            "SELECT media_id, source_id, type, title, poster_url, season_number, episode_number,
-                    position_ms, duration_ms, updated_at, is_completed
-             FROM watch_progress
-             WHERE source_id = ?1 AND media_id = ?2
-             ORDER BY updated_at DESC",
-        )?;
-        let rows = stmt.query_map(params![source_id, media_id], map_watch_progress_row)?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
+        let mut raw_rows = Vec::new();
+        if let Some(ref cid) = canonical_id {
+            let mut stmt = conn.prepare(
+                "SELECT media_id, source_id, type, title, poster_url, season_number, episode_number,
+                        position_ms, duration_ms, updated_at, is_completed, canonical_id
+                 FROM watch_progress
+                 WHERE canonical_id = ?1 OR (source_id = ?2 AND media_id = ?3)
+                 ORDER BY updated_at DESC",
+            )?;
+            let rows = stmt.query_map(params![cid, source_id, media_id], map_watch_progress_row)?;
+            for row in rows {
+                raw_rows.push(row?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT media_id, source_id, type, title, poster_url, season_number, episode_number,
+                        position_ms, duration_ms, updated_at, is_completed, canonical_id
+                 FROM watch_progress
+                 WHERE source_id = ?1 AND media_id = ?2
+                 ORDER BY updated_at DESC",
+            )?;
+            let rows = stmt.query_map(params![source_id, media_id], map_watch_progress_row)?;
+            for row in rows {
+                raw_rows.push(row?);
+            }
+            return Ok(raw_rows);
         }
+
+        // Deduplicate by (season_number, episode_number): is_completed = OR, newest updated_at wins.
+        let mut merged_by_ep: HashMap<(Option<i32>, Option<i32>), WatchProgress> = HashMap::new();
+        for row in raw_rows {
+            let ep_key = (row.season_number, row.episode_number);
+            merged_by_ep
+                .entry(ep_key)
+                .and_modify(|existing| {
+                    let combined_completed = existing.is_completed || row.is_completed;
+                    let row_is_newer = row.updated_at > existing.updated_at
+                        || (row.updated_at == existing.updated_at
+                            && row.source_id == source_id
+                            && existing.source_id != source_id);
+                    if row_is_newer {
+                        *existing = row.clone();
+                    }
+                    existing.is_completed = combined_completed;
+                    if existing.canonical_id.is_none() {
+                        existing.canonical_id = canonical_id.clone();
+                    }
+                })
+                .or_insert_with(|| {
+                    let mut r = row;
+                    if r.canonical_id.is_none() {
+                        r.canonical_id = canonical_id.clone();
+                    }
+                    r
+                });
+        }
+        let mut out: Vec<WatchProgress> = merged_by_ep.into_values().collect();
+        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         Ok(out)
     }
 
     pub fn upsert_watch_progress(&self, progress: &WatchProgress) -> Result<(), StorageError> {
+        let resolved_canonical_id = match progress.canonical_id.as_deref().filter(|s| !s.is_empty()) {
+            Some(cid) => Some(cid.to_string()),
+            None => self.resolve_canonical_id(&progress.source_id, &progress.media_id)?,
+        };
         {
             let conn = self.lock()?;
             let key_id = WatchProgressPolicy::build_watch_key(
@@ -519,8 +644,8 @@ impl AtrisStorage {
             conn.execute(
                 "INSERT OR REPLACE INTO watch_progress
                  (key_id, media_id, source_id, type, title, poster_url, season_number, episode_number,
-                  position_ms, duration_ms, updated_at, is_completed)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                  position_ms, duration_ms, updated_at, is_completed, canonical_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     key_id,
                     progress.media_id,
@@ -534,15 +659,23 @@ impl AtrisStorage {
                     progress.duration_ms,
                     progress.updated_at,
                     if progress.is_completed { 1 } else { 0 },
+                    resolved_canonical_id,
                 ],
             )?;
         }
         if progress.is_completed {
-            if let Some(item) = self.get_watchlist_item(&progress.source_id, &progress.media_id)? {
-                let cached = self
-                    .get_watchlist_cached_episodes(&progress.source_id, &progress.media_id)?;
+            let watchlist_item = match self.get_watchlist_item(&progress.source_id, &progress.media_id)? {
+                Some(it) => Some(it),
+                None => match resolved_canonical_id.as_deref() {
+                    Some(cid) => self.get_watchlist_item_by_canonical_id(cid)?,
+                    None => None,
+                },
+            };
+            if let Some(item) = watchlist_item {
+                let cached =
+                    self.get_watchlist_cached_episodes(&item.source_id, &item.media_id)?;
                 let all_progress = self
-                    .get_all_progress_for_media(&progress.source_id, &progress.media_id)?;
+                    .get_all_progress_for_media(&item.source_id, &item.media_id)?;
                 let updated = WatchlistTrackingPolicy::on_episode_marked_completed_with_episodes(
                     &item,
                     progress.season_number,
@@ -607,6 +740,10 @@ impl AtrisStorage {
         let now = now_ms();
         let key_id = WatchProgressPolicy::build_watch_key(source_id, media_id, season, episode);
         let existing = self.get_watch_progress_by_key(&key_id)?;
+        let resolved_canonical_id = existing
+            .as_ref()
+            .and_then(|e| e.canonical_id.clone())
+            .or_else(|| self.resolve_canonical_id(source_id, media_id).ok().flatten());
         let (position_ms, duration_ms, resolved_title, resolved_poster) = match existing {
             Some(prev) => (
                 prev.position_ms,
@@ -631,8 +768,8 @@ impl AtrisStorage {
             conn.execute(
                 "INSERT OR REPLACE INTO watch_progress
                  (key_id, media_id, source_id, type, title, poster_url, season_number, episode_number,
-                  position_ms, duration_ms, updated_at, is_completed)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                  position_ms, duration_ms, updated_at, is_completed, canonical_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     key_id,
                     media_id,
@@ -646,6 +783,7 @@ impl AtrisStorage {
                     duration_ms,
                     now,
                     if completed { 1 } else { 0 },
+                    resolved_canonical_id,
                 ],
             )?;
         }
@@ -699,7 +837,8 @@ impl AtrisStorage {
             "SELECT media_id, source_id, type, title, poster_url, year, rating, added_at,
                     last_watched_season, last_watched_episode, known_episode_count,
                     latest_available_season, latest_available_episode, latest_episode_count,
-                    has_new_episode, unwatched_ahead_count, last_checked_at
+                    has_new_episode, unwatched_ahead_count, last_checked_at,
+                    canonical_id, external_ids_json, next_airing_at, next_airing_episode
              FROM watchlist
              ORDER BY has_new_episode DESC, added_at DESC",
         )?;
@@ -727,6 +866,14 @@ impl AtrisStorage {
     }
 
     pub fn upsert_watchlist_item(&self, item: &WatchlistItem) -> Result<(), StorageError> {
+        let resolved_canonical_id = match item.canonical_id.as_deref().filter(|s| !s.is_empty()) {
+            Some(cid) => Some(cid.to_string()),
+            None => self.resolve_canonical_id(&item.source_id, &item.media_id)?,
+        };
+        let external_ids_json = match item.external_ids.as_ref() {
+            Some(ext) if !ext.is_empty() => Some(serde_json::to_string(ext)?),
+            _ => None,
+        };
         let conn = self.lock()?;
         let key_id = format!("{}:{}", item.source_id, item.media_id);
         conn.execute(
@@ -734,8 +881,9 @@ impl AtrisStorage {
              (key_id, media_id, source_id, type, title, poster_url, year, rating, added_at,
               last_watched_season, last_watched_episode, known_episode_count,
               latest_available_season, latest_available_episode, latest_episode_count,
-              has_new_episode, unwatched_ahead_count, last_checked_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+              has_new_episode, unwatched_ahead_count, last_checked_at,
+              canonical_id, external_ids_json, next_airing_at, next_airing_episode)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
              ON CONFLICT(key_id) DO UPDATE SET
               media_id = excluded.media_id,
               source_id = excluded.source_id,
@@ -753,7 +901,11 @@ impl AtrisStorage {
               latest_episode_count = excluded.latest_episode_count,
               has_new_episode = excluded.has_new_episode,
               unwatched_ahead_count = excluded.unwatched_ahead_count,
-              last_checked_at = excluded.last_checked_at",
+              last_checked_at = excluded.last_checked_at,
+              canonical_id = COALESCE(excluded.canonical_id, watchlist.canonical_id),
+              external_ids_json = COALESCE(excluded.external_ids_json, watchlist.external_ids_json),
+              next_airing_at = COALESCE(excluded.next_airing_at, watchlist.next_airing_at),
+              next_airing_episode = COALESCE(excluded.next_airing_episode, watchlist.next_airing_episode)",
             params![
                 key_id,
                 item.media_id,
@@ -773,6 +925,10 @@ impl AtrisStorage {
                 if item.has_new_episode { 1 } else { 0 },
                 item.unwatched_ahead_count,
                 item.last_checked_at,
+                resolved_canonical_id,
+                external_ids_json,
+                item.next_airing_at,
+                item.next_airing_episode,
             ],
         )?;
         Ok(())
@@ -909,6 +1065,430 @@ impl AtrisStorage {
     }
 
     // -------------------------------------------------------------------------
+    // Canonical Identity, Cross-Source Linking & Source Switching
+    // -------------------------------------------------------------------------
+
+    pub fn resolve_canonical_id(
+        &self,
+        source_id: &str,
+        media_id: &str,
+    ) -> Result<Option<String>, StorageError> {
+        let conn = self.lock()?;
+        resolve_canonical_id_conn(&conn, source_id, media_id)
+    }
+
+    pub fn get_canonical_media_by_id(
+        &self,
+        canonical_id: &str,
+    ) -> Result<Option<CanonicalMedia>, StorageError> {
+        let conn = self.lock()?;
+        get_canonical_media_by_id_conn(&conn, canonical_id)
+    }
+
+    pub fn get_canonical_media_by_external_ids(
+        &self,
+        external_ids: &ExternalIds,
+        media_type: MediaType,
+    ) -> Result<Option<CanonicalMedia>, StorageError> {
+        let conn = self.lock()?;
+        find_canonical_by_external_ids_conn(&conn, external_ids, media_type)
+    }
+
+    pub fn get_all_canonical_media(&self) -> Result<Vec<CanonicalMedia>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT canonical_id, media_type, primary_title, alt_titles_json,
+                    anilist_id, mal_id, tmdb_id, imdb_id, livechart_id,
+                    poster_url, year, preferred_source_id, preferred_media_id, updated_at
+             FROM canonical_media
+             ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], map_canonical_media_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_all_media_source_links(&self) -> Result<Vec<MediaSourceLink>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT source_id, media_id, canonical_id, media_type, source_title,
+                    match_kind, episode_offset, linked_at
+             FROM media_source_links
+             ORDER BY linked_at DESC",
+        )?;
+        let rows = stmt.query_map([], map_media_source_link_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_media_source_links(
+        &self,
+        source_id: &str,
+        media_id: &str,
+    ) -> Result<Vec<MediaSourceLink>, StorageError> {
+        let conn = self.lock()?;
+        let Some(cid) = resolve_canonical_id_conn(&conn, source_id, media_id)? else {
+            return Ok(Vec::new());
+        };
+        get_source_links_by_canonical_id_conn(&conn, &cid)
+    }
+
+    pub fn get_source_links_by_canonical_id(
+        &self,
+        canonical_id: &str,
+    ) -> Result<Vec<MediaSourceLink>, StorageError> {
+        let conn = self.lock()?;
+        get_source_links_by_canonical_id_conn(&conn, canonical_id)
+    }
+
+    pub fn get_watchlist_item_by_canonical_id(
+        &self,
+        canonical_id: &str,
+    ) -> Result<Option<WatchlistItem>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT media_id, source_id, type, title, poster_url, year, rating, added_at,
+                    last_watched_season, last_watched_episode, known_episode_count,
+                    latest_available_season, latest_available_episode, latest_episode_count,
+                    has_new_episode, unwatched_ahead_count, last_checked_at,
+                    canonical_id, external_ids_json, next_airing_at, next_airing_episode
+             FROM watchlist
+             WHERE canonical_id = ?1
+             ORDER BY added_at DESC
+             LIMIT 1",
+            params![canonical_id],
+            map_watchlist_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn ensure_canonical_link(
+        &self,
+        source_id: &str,
+        media_id: &str,
+        media_type: MediaType,
+        title: &str,
+        poster_url: Option<&str>,
+        year: Option<i32>,
+        external_ids: Option<&ExternalIds>,
+        alt_titles: &[String],
+        match_kind: &str,
+    ) -> Result<CanonicalMedia, StorageError> {
+        let conn = self.lock()?;
+        ensure_canonical_link_conn(
+            &conn,
+            source_id,
+            media_id,
+            media_type,
+            title,
+            poster_url,
+            year,
+            external_ids,
+            alt_titles,
+            match_kind,
+            now_ms(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn switch_media_source(
+        &self,
+        old_source_id: &str,
+        old_media_id: &str,
+        new_source_id: &str,
+        new_media_id: &str,
+        media_type: MediaType,
+        title: &str,
+        poster_url: Option<&str>,
+        year: Option<i32>,
+        external_ids: Option<&ExternalIds>,
+        alt_titles: &[String],
+    ) -> Result<SourceSwitchResult, StorageError> {
+        let now = now_ms();
+        let conn = self.lock()?;
+
+        let old_cid = resolve_canonical_id_conn(&conn, old_source_id, old_media_id)?;
+        let new_cid = resolve_canonical_id_conn(&conn, new_source_id, new_media_id)?;
+        let ext_match = external_ids
+            .filter(|e| !e.is_empty())
+            .and_then(|e| find_canonical_by_external_ids_conn(&conn, e, media_type).ok().flatten());
+        let deterministic_id = deterministic_canonical_id(media_type, external_ids);
+
+        // Pick winning canonical_id: deterministic > external match > old > new > custom uuid
+        let target_cid = deterministic_id
+            .or_else(|| ext_match.as_ref().map(|c| c.canonical_id.clone()))
+            .or_else(|| old_cid.clone())
+            .or_else(|| new_cid.clone())
+            .unwrap_or_else(|| format!("custom:{}", Uuid::new_v4()));
+
+        // Collect all existing canonical IDs to merge into target_cid
+        let mut to_merge: Vec<String> = Vec::new();
+        for cand in [
+            old_cid.as_deref(),
+            new_cid.as_deref(),
+            ext_match.as_ref().map(|c| c.canonical_id.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if cand != target_cid && !to_merge.iter().any(|x| x == cand) {
+                to_merge.push(cand.to_string());
+            }
+        }
+
+        // Ensure target canonical_media row exists first (merging metadata from existing target if any)
+        let mut base = get_canonical_media_by_id_conn(&conn, &target_cid)?.unwrap_or(CanonicalMedia {
+            canonical_id: target_cid.clone(),
+            media_type,
+            primary_title: title.to_string(),
+            alt_titles: Vec::new(),
+            anilist_id: None,
+            mal_id: None,
+            tmdb_id: None,
+            imdb_id: None,
+            livechart_id: None,
+            poster_url: poster_url.map(String::from),
+            year,
+            preferred_source_id: Some(new_source_id.to_string()),
+            preferred_media_id: Some(new_media_id.to_string()),
+            updated_at: now,
+        });
+
+        if !title.trim().is_empty() && base.primary_title.trim().is_empty() {
+            base.primary_title = title.to_string();
+        }
+        if base.poster_url.is_none() {
+            base.poster_url = poster_url.map(String::from);
+        }
+        if base.year.is_none() {
+            base.year = year;
+        }
+        if let Some(ext) = external_ids {
+            merge_external_ids_into_canonical(&mut base, ext);
+        }
+        merge_alt_titles(&mut base.alt_titles, alt_titles);
+        base.preferred_source_id = Some(new_source_id.to_string());
+        base.preferred_media_id = Some(new_media_id.to_string());
+        base.updated_at = now;
+        upsert_canonical_media_conn(&conn, &base)?;
+
+        // Merge any secondary canonical IDs into target_cid
+        for loser_id in to_merge {
+            merge_canonical_ids_conn(&conn, &target_cid, &loser_id, now)?;
+        }
+
+        // Link both old and new (source_id, media_id) to target_cid
+        let old_link = MediaSourceLink {
+            source_id: old_source_id.to_string(),
+            media_id: old_media_id.to_string(),
+            canonical_id: target_cid.clone(),
+            media_type,
+            source_title: title.to_string(),
+            match_kind: "source_switch".to_string(),
+            episode_offset: 0,
+            linked_at: now,
+        };
+        let new_link = MediaSourceLink {
+            source_id: new_source_id.to_string(),
+            media_id: new_media_id.to_string(),
+            canonical_id: target_cid.clone(),
+            media_type,
+            source_title: title.to_string(),
+            match_kind: "source_switch".to_string(),
+            episode_offset: 0,
+            linked_at: now,
+        };
+        upsert_media_source_link_conn(&conn, &old_link)?;
+        upsert_media_source_link_conn(&conn, &new_link)?;
+
+        // Backfill watch_progress rows for both old and new sources
+        conn.execute(
+            "UPDATE watch_progress SET canonical_id = ?1
+             WHERE (source_id = ?2 AND media_id = ?3)
+                OR (source_id = ?4 AND media_id = ?5)",
+            params![target_cid, old_source_id, old_media_id, new_source_id, new_media_id],
+        )?;
+
+        let migrated_progress_count: i64 = conn.query_row(
+            "SELECT COUNT(1) FROM watch_progress WHERE canonical_id = ?1",
+            params![target_cid],
+            |row| row.get(0),
+        )?;
+
+        // Update watchlist row without duplicating
+        let old_key = format!("{old_source_id}:{old_media_id}");
+        let new_key = format!("{new_source_id}:{new_media_id}");
+        let mut wl_stmt = conn.prepare(
+            "SELECT media_id, source_id, type, title, poster_url, year, rating, added_at,
+                    last_watched_season, last_watched_episode, known_episode_count,
+                    latest_available_season, latest_available_episode, latest_episode_count,
+                    has_new_episode, unwatched_ahead_count, last_checked_at,
+                    canonical_id, external_ids_json, next_airing_at, next_airing_episode
+             FROM watchlist
+             WHERE key_id = ?1 OR key_id = ?2 OR canonical_id = ?3
+             ORDER BY added_at ASC",
+        )?;
+        let wl_rows: Vec<WatchlistItem> = wl_stmt
+            .query_map(params![old_key, new_key, target_cid], map_watchlist_row)?
+            .filter_map(Result::ok)
+            .collect();
+        drop(wl_stmt);
+
+        let watchlist_updated = if let Some(first) = wl_rows.first() {
+            let mut merged = first.clone();
+            for other in wl_rows.iter().skip(1) {
+                merged.added_at = merged.added_at.min(other.added_at);
+                if other.last_watched_season.is_some()
+                    && (other.last_watched_season, other.last_watched_episode)
+                        > (merged.last_watched_season, merged.last_watched_episode)
+                {
+                    merged.last_watched_season = other.last_watched_season;
+                    merged.last_watched_episode = other.last_watched_episode;
+                }
+                if merged.poster_url.is_none() {
+                    merged.poster_url = other.poster_url.clone();
+                }
+                if merged.year.is_none() {
+                    merged.year = other.year;
+                }
+                if merged.rating.is_none() {
+                    merged.rating = other.rating;
+                }
+                if merged.external_ids.is_none() {
+                    merged.external_ids = other.external_ids.clone();
+                }
+                if merged.next_airing_at.is_none() {
+                    merged.next_airing_at = other.next_airing_at;
+                    merged.next_airing_episode = other.next_airing_episode;
+                }
+            }
+            merged.source_id = new_source_id.to_string();
+            merged.media_id = new_media_id.to_string();
+            merged.canonical_id = Some(target_cid.clone());
+            if !title.trim().is_empty() {
+                merged.title = title.to_string();
+            }
+            if let Some(p) = poster_url {
+                merged.poster_url = Some(p.to_string());
+            }
+            if let Some(y) = year {
+                merged.year = Some(y);
+            }
+            if let Some(ext) = external_ids.filter(|e| !e.is_empty()) {
+                merged.external_ids = Some(ext.clone());
+            }
+            // Reset source-specific cached episode counts so next refresh evaluates cleanly
+            merged.last_checked_at = 0;
+
+            // Delete old rows for this show before inserting unified row
+            conn.execute(
+                "DELETE FROM watchlist WHERE key_id = ?1 OR key_id = ?2 OR canonical_id = ?3",
+                params![old_key, new_key, target_cid],
+            )?;
+
+            let ext_json = merged
+                .external_ids
+                .as_ref()
+                .filter(|e| !e.is_empty())
+                .map(serde_json::to_string)
+                .transpose()?;
+            conn.execute(
+                "INSERT INTO watchlist
+                 (key_id, media_id, source_id, type, title, poster_url, year, rating, added_at,
+                  last_watched_season, last_watched_episode, known_episode_count,
+                  latest_available_season, latest_available_episode, latest_episode_count,
+                  has_new_episode, unwatched_ahead_count, last_checked_at,
+                  canonical_id, external_ids_json, next_airing_at, next_airing_episode)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                params![
+                    new_key,
+                    merged.media_id,
+                    merged.source_id,
+                    media_type_to_str(merged.r#type),
+                    merged.title,
+                    merged.poster_url,
+                    merged.year,
+                    merged.rating,
+                    merged.added_at,
+                    merged.last_watched_season,
+                    merged.last_watched_episode,
+                    merged.known_episode_count,
+                    merged.latest_available_season,
+                    merged.latest_available_episode,
+                    merged.latest_episode_count,
+                    if merged.has_new_episode { 1 } else { 0 },
+                    merged.unwatched_ahead_count,
+                    merged.last_checked_at,
+                    merged.canonical_id,
+                    ext_json,
+                    merged.next_airing_at,
+                    merged.next_airing_episode,
+                ],
+            )?;
+            true
+        } else {
+            false
+        };
+
+        Ok(SourceSwitchResult {
+            canonical_id: target_cid,
+            new_source_id: new_source_id.to_string(),
+            new_media_id: new_media_id.to_string(),
+            migrated_progress_count: migrated_progress_count.max(0) as usize,
+            watchlist_updated,
+        })
+    }
+
+    // -------------------------------------------------------------------------
+    // Anime Schedule Cache
+    // -------------------------------------------------------------------------
+
+    pub fn get_schedule_cache(
+        &self,
+        key: &str,
+        max_age_ms: i64,
+    ) -> Result<Option<(String, i64)>, StorageError> {
+        let conn = self.lock()?;
+        let row: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT payload_json, fetched_at FROM anime_schedule_cache WHERE cache_key = ?1 LIMIT 1",
+                params![key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((payload_json, fetched_at)) = row else {
+            return Ok(None);
+        };
+        if max_age_ms > 0 && now_ms().saturating_sub(fetched_at) > max_age_ms {
+            return Ok(None);
+        }
+        Ok(Some((payload_json, fetched_at)))
+    }
+
+    pub fn set_schedule_cache(
+        &self,
+        key: &str,
+        payload_json: &str,
+        fetched_at: i64,
+    ) -> Result<(), StorageError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT OR REPLACE INTO anime_schedule_cache (cache_key, payload_json, fetched_at)
+             VALUES (?1, ?2, ?3)",
+            params![key, payload_json, fetched_at],
+        )?;
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
     // LAN Sync Export / Merge
     // -------------------------------------------------------------------------
 
@@ -925,11 +1505,15 @@ impl AtrisStorage {
             .into_iter()
             .map(|(repo, _)| repo)
             .collect();
+        let canonical_media = self.get_all_canonical_media()?;
+        let media_source_links = self.get_all_media_source_links()?;
         Ok(SyncPayload {
             sources,
             watch_progress,
             watchlist,
             repositories,
+            canonical_media,
+            media_source_links,
         })
     }
 
@@ -970,6 +1554,39 @@ impl AtrisStorage {
                     if incoming_ts > local_ts {
                         self.upsert_source_repository(repo, cached_index.as_deref())?;
                     }
+                }
+            }
+        }
+
+        // 1c. Merge canonical_media (LWW by updated_at)
+        {
+            let conn = self.lock()?;
+            for cm in &remote.canonical_media {
+                let existing = get_canonical_media_by_id_conn(&conn, &cm.canonical_id)?;
+                let should_upsert = match existing {
+                    None => true,
+                    Some(ref local) => cm.updated_at > local.updated_at,
+                };
+                if should_upsert {
+                    upsert_canonical_media_conn(&conn, cm)?;
+                }
+            }
+
+            // 1d. Merge media_source_links (LWW by linked_at)
+            for link in &remote.media_source_links {
+                let existing_ts: Option<i64> = conn
+                    .query_row(
+                        "SELECT linked_at FROM media_source_links WHERE source_id = ?1 AND media_id = ?2 LIMIT 1",
+                        params![link.source_id, link.media_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let should_upsert = match existing_ts {
+                    None => true,
+                    Some(local_ts) => link.linked_at > local_ts,
+                };
+                if should_upsert {
+                    upsert_media_source_link_conn(&conn, link)?;
                 }
             }
         }
@@ -1036,7 +1653,7 @@ impl AtrisStorage {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
             "SELECT media_id, source_id, type, title, poster_url, season_number, episode_number,
-                    position_ms, duration_ms, updated_at, is_completed
+                    position_ms, duration_ms, updated_at, is_completed, canonical_id
              FROM watch_progress
              ORDER BY updated_at DESC",
         )?;
@@ -1055,7 +1672,7 @@ impl AtrisStorage {
         let conn = self.lock()?;
         conn.query_row(
             "SELECT media_id, source_id, type, title, poster_url, season_number, episode_number,
-                    position_ms, duration_ms, updated_at, is_completed
+                    position_ms, duration_ms, updated_at, is_completed, canonical_id
              FROM watch_progress WHERE key_id = ?1 LIMIT 1",
             params![key_id],
             map_watch_progress_row,
@@ -1075,7 +1692,8 @@ impl AtrisStorage {
             "SELECT media_id, source_id, type, title, poster_url, year, rating, added_at,
                     last_watched_season, last_watched_episode, known_episode_count,
                     latest_available_season, latest_available_episode, latest_episode_count,
-                    has_new_episode, unwatched_ahead_count, last_checked_at
+                    has_new_episode, unwatched_ahead_count, last_checked_at,
+                    canonical_id, external_ids_json, next_airing_at, next_airing_episode
              FROM watchlist WHERE key_id = ?1 LIMIT 1",
             params![key_id],
             map_watchlist_row,
@@ -1205,12 +1823,17 @@ fn map_watch_progress_row(row: &Row<'_>) -> rusqlite::Result<WatchProgress> {
         duration_ms: row.get(8)?,
         updated_at: row.get(9)?,
         is_completed: completed_int != 0,
+        canonical_id: row.get(11)?,
     })
 }
 
 fn map_watchlist_row(row: &Row<'_>) -> rusqlite::Result<WatchlistItem> {
     let type_str: String = row.get(2)?;
     let has_new_int: i64 = row.get(14)?;
+    let external_ids_json: Option<String> = row.get(18)?;
+    let external_ids = external_ids_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<ExternalIds>(s).ok());
     Ok(WatchlistItem {
         media_id: row.get(0)?,
         source_id: row.get(1)?,
@@ -1229,7 +1852,471 @@ fn map_watchlist_row(row: &Row<'_>) -> rusqlite::Result<WatchlistItem> {
         has_new_episode: has_new_int != 0,
         unwatched_ahead_count: row.get(15)?,
         last_checked_at: row.get(16)?,
+        canonical_id: row.get(17)?,
+        external_ids,
+        next_airing_at: row.get(19)?,
+        next_airing_episode: row.get(20)?,
     })
+}
+
+fn map_canonical_media_row(row: &Row<'_>) -> rusqlite::Result<CanonicalMedia> {
+    let type_str: String = row.get(1)?;
+    let alt_titles_json: String = row.get(3)?;
+    let alt_titles: Vec<String> = serde_json::from_str(&alt_titles_json).unwrap_or_default();
+    Ok(CanonicalMedia {
+        canonical_id: row.get(0)?,
+        media_type: str_to_media_type(&type_str),
+        primary_title: row.get(2)?,
+        alt_titles,
+        anilist_id: row.get(4)?,
+        mal_id: row.get(5)?,
+        tmdb_id: row.get(6)?,
+        imdb_id: row.get(7)?,
+        livechart_id: row.get(8)?,
+        poster_url: row.get(9)?,
+        year: row.get(10)?,
+        preferred_source_id: row.get(11)?,
+        preferred_media_id: row.get(12)?,
+        updated_at: row.get(13)?,
+    })
+}
+
+fn map_media_source_link_row(row: &Row<'_>) -> rusqlite::Result<MediaSourceLink> {
+    let type_str: String = row.get(3)?;
+    Ok(MediaSourceLink {
+        source_id: row.get(0)?,
+        media_id: row.get(1)?,
+        canonical_id: row.get(2)?,
+        media_type: str_to_media_type(&type_str),
+        source_title: row.get(4)?,
+        match_kind: row.get(5)?,
+        episode_offset: row.get(6)?,
+        linked_at: row.get(7)?,
+    })
+}
+
+pub fn deterministic_canonical_id(
+    media_type: MediaType,
+    external_ids: Option<&ExternalIds>,
+) -> Option<String> {
+    let ext = external_ids?;
+    if let Some(anilist) = ext.anilist_id {
+        return Some(format!("anilist:{anilist}"));
+    }
+    if let Some(tmdb) = ext.tmdb_id {
+        let seg = match media_type {
+            MediaType::TV => "tv",
+            MediaType::MOVIE => "movie",
+            MediaType::ANIME => "anime",
+            MediaType::LIVE => "live",
+        };
+        return Some(format!("tmdb:{seg}:{tmdb}"));
+    }
+    if let Some(mal) = ext.mal_id {
+        return Some(format!("mal:{mal}"));
+    }
+    if let Some(imdb) = ext
+        .imdb_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!("imdb:{imdb}"));
+    }
+    if let Some(lc) = ext.livechart_id {
+        return Some(format!("livechart:{lc}"));
+    }
+    None
+}
+
+fn resolve_canonical_id_conn(
+    conn: &Connection,
+    source_id: &str,
+    media_id: &str,
+) -> Result<Option<String>, StorageError> {
+    conn.query_row(
+        "SELECT canonical_id FROM media_source_links WHERE source_id = ?1 AND media_id = ?2 LIMIT 1",
+        params![source_id, media_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+fn get_canonical_media_by_id_conn(
+    conn: &Connection,
+    canonical_id: &str,
+) -> Result<Option<CanonicalMedia>, StorageError> {
+    conn.query_row(
+        "SELECT canonical_id, media_type, primary_title, alt_titles_json,
+                anilist_id, mal_id, tmdb_id, imdb_id, livechart_id,
+                poster_url, year, preferred_source_id, preferred_media_id, updated_at
+         FROM canonical_media WHERE canonical_id = ?1 LIMIT 1",
+        params![canonical_id],
+        map_canonical_media_row,
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+fn find_canonical_by_external_ids_conn(
+    conn: &Connection,
+    ext: &ExternalIds,
+    media_type: MediaType,
+) -> Result<Option<CanonicalMedia>, StorageError> {
+    if let Some(anilist_id) = ext.anilist_id {
+        if let Some(found) = conn
+            .query_row(
+                "SELECT canonical_id, media_type, primary_title, alt_titles_json,
+                        anilist_id, mal_id, tmdb_id, imdb_id, livechart_id,
+                        poster_url, year, preferred_source_id, preferred_media_id, updated_at
+                 FROM canonical_media WHERE anilist_id = ?1 LIMIT 1",
+                params![anilist_id],
+                map_canonical_media_row,
+            )
+            .optional()?
+        {
+            return Ok(Some(found));
+        }
+    }
+    if let Some(tmdb_id) = ext.tmdb_id {
+        if let Some(found) = conn
+            .query_row(
+                "SELECT canonical_id, media_type, primary_title, alt_titles_json,
+                        anilist_id, mal_id, tmdb_id, imdb_id, livechart_id,
+                        poster_url, year, preferred_source_id, preferred_media_id, updated_at
+                 FROM canonical_media WHERE tmdb_id = ?1 AND media_type = ?2 LIMIT 1",
+                params![tmdb_id, media_type_to_str(media_type)],
+                map_canonical_media_row,
+            )
+            .optional()?
+        {
+            return Ok(Some(found));
+        }
+    }
+    if let Some(mal_id) = ext.mal_id {
+        if let Some(found) = conn
+            .query_row(
+                "SELECT canonical_id, media_type, primary_title, alt_titles_json,
+                        anilist_id, mal_id, tmdb_id, imdb_id, livechart_id,
+                        poster_url, year, preferred_source_id, preferred_media_id, updated_at
+                 FROM canonical_media WHERE mal_id = ?1 LIMIT 1",
+                params![mal_id],
+                map_canonical_media_row,
+            )
+            .optional()?
+        {
+            return Ok(Some(found));
+        }
+    }
+    if let Some(imdb_id) = ext
+        .imdb_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(found) = conn
+            .query_row(
+                "SELECT canonical_id, media_type, primary_title, alt_titles_json,
+                        anilist_id, mal_id, tmdb_id, imdb_id, livechart_id,
+                        poster_url, year, preferred_source_id, preferred_media_id, updated_at
+                 FROM canonical_media WHERE imdb_id = ?1 LIMIT 1",
+                params![imdb_id],
+                map_canonical_media_row,
+            )
+            .optional()?
+        {
+            return Ok(Some(found));
+        }
+    }
+    if let Some(livechart_id) = ext.livechart_id {
+        if let Some(found) = conn
+            .query_row(
+                "SELECT canonical_id, media_type, primary_title, alt_titles_json,
+                        anilist_id, mal_id, tmdb_id, imdb_id, livechart_id,
+                        poster_url, year, preferred_source_id, preferred_media_id, updated_at
+                 FROM canonical_media WHERE livechart_id = ?1 LIMIT 1",
+                params![livechart_id],
+                map_canonical_media_row,
+            )
+            .optional()?
+        {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+fn get_source_links_by_canonical_id_conn(
+    conn: &Connection,
+    canonical_id: &str,
+) -> Result<Vec<MediaSourceLink>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT source_id, media_id, canonical_id, media_type, source_title,
+                match_kind, episode_offset, linked_at
+         FROM media_source_links
+         WHERE canonical_id = ?1
+         ORDER BY linked_at DESC",
+    )?;
+    let rows = stmt.query_map(params![canonical_id], map_media_source_link_row)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+fn upsert_canonical_media_conn(
+    conn: &Connection,
+    cm: &CanonicalMedia,
+) -> Result<(), StorageError> {
+    let alt_json = serde_json::to_string(&cm.alt_titles)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO canonical_media
+         (canonical_id, media_type, primary_title, alt_titles_json,
+          anilist_id, mal_id, tmdb_id, imdb_id, livechart_id,
+          poster_url, year, preferred_source_id, preferred_media_id, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        params![
+            cm.canonical_id,
+            media_type_to_str(cm.media_type),
+            cm.primary_title,
+            alt_json,
+            cm.anilist_id,
+            cm.mal_id,
+            cm.tmdb_id,
+            cm.imdb_id,
+            cm.livechart_id,
+            cm.poster_url,
+            cm.year,
+            cm.preferred_source_id,
+            cm.preferred_media_id,
+            cm.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+fn upsert_media_source_link_conn(
+    conn: &Connection,
+    link: &MediaSourceLink,
+) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT OR REPLACE INTO media_source_links
+         (source_id, media_id, canonical_id, media_type, source_title, match_kind, episode_offset, linked_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            link.source_id,
+            link.media_id,
+            link.canonical_id,
+            media_type_to_str(link.media_type),
+            link.source_title,
+            link.match_kind,
+            link.episode_offset,
+            link.linked_at,
+        ],
+    )?;
+    Ok(())
+}
+
+fn merge_external_ids_into_canonical(cm: &mut CanonicalMedia, ext: &ExternalIds) {
+    if cm.anilist_id.is_none() {
+        cm.anilist_id = ext.anilist_id;
+    }
+    if cm.mal_id.is_none() {
+        cm.mal_id = ext.mal_id;
+    }
+    if cm.tmdb_id.is_none() {
+        cm.tmdb_id = ext.tmdb_id;
+    }
+    if cm.imdb_id.is_none() {
+        cm.imdb_id = ext
+            .imdb_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+    }
+    if cm.livechart_id.is_none() {
+        cm.livechart_id = ext.livechart_id;
+    }
+}
+
+fn merge_alt_titles(target: &mut Vec<String>, incoming: &[String]) {
+    let mut seen: HashSet<String> = target.iter().map(|s| s.to_lowercase()).collect();
+    for title in incoming {
+        let trimmed = title.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_lowercase()) {
+            target.push(trimmed.to_string());
+        }
+    }
+}
+
+fn merge_canonical_ids_conn(
+    conn: &Connection,
+    winner_id: &str,
+    loser_id: &str,
+    now: i64,
+) -> Result<(), StorageError> {
+    if winner_id == loser_id {
+        return Ok(());
+    }
+    if let (Some(mut winner), Some(loser)) = (
+        get_canonical_media_by_id_conn(conn, winner_id)?,
+        get_canonical_media_by_id_conn(conn, loser_id)?,
+    ) {
+        if winner.anilist_id.is_none() {
+            winner.anilist_id = loser.anilist_id;
+        }
+        if winner.mal_id.is_none() {
+            winner.mal_id = loser.mal_id;
+        }
+        if winner.tmdb_id.is_none() {
+            winner.tmdb_id = loser.tmdb_id;
+        }
+        if winner.imdb_id.is_none() {
+            winner.imdb_id = loser.imdb_id;
+        }
+        if winner.livechart_id.is_none() {
+            winner.livechart_id = loser.livechart_id;
+        }
+        if winner.poster_url.is_none() {
+            winner.poster_url = loser.poster_url;
+        }
+        if winner.year.is_none() {
+            winner.year = loser.year;
+        }
+        if winner.preferred_source_id.is_none() {
+            winner.preferred_source_id = loser.preferred_source_id;
+            winner.preferred_media_id = loser.preferred_media_id;
+        }
+        merge_alt_titles(&mut winner.alt_titles, &loser.alt_titles);
+        if !loser.primary_title.trim().is_empty()
+            && !loser.primary_title.eq_ignore_ascii_case(&winner.primary_title)
+        {
+            merge_alt_titles(&mut winner.alt_titles, &[loser.primary_title]);
+        }
+        winner.updated_at = now;
+        upsert_canonical_media_conn(conn, &winner)?;
+    }
+
+    conn.execute(
+        "UPDATE media_source_links SET canonical_id = ?1 WHERE canonical_id = ?2",
+        params![winner_id, loser_id],
+    )?;
+    conn.execute(
+        "UPDATE watch_progress SET canonical_id = ?1 WHERE canonical_id = ?2",
+        params![winner_id, loser_id],
+    )?;
+    conn.execute(
+        "UPDATE watchlist SET canonical_id = ?1 WHERE canonical_id = ?2",
+        params![winner_id, loser_id],
+    )?;
+    conn.execute(
+        "DELETE FROM canonical_media WHERE canonical_id = ?1",
+        params![loser_id],
+    )?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ensure_canonical_link_conn(
+    conn: &Connection,
+    source_id: &str,
+    media_id: &str,
+    media_type: MediaType,
+    title: &str,
+    poster_url: Option<&str>,
+    year: Option<i32>,
+    external_ids: Option<&ExternalIds>,
+    alt_titles: &[String],
+    match_kind: &str,
+    now: i64,
+) -> Result<CanonicalMedia, StorageError> {
+    let existing_link_cid = resolve_canonical_id_conn(conn, source_id, media_id)?;
+    let ext_match = external_ids
+        .filter(|e| !e.is_empty())
+        .and_then(|e| find_canonical_by_external_ids_conn(conn, e, media_type).ok().flatten());
+    let deterministic_id = deterministic_canonical_id(media_type, external_ids);
+
+    let target_cid = deterministic_id
+        .or_else(|| ext_match.as_ref().map(|c| c.canonical_id.clone()))
+        .or_else(|| existing_link_cid.clone())
+        .unwrap_or_else(|| format!("custom:{}", Uuid::new_v4()));
+
+    let mut base = get_canonical_media_by_id_conn(conn, &target_cid)?.unwrap_or(CanonicalMedia {
+        canonical_id: target_cid.clone(),
+        media_type,
+        primary_title: title.to_string(),
+        alt_titles: Vec::new(),
+        anilist_id: None,
+        mal_id: None,
+        tmdb_id: None,
+        imdb_id: None,
+        livechart_id: None,
+        poster_url: poster_url.map(String::from),
+        year,
+        preferred_source_id: Some(source_id.to_string()),
+        preferred_media_id: Some(media_id.to_string()),
+        updated_at: now,
+    });
+
+    if base.primary_title.trim().is_empty() && !title.trim().is_empty() {
+        base.primary_title = title.to_string();
+    }
+    if base.poster_url.is_none() {
+        base.poster_url = poster_url.map(String::from);
+    }
+    if base.year.is_none() {
+        base.year = year;
+    }
+    if let Some(ext) = external_ids {
+        merge_external_ids_into_canonical(&mut base, ext);
+    }
+    merge_alt_titles(&mut base.alt_titles, alt_titles);
+    if base.preferred_source_id.is_none() {
+        base.preferred_source_id = Some(source_id.to_string());
+        base.preferred_media_id = Some(media_id.to_string());
+    }
+    base.updated_at = now;
+    upsert_canonical_media_conn(conn, &base)?;
+
+    for loser in [
+        existing_link_cid.as_deref(),
+        ext_match.as_ref().map(|c| c.canonical_id.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if loser != target_cid {
+            merge_canonical_ids_conn(conn, &target_cid, loser, now)?;
+        }
+    }
+
+    let link = MediaSourceLink {
+        source_id: source_id.to_string(),
+        media_id: media_id.to_string(),
+        canonical_id: target_cid.clone(),
+        media_type,
+        source_title: title.to_string(),
+        match_kind: match_kind.to_string(),
+        episode_offset: 0,
+        linked_at: now,
+    };
+    upsert_media_source_link_conn(conn, &link)?;
+
+    conn.execute(
+        "UPDATE watch_progress SET canonical_id = ?1
+         WHERE source_id = ?2 AND media_id = ?3 AND (canonical_id IS NULL OR canonical_id != ?1)",
+        params![target_cid, source_id, media_id],
+    )?;
+    conn.execute(
+        "UPDATE watchlist SET canonical_id = ?1
+         WHERE source_id = ?2 AND media_id = ?3 AND (canonical_id IS NULL OR canonical_id != ?1)",
+        params![target_cid, source_id, media_id],
+    )?;
+
+    Ok(get_canonical_media_by_id_conn(conn, &target_cid)?.unwrap_or(base))
 }
 
 fn map_paired_device_row(row: &Row<'_>) -> rusqlite::Result<PairedDevice> {
@@ -1269,6 +2356,7 @@ mod tests {
             duration_ms: dur,
             updated_at,
             is_completed: completed,
+            canonical_id: None,
         }
     }
 
@@ -1327,6 +2415,7 @@ mod tests {
                 duration_ms: 0,
                 updated_at: 3000,
                 is_completed: false,
+                canonical_id: None,
             })
             .unwrap();
         // Valid -> included
@@ -1455,8 +2544,14 @@ mod tests {
                 has_new_episode: false,
                 unwatched_ahead_count: 0,
                 last_checked_at: 0,
+                canonical_id: None,
+                external_ids: None,
+                next_airing_at: None,
+                next_airing_episode: None,
             }],
             repositories: vec![],
+            canonical_media: vec![],
+            media_source_links: vec![],
         };
 
         let summary = storage.merge_sync_payload(&remote).unwrap();
@@ -1537,6 +2632,10 @@ mod tests {
                 has_new_episode: true,
                 unwatched_ahead_count: 1,
                 last_checked_at: 2000,
+                canonical_id: None,
+                external_ids: None,
+                next_airing_at: None,
+                next_airing_episode: None,
             })
             .unwrap();
 
@@ -1741,6 +2840,10 @@ mod tests {
                 has_new_episode: true,
                 unwatched_ahead_count: 2,
                 last_checked_at: 5000,
+                canonical_id: None,
+                external_ids: None,
+                next_airing_at: None,
+                next_airing_episode: None,
             })
             .unwrap();
         storage
@@ -1992,6 +3095,8 @@ mod tests {
                 last_synced_at: 2000,
                 last_error: None,
             }],
+            canonical_media: vec![],
+            media_source_links: vec![],
         };
 
         let summary = storage.merge_sync_payload(&remote).unwrap();
@@ -2004,5 +3109,235 @@ mod tests {
         let exported = storage.export_sync_payload().unwrap();
         assert_eq!(exported.repositories.len(), 1);
         assert_eq!(exported.repositories[0].url, "https://example.com/repo.json");
+    }
+
+    #[test]
+    fn canonical_progress_unification_and_source_switch() {
+        let storage = AtrisStorage::open_in_memory().unwrap();
+
+        // User watches E1 (completed) and E2 (in-progress) on ReAnime
+        storage
+            .upsert_watch_progress(&WatchProgress {
+                media_id: "solo-leveling".into(),
+                source_id: "builtin_reanime".into(),
+                r#type: MediaType::ANIME,
+                title: "Solo Leveling".into(),
+                poster_url: None,
+                season_number: Some(1),
+                episode_number: Some(1),
+                position_ms: 1_400_000,
+                duration_ms: 1_440_000,
+                updated_at: 1000,
+                is_completed: true,
+                canonical_id: None,
+            })
+            .unwrap();
+        storage
+            .upsert_watch_progress(&WatchProgress {
+                media_id: "solo-leveling".into(),
+                source_id: "builtin_reanime".into(),
+                r#type: MediaType::ANIME,
+                title: "Solo Leveling".into(),
+                poster_url: None,
+                season_number: Some(1),
+                episode_number: Some(2),
+                position_ms: 500_000,
+                duration_ms: 1_440_000,
+                updated_at: 2000,
+                is_completed: false,
+                canonical_id: None,
+            })
+            .unwrap();
+
+        // User also has Solo Leveling in watchlist on ReAnime
+        storage
+            .upsert_watchlist_item(&WatchlistItem {
+                media_id: "solo-leveling".into(),
+                source_id: "builtin_reanime".into(),
+                r#type: MediaType::ANIME,
+                title: "Solo Leveling".into(),
+                poster_url: None,
+                year: Some(2024),
+                rating: Some(8.7),
+                added_at: 500,
+                last_watched_season: Some(1),
+                last_watched_episode: Some(1),
+                known_episode_count: 12,
+                latest_available_season: Some(1),
+                latest_available_episode: Some(2),
+                latest_episode_count: 12,
+                has_new_episode: true,
+                unwatched_ahead_count: 11,
+                last_checked_at: 1500,
+                canonical_id: None,
+                external_ids: None,
+                next_airing_at: None,
+                next_airing_episode: None,
+            })
+            .unwrap();
+
+        // Switch source from ReAnime to AnimeX (AniList ID 151807)
+        let ext = ExternalIds {
+            anilist_id: Some(151807),
+            ..Default::default()
+        };
+        let switch_res = storage
+            .switch_media_source(
+                "builtin_reanime",
+                "solo-leveling",
+                "builtin_animex",
+                "151807",
+                MediaType::ANIME,
+                "Solo Leveling",
+                Some("https://example.com/solo.jpg"),
+                Some(2024),
+                Some(&ext),
+                &["Ore dake Level Up na Ken".into()],
+            )
+            .unwrap();
+
+        assert_eq!(switch_res.canonical_id, "anilist:151807");
+        assert_eq!(switch_res.new_source_id, "builtin_animex");
+        assert_eq!(switch_res.new_media_id, "151807");
+        assert_eq!(switch_res.migrated_progress_count, 2);
+        assert!(switch_res.watchlist_updated);
+
+        // Watchlist should NOT duplicate — only 1 row pointing to builtin_animex:151807
+        let wl = storage.get_watchlist().unwrap();
+        assert_eq!(wl.len(), 1);
+        assert_eq!(wl[0].source_id, "builtin_animex");
+        assert_eq!(wl[0].media_id, "151807");
+        assert_eq!(wl[0].canonical_id.as_deref(), Some("anilist:151807"));
+
+        // Progress queried from AnimeX should see both E1 and E2 from ReAnime!
+        let animex_progress = storage
+            .get_all_progress_for_media("builtin_animex", "151807")
+            .unwrap();
+        assert_eq!(animex_progress.len(), 2);
+
+        // Now user watches E2 further on AnimeX (t=4000, not completed yet)
+        storage
+            .upsert_watch_progress(&WatchProgress {
+                media_id: "151807".into(),
+                source_id: "builtin_animex".into(),
+                r#type: MediaType::ANIME,
+                title: "Solo Leveling".into(),
+                poster_url: None,
+                season_number: Some(1),
+                episode_number: Some(2),
+                position_ms: 900_000,
+                duration_ms: 1_440_000,
+                updated_at: 4000,
+                is_completed: false,
+                canonical_id: None,
+            })
+            .unwrap();
+
+        // Deduplicated progress for E2 should have position_ms = 900_000
+        let unified = storage
+            .get_all_progress_for_media("builtin_animex", "151807")
+            .unwrap();
+        assert_eq!(unified.len(), 2);
+        let ep2 = unified.iter().find(|p| p.episode_number == Some(2)).unwrap();
+        assert_eq!(ep2.position_ms, 900_000);
+        assert!(!ep2.is_completed);
+
+        // Continue watching should deduplicate across sources (only 1 entry for Solo Leveling)
+        let cw = storage.get_continue_watching(20).unwrap();
+        assert_eq!(cw.len(), 1);
+        assert_eq!(cw[0].source_id, "builtin_animex");
+        assert_eq!(cw[0].position_ms, 900_000);
+
+        // Completing E1 on ReAnime (t=1000) + marking E1 incomplete on AnimeX (t=5000) still keeps is_completed = true (OR)
+        storage
+            .upsert_watch_progress(&WatchProgress {
+                media_id: "151807".into(),
+                source_id: "builtin_animex".into(),
+                r#type: MediaType::ANIME,
+                title: "Solo Leveling".into(),
+                poster_url: None,
+                season_number: Some(1),
+                episode_number: Some(1),
+                position_ms: 60_000,
+                duration_ms: 1_440_000,
+                updated_at: 5000,
+                is_completed: false,
+                canonical_id: None,
+            })
+            .unwrap();
+        let unified2 = storage
+            .get_all_progress_for_media("builtin_animex", "151807")
+            .unwrap();
+        let ep1 = unified2.iter().find(|p| p.episode_number == Some(1)).unwrap();
+        assert!(ep1.is_completed);
+
+        // Links query returns both sources
+        let links = storage
+            .get_media_source_links("builtin_animex", "151807")
+            .unwrap();
+        assert_eq!(links.len(), 2);
+    }
+
+    #[test]
+    fn sync_payload_exports_and_merges_canonical_media_and_links() {
+        let storage_a = AtrisStorage::open_in_memory().unwrap();
+        let ext = ExternalIds {
+            anilist_id: Some(154587),
+            mal_id: Some(52991),
+            ..Default::default()
+        };
+        storage_a
+            .ensure_canonical_link(
+                "builtin_animex",
+                "154587",
+                MediaType::ANIME,
+                "Frieren",
+                Some("https://example.com/frieren.jpg"),
+                Some(2023),
+                Some(&ext),
+                &["Sousou no Frieren".into()],
+                "exact_anilist",
+            )
+            .unwrap();
+
+        let exported = storage_a.export_sync_payload().unwrap();
+        assert_eq!(exported.canonical_media.len(), 1);
+        assert_eq!(exported.media_source_links.len(), 1);
+
+        let storage_b = AtrisStorage::open_in_memory().unwrap();
+        storage_b.merge_sync_payload(&exported).unwrap();
+
+        let resolved = storage_b
+            .resolve_canonical_id("builtin_animex", "154587")
+            .unwrap();
+        assert_eq!(resolved.as_deref(), Some("anilist:154587"));
+        let cm = storage_b
+            .get_canonical_media_by_id("anilist:154587")
+            .unwrap()
+            .unwrap();
+        assert_eq!(cm.mal_id, Some(52991));
+    }
+
+    #[test]
+    fn schedule_cache_stores_and_expires() {
+        let storage = AtrisStorage::open_in_memory().unwrap();
+        let now = now_ms();
+        storage
+            .set_schedule_cache("seasonal:SPRING:2025", r#"{"items":[]}"#, now)
+            .unwrap();
+
+        let hit = storage
+            .get_schedule_cache("seasonal:SPRING:2025", 60_000)
+            .unwrap();
+        assert!(hit.is_some());
+
+        // Stale entry (fetched_at = 1) should expire when max_age_ms = 1000
+        storage
+            .set_schedule_cache("seasonal:OLD:2020", r#"{"items":[]}"#, 1)
+            .unwrap();
+        let expired = storage
+            .get_schedule_cache("seasonal:OLD:2020", 1000)
+            .unwrap();
+        assert!(expired.is_none());
     }
 }

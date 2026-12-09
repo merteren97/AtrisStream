@@ -3,8 +3,8 @@ use crate::http::HttpClient;
 use crate::provider::{MediaProvider, SourceError};
 use async_trait::async_trait;
 use atris_core::{
-    Episode, HomeSection, MediaCard, MediaDetails, MediaType, PagedResult, ProviderManifest,
-    Season, StreamResult,
+    BrowseFilter, BrowsePreset, Episode, ExternalIds, HomeSection, MediaCard, MediaDetails,
+    MediaType, PagedResult, ProviderManifest, Season, StreamResult,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -53,11 +53,78 @@ impl MediaProvider for ReAnimeProvider {
         Ok(parse_reanime_home(&root))
     }
 
+    fn get_browse_presets(&self, media_type: MediaType) -> Vec<BrowsePreset> {
+        if media_type != MediaType::ANIME {
+            return Vec::new();
+        }
+        vec![
+            BrowsePreset {
+                id: "latest_aired".into(),
+                label: "Latest Aired".into(),
+                label_key: Some("browse.preset.latestAired".into()),
+                media_types: vec![MediaType::ANIME],
+                is_default: true,
+            },
+            BrowsePreset {
+                id: "new_on_site".into(),
+                label: "New on Site".into(),
+                label_key: Some("browse.preset.newOnSite".into()),
+                media_types: vec![MediaType::ANIME],
+                is_default: false,
+            },
+            BrowsePreset {
+                id: "trending".into(),
+                label: "Trending".into(),
+                label_key: Some("browse.preset.trending".into()),
+                media_types: vec![MediaType::ANIME],
+                is_default: false,
+            },
+            BrowsePreset {
+                id: "all".into(),
+                label: "All".into(),
+                label_key: Some("browse.preset.all".into()),
+                media_types: vec![MediaType::ANIME],
+                is_default: false,
+            },
+        ]
+    }
+
     async fn browse(
+        &self,
+        media_type: MediaType,
+        page: u32,
+    ) -> Result<PagedResult<MediaCard>, SourceError> {
+        self.browse_filtered(media_type, page, None).await
+    }
+
+    async fn browse_filtered(
         &self,
         _media_type: MediaType,
         page: u32,
+        filter: Option<BrowseFilter>,
     ) -> Result<PagedResult<MediaCard>, SourceError> {
+        let preset = filter
+            .as_ref()
+            .and_then(|f| f.preset_id.as_deref())
+            .unwrap_or("all");
+
+        if matches!(preset, "latest_aired" | "new_on_site" | "trending") && page == 1 {
+            let url = format!("{SITE_URL}/api/v1/home");
+            let body = self.http.get_text(&url, &Self::headers()).await?;
+            let root: Value = serde_json::from_str(&body)?;
+            let data = root.get("data").unwrap_or(&root);
+            let items: Vec<MediaCard> = data
+                .get(preset)
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(parse_anime_card).collect())
+                .unwrap_or_default();
+            return Ok(PagedResult {
+                items,
+                page: 1,
+                has_next_page: false,
+            });
+        }
+
         let offset = page.saturating_sub(1) * 24;
         let url = format!("{SITE_URL}/api/v1/search?limit=24&offset={offset}");
         let body = self.http.get_text(&url, &Self::headers()).await?;
@@ -251,6 +318,21 @@ pub fn parse_reanime_details(root: &Value, id: &str, episodes: Vec<Episode>) -> 
         }]
     };
 
+    let anilist_id = int_field(info, &["anilist_id", "anilistId"])
+        .map(|n| n as i64)
+        .or_else(|| {
+            str_field(info, &["anilist_id", "anilistId"]).and_then(|s| s.parse::<i64>().ok())
+        });
+    let mal_id = int_field(info, &["mal_id", "malId", "idMal"])
+        .map(|n| n as i64)
+        .or_else(|| str_field(info, &["mal_id", "malId"]).and_then(|s| s.parse::<i64>().ok()));
+    let external_ids = ExternalIds {
+        anilist_id,
+        mal_id,
+        ..Default::default()
+    };
+    let alt_titles = extract_alt_titles(info, &title);
+
     MediaDetails {
         id: id.to_string(),
         source_id: SOURCE_ID.to_string(),
@@ -266,6 +348,12 @@ pub fn parse_reanime_details(root: &Value, id: &str, episodes: Vec<Episode>) -> 
         runtime_minutes: int_field(info, &["duration", "episode_duration", "episodeDuration"]),
         seasons,
         browser_playback_url: None,
+        external_ids: if external_ids.is_empty() {
+            None
+        } else {
+            Some(external_ids)
+        },
+        alt_titles,
     }
 }
 
@@ -375,6 +463,38 @@ fn extract_title(val: &Value) -> Option<String> {
         }
     }
     str_field(val, &["titleEnglish", "titleRomaji", "name"])
+}
+
+fn extract_alt_titles(val: &Value, primary: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    seen.insert(primary.trim().to_lowercase());
+    let mut push = |s: &str| {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_lowercase()) {
+            out.push(trimmed.to_string());
+        }
+    };
+    if let Some(obj) = val.get("title").and_then(|v| v.as_object()) {
+        for k in ["english", "romaji", "native", "user_preferred", "userPreferred"] {
+            if let Some(s) = obj.get(k).and_then(|v| v.as_str()) {
+                push(s);
+            }
+        }
+    }
+    for k in ["titleEnglish", "titleRomaji", "titleNative", "title_english", "title_romaji"] {
+        if let Some(s) = val.get(k).and_then(|v| v.as_str()) {
+            push(s);
+        }
+    }
+    if let Some(arr) = val.get("synonyms").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                push(s);
+            }
+        }
+    }
+    out
 }
 
 fn extract_image_url(val: &Value, keys: &[&str]) -> Option<String> {
@@ -529,5 +649,33 @@ mod tests {
             resolve_reanime_anilist_id(&fallback_slug, "media-id"),
             "only-slug"
         );
+    }
+
+    #[test]
+    fn reanime_presets_and_details_external_ids() {
+        let provider = ReAnimeProvider::new(HttpClient::new());
+        let presets = provider.get_browse_presets(MediaType::ANIME);
+        let ids: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["latest_aired", "new_on_site", "trending", "all"]);
+        assert!(provider.get_browse_presets(MediaType::MOVIE).is_empty());
+
+        let root = serde_json::json!({
+            "data": {
+                "anime_id": "solo-leveling",
+                "anilist_id": 151807,
+                "mal_id": 52299,
+                "title": {
+                    "english": "Solo Leveling",
+                    "romaji": "Ore dake Level Up na Ken"
+                }
+            }
+        });
+        let details = parse_reanime_details(&root, "solo-leveling", Vec::new());
+        let ext = details.external_ids.unwrap();
+        assert_eq!(ext.anilist_id, Some(151807));
+        assert_eq!(ext.mal_id, Some(52299));
+        assert!(details
+            .alt_titles
+            .contains(&"Ore dake Level Up na Ken".to_string()));
     }
 }

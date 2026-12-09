@@ -49,6 +49,41 @@ data class PagedResult<T>(
 )
 
 /**
+ * Source-specific browse preset (e.g. Popular, Trending, Latest, Top Rated).
+ */
+@Serializable
+data class BrowsePreset(
+    val id: String,
+    val label: String,
+    val labelKey: String? = null,
+    val mediaTypes: List<MediaType> = emptyList(),
+    val isDefault: Boolean = false
+)
+
+/**
+ * Filter criteria passed to [MediaProvider.browseFiltered].
+ */
+@Serializable
+data class BrowseFilter(
+    val presetId: String? = null,
+    val genre: String? = null,
+    val year: Int? = null,
+    val status: String? = null
+)
+
+/**
+ * Cross-platform external catalog identifiers for canonical media matching.
+ */
+@Serializable
+data class ExternalIds(
+    val anilistId: Long? = null,
+    val malId: Long? = null,
+    val tmdbId: Long? = null,
+    val imdbId: String? = null,
+    val livechartId: Long? = null
+)
+
+/**
  * Full metadata for a movie, series, anime, or live channel.
  */
 @Serializable
@@ -66,7 +101,9 @@ data class MediaDetails(
     val cast: List<String> = emptyList(),
     val runtimeMinutes: Int? = null,
     val seasons: List<Season> = emptyList(),
-    val browserPlaybackUrl: String? = null
+    val browserPlaybackUrl: String? = null,
+    val externalIds: ExternalIds? = null,
+    val altTitles: List<String> = emptyList()
 )
 
 /**

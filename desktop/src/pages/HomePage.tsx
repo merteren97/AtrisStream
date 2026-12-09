@@ -135,7 +135,7 @@ export function HomePage() {
         const heroMeta = getMediaTypeMeta(heroItem.type);
         const HeroTypeIcon = heroMeta.Icon;
         return (
-          <div className="relative h-[260px] w-full overflow-hidden rounded-3xl border border-white/10 bg-[#141923] shadow-2xl sm:h-[340px] sm:rounded-2xl">
+          <div className="relative h-[260px] w-full overflow-hidden rounded-3xl border border-white/[0.08] bg-[#111318] shadow-2xl sm:h-[340px] sm:rounded-2xl">
             {(heroItem.backdropUrl || heroItem.posterUrl) && (
               <img
                 src={heroItem.backdropUrl ?? heroItem.posterUrl ?? ""}
@@ -143,17 +143,17 @@ export function HomePage() {
                 className="h-full w-full object-cover opacity-65 sm:opacity-55"
               />
             )}
-            <div className="absolute inset-0 bg-gradient-to-r from-[#0B0E14] via-[#0B0E14]/75 to-transparent" />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#0B0E14] via-[#0B0E14]/45 to-transparent" />
+            <div className="absolute inset-0 bg-gradient-to-r from-[#08090C] via-[#08090C]/75 to-transparent" />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#08090C] via-[#08090C]/45 to-transparent" />
 
             <div className="absolute bottom-4 left-4 right-4 max-w-xl space-y-2.5 sm:bottom-8 sm:left-8 sm:right-auto sm:space-y-4">
               <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#38BDF8]/30 bg-[#38BDF8]/20 px-2.5 py-0.5 text-xs font-semibold text-[#38BDF8] backdrop-blur-sm">
-                  <HeroTypeIcon className="h-3 w-3" />
+                <span className="inline-flex items-center gap-1.5 rounded-[7px] border border-[#38BDF8]/[0.32] bg-[#38BDF8]/[0.14] px-2.5 py-0.5 text-xs font-semibold text-[#E0F2FE] backdrop-blur-sm">
+                  <HeroTypeIcon className="h-3 w-3 text-[#38BDF8]" />
                   {heroItem.type}
                 </span>
                 {heroItem.year && (
-                  <span className="text-xs font-medium text-[#94A3B8]">
+                  <span className="text-xs font-medium text-[#8B95A7]">
                     {heroItem.year}
                   </span>
                 )}
@@ -177,7 +177,7 @@ export function HomePage() {
                       mediaType: heroItem.type,
                     })
                   }
-                  className="flex min-h-[44px] items-center gap-2 rounded-xl bg-[#38BDF8] px-5 py-2.5 text-sm font-semibold text-[#0B0E14] shadow-lg shadow-[#38BDF8]/25 transition-transform hover:scale-[1.02] active:scale-[0.98]"
+                  className="btn-obsidian-primary flex min-h-[44px] items-center gap-2 px-5 py-2.5 text-sm"
                 >
                   <Play className="h-4 w-4 fill-current" />
                   <span>{t.home.watchNow}</span>
@@ -190,7 +190,7 @@ export function HomePage() {
                       mediaType: heroItem.type,
                     })
                   }
-                  className="flex min-h-[44px] items-center gap-2 rounded-xl border border-white/15 bg-[#1C2331]/90 px-4 py-2.5 text-sm font-medium text-[#F8FAFC] backdrop-blur-md transition-colors hover:border-[#38BDF8]"
+                  className="btn-obsidian-glass flex min-h-[44px] items-center gap-2 px-4 py-2.5 text-sm font-medium backdrop-blur-md"
                 >
                   <Info className="h-4 w-4" />
                   <span>{t.home.details}</span>
@@ -293,12 +293,12 @@ export function HomePage() {
         <div className="space-y-6">
           {[1, 2].map((row) => (
             <div key={row} className="space-y-3">
-              <div className="h-6 w-48 animate-pulse rounded-lg bg-[#1C2331]" />
+              <div className="h-6 w-48 animate-pulse rounded-lg bg-[#111318]" />
               <div className="flex gap-4 overflow-hidden">
                 {[1, 2, 3, 4, 5, 6].map((card) => (
                   <div
                     key={card}
-                    className="h-[255px] w-[170px] shrink-0 animate-pulse rounded-xl bg-[#1C2331]"
+                    className="h-[255px] w-[170px] shrink-0 animate-pulse rounded-xl bg-[#111318]"
                   />
                 ))}
               </div>
@@ -356,16 +356,16 @@ export function HomePage() {
 
       {/* Empty state */}
       {!loadingHome && homeSections.length === 0 && (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-[#283347] bg-[#141923] p-12 text-center">
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-[#111318] p-12 text-center">
           <p className="text-lg font-semibold text-[#F8FAFC]">
             {t.home.emptyTitle}
           </p>
-          <p className="mt-1 max-w-md text-sm text-[#94A3B8]">
+          <p className="mt-1 max-w-md text-sm text-[#8B95A7]">
             {t.home.emptyHint}
           </p>
           <button
             onClick={() => refetchHome()}
-            className="mt-4 flex items-center gap-2 rounded-xl bg-[#38BDF8] px-4 py-2 text-sm font-semibold text-[#0B0E14]"
+            className="btn-obsidian-primary mt-4 flex items-center gap-2 px-4 py-2 text-sm"
           >
             <RefreshCw className="h-4 w-4" />
             <span>{t.common.retry}</span>

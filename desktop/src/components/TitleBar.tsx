@@ -20,7 +20,7 @@ export function TitleBar({
   const [appVersion, setAppVersion] = useState<string>(
     () =>
       (import.meta as unknown as { env?: { VITE_APP_VERSION?: string } }).env
-        ?.VITE_APP_VERSION ?? "0.1.7"
+        ?.VITE_APP_VERSION ?? "0.2.2"
   );
   const [isMaximized, setIsMaximized] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(
@@ -108,20 +108,20 @@ export function TitleBar({
   };
 
   return (
-    <header className="z-[60] flex h-9 w-full shrink-0 select-none items-center border-b border-[#283347] bg-[#0E131C] pl-3">
+    <header className="z-[60] flex h-9 w-full shrink-0 select-none items-center border-b border-white/[0.08] bg-[#0B0C10] pl-3">
       {/* Full drag region covering branding and spacer */}
       <div
         data-tauri-drag-region
         onDoubleClick={() => void handleToggleMaximize()}
         className="flex h-full min-w-0 flex-1 items-center gap-2"
       >
-        <div className="pointer-events-none flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#38BDF8] to-[#818CF8] text-[#0B0E14]">
+        <div className="pointer-events-none flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#38BDF8] to-[#818CF8] text-[#08090C]">
           <Clapperboard className="pointer-events-none h-3.5 w-3.5" />
         </div>
         <span className="pointer-events-none truncate text-xs font-bold tracking-tight text-[#F8FAFC]">
           AtrisStream
         </span>
-        <span className="pointer-events-none shrink-0 rounded-md border border-[#283347] bg-[#141923] px-1.5 py-0.5 text-[10px] font-medium text-[#94A3B8]">
+        <span className="pointer-events-none shrink-0 rounded-md border border-white/[0.08] bg-[#111318] px-1.5 py-0.5 text-[10px] font-medium text-[#8B95A7]">
           v{appVersion}
         </span>
         {hasUpdate && onOpenUpdateModal && (
@@ -138,9 +138,9 @@ export function TitleBar({
                 ? `Update available: v${updateVersion}`
                 : "Update available"
             }
-            className="pointer-events-auto ml-1 flex shrink-0 items-center gap-1 rounded-md border border-[#38BDF8]/40 bg-[#38BDF8]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#38BDF8] transition-colors hover:bg-[#38BDF8]/25"
+            className="pointer-events-auto ml-1 flex shrink-0 items-center gap-1 rounded-[7px] border border-[#38BDF8]/[0.36] bg-[#38BDF8]/[0.13] px-1.5 py-0.5 text-[10px] font-semibold text-[#E0F2FE] transition-colors hover:bg-[#38BDF8]/[0.22]"
           >
-            <ArrowUpCircle className="h-3 w-3" />
+            <ArrowUpCircle className="h-3 w-3 text-[#38BDF8]" />
             <span>{updateVersion ? `v${updateVersion}` : "Update"}</span>
           </button>
         )}
@@ -153,7 +153,7 @@ export function TitleBar({
           onClick={handleMinimize}
           title="Minimize"
           aria-label="Minimize"
-          className="flex h-full w-11 items-center justify-center text-[#94A3B8] transition-colors hover:bg-[#1C2331] hover:text-[#F8FAFC]"
+          className="flex h-full w-11 items-center justify-center text-[#8B95A7] transition-colors hover:bg-[#171A21] hover:text-[#F8FAFC]"
         >
           <Minus className="h-3.5 w-3.5" />
         </button>
@@ -162,7 +162,7 @@ export function TitleBar({
           onClick={() => void handleToggleMaximize()}
           title={isMaximized ? "Restore" : "Maximize"}
           aria-label={isMaximized ? "Restore" : "Maximize"}
-          className="flex h-full w-11 items-center justify-center text-[#94A3B8] transition-colors hover:bg-[#1C2331] hover:text-[#F8FAFC]"
+          className="flex h-full w-11 items-center justify-center text-[#8B95A7] transition-colors hover:bg-[#171A21] hover:text-[#F8FAFC]"
         >
           {isMaximized ? (
             <Copy className="h-3 w-3" />
@@ -175,7 +175,7 @@ export function TitleBar({
           onClick={handleClose}
           title="Close"
           aria-label="Close"
-          className="flex h-full w-11 items-center justify-center text-[#94A3B8] transition-colors hover:bg-[#E81123] hover:text-white"
+          className="flex h-full w-11 items-center justify-center text-[#8B95A7] transition-colors hover:bg-[#E81123] hover:text-white"
         >
           <X className="h-3.5 w-3.5" />
         </button>

@@ -22,7 +22,7 @@ export function Sidebar() {
   const collapsed = useAppStore((s) => s.sidebarCollapsed);
   const navigate = useAppStore((s) => s.navigate);
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
-  const [appVersion, setAppVersion] = useState("0.1.0");
+  const [appVersion, setAppVersion] = useState("0.2.2");
 
   useEffect(() => {
     getVersion()
@@ -45,19 +45,19 @@ export function Sidebar() {
 
   return (
     <aside
-      className={`flex h-full shrink-0 flex-col border-r border-[#283347] bg-[#141923] transition-all duration-200 ${
+      className={`flex h-full shrink-0 flex-col border-r border-white/[0.08] bg-[#0B0C10] transition-all duration-200 ${
         collapsed ? "w-[72px]" : "w-[228px]"
       }`}
     >
       {/* Brand / Collapse Toggle */}
       <div
-        className={`flex h-16 items-center border-b border-[#283347] ${
+        className={`flex h-16 items-center border-b border-white/[0.08] ${
           collapsed ? "justify-center px-0" : "justify-between px-4"
         }`}
       >
         {!collapsed && (
           <div className="flex items-center gap-2.5 overflow-hidden">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#38BDF8] to-[#818CF8] text-[#0B0E14] shadow-lg shadow-[#38BDF8]/20">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#38BDF8] to-[#818CF8] text-[#08090C] shadow-lg shadow-[#38BDF8]/20">
               <Clapperboard className="h-5 w-5" />
             </div>
             <span className="truncate text-lg font-bold tracking-tight text-[#F8FAFC]">
@@ -67,7 +67,7 @@ export function Sidebar() {
         )}
         <button
           onClick={toggleSidebar}
-          className="rounded-lg p-1.5 text-[#94A3B8] transition-colors hover:bg-[#1C2331] hover:text-[#F8FAFC]"
+          className="rounded-[9px] p-1.5 text-[#8B95A7] transition-colors hover:bg-[#171A21] hover:text-[#F8FAFC]"
           title="Toggle sidebar"
         >
           {collapsed ? (
@@ -88,19 +88,19 @@ export function Sidebar() {
               key={item.id}
               onClick={() => navigate(item.id)}
               title={collapsed ? item.label : undefined}
-              className={`group flex items-center rounded-xl text-sm font-medium transition-all ${
+              className={`group flex items-center rounded-[10px] text-sm font-medium transition-all ${
                 collapsed
                   ? "mx-auto h-10 w-11 justify-center gap-0 px-0"
                   : "w-full gap-3 px-3 py-2.5"
               } ${
                 active
-                  ? "bg-[#38BDF8]/15 text-[#38BDF8] shadow-inner shadow-[#38BDF8]/10"
-                  : "text-[#94A3B8] hover:bg-[#1C2331] hover:text-[#F8FAFC]"
+                  ? "bg-[#38BDF8]/[0.10] text-[#F8FAFC] ring-1 ring-[#38BDF8]/[0.28]"
+                  : "text-[#8B95A7] hover:bg-[#171A21] hover:text-[#F8FAFC]"
               }`}
             >
               <Icon
                 className={`h-5 w-5 shrink-0 transition-transform group-hover:scale-105 ${
-                  active ? "text-[#38BDF8]" : "text-[#94A3B8] group-hover:text-[#F8FAFC]"
+                  active ? "text-[#38BDF8]" : "text-[#8B95A7] group-hover:text-[#F8FAFC]"
                 }`}
               />
               {!collapsed && <span className="truncate">{item.label}</span>}
@@ -111,7 +111,7 @@ export function Sidebar() {
 
       {/* Version badge */}
       {!collapsed && (
-        <div className="border-t border-[#283347] px-4 py-3 text-xs text-[#94A3B8]">
+        <div className="border-t border-white/[0.08] px-4 py-3 text-xs text-[#8B95A7]">
           AtrisStream Desktop v{appVersion}
         </div>
       )}

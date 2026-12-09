@@ -1,6 +1,9 @@
 package com.atrishub.atrisstream.core.sourceengine.movy
 
+import com.atrishub.atrisstream.core.model.BrowseFilter
+import com.atrishub.atrisstream.core.model.BrowsePreset
 import com.atrishub.atrisstream.core.model.Episode
+import com.atrishub.atrisstream.core.model.ExternalIds
 import com.atrishub.atrisstream.core.model.HomeSection
 import com.atrishub.atrisstream.core.model.MediaCard
 import com.atrishub.atrisstream.core.model.MediaDetails
@@ -102,11 +105,96 @@ class MovyProvider(
         return sections
     }
 
+    override fun getBrowsePresets(type: MediaType): List<BrowsePreset> = when (type) {
+        MediaType.MOVIE -> listOf(
+            BrowsePreset("popular", "Popular", "preset_popular", listOf(MediaType.MOVIE), isDefault = true),
+            BrowsePreset("trending", "Trending", "preset_trending", listOf(MediaType.MOVIE)),
+            BrowsePreset("latest", "Latest", "preset_latest", listOf(MediaType.MOVIE)),
+            BrowsePreset("top_rated", "Top Rated", "preset_top_rated", listOf(MediaType.MOVIE)),
+            BrowsePreset("now_playing", "Now Playing", "preset_now_playing", listOf(MediaType.MOVIE))
+        )
+        MediaType.TV -> listOf(
+            BrowsePreset("popular", "Popular", "preset_popular", listOf(MediaType.TV), isDefault = true),
+            BrowsePreset("trending", "Trending", "preset_trending", listOf(MediaType.TV)),
+            BrowsePreset("latest", "Latest", "preset_latest", listOf(MediaType.TV)),
+            BrowsePreset("top_rated", "Top Rated", "preset_top_rated", listOf(MediaType.TV)),
+            BrowsePreset("on_air", "On Air", "preset_on_air", listOf(MediaType.TV))
+        )
+        MediaType.ANIME -> listOf(
+            BrowsePreset("popular", "Popular", "preset_popular", listOf(MediaType.ANIME), isDefault = true),
+            BrowsePreset("trending", "Trending", "preset_trending", listOf(MediaType.ANIME)),
+            BrowsePreset("latest", "Latest", "preset_latest", listOf(MediaType.ANIME))
+        )
+        MediaType.LIVE -> emptyList()
+    }
+
+    override suspend fun browseFiltered(
+        type: MediaType,
+        page: Int,
+        filter: BrowseFilter?
+    ): PagedResult<MediaCard> {
+        val preset = filter?.presetId?.lowercase()?.takeIf { it.isNotBlank() }
+            ?: return browse(type, page)
+        if (type == MediaType.ANIME) {
+            return browseAnimePreset(preset, page)
+        }
+        return browseTmdbPreset(type, page, preset, filter)
+    }
+
     override suspend fun browse(type: MediaType, page: Int): PagedResult<MediaCard> {
         return when (type) {
             MediaType.ANIME -> browseAnime(page)
             MediaType.TV, MediaType.MOVIE, MediaType.LIVE -> browseTmdb(type, page)
         }
+    }
+
+    private suspend fun browseTmdbPreset(
+        type: MediaType,
+        page: Int,
+        preset: String,
+        filter: BrowseFilter?
+    ): PagedResult<MediaCard> {
+        val mediaSeg = if (type == MediaType.TV) "tv" else "movie"
+        val yearParam = filter?.year?.let { y ->
+            if (type == MediaType.TV) "&first_air_date_year=$y" else "&primary_release_year=$y"
+        }.orEmpty()
+        val url = when (preset) {
+            "trending" -> "$TMDB_PROXY/trending/$mediaSeg/week?page=$page&language=tr-TR"
+            "top_rated" -> "$TMDB_PROXY/$mediaSeg/top_rated?page=$page&language=tr-TR"
+            "now_playing" -> "$TMDB_PROXY/movie/now_playing?page=$page&language=tr-TR"
+            "on_air" -> "$TMDB_PROXY/tv/on_the_air?page=$page&language=tr-TR"
+            "latest" -> {
+                val sortKey = if (type == MediaType.TV) "first_air_date.desc" else "primary_release_date.desc"
+                "$TMDB_PROXY/discover/$mediaSeg?page=$page&language=tr-TR&include_adult=false&include_video=false&sort_by=$sortKey&vote_count.gte=20$yearParam"
+            }
+            else -> "$TMDB_PROXY/discover/$mediaSeg?page=$page&language=tr-TR&include_adult=false&include_video=false&sort_by=popularity.desc$yearParam"
+        }
+        val body = networkClient.getText(url, SITE_HEADERS)
+        val root = json.parseToJsonElement(body).jsonObject
+        val totalPages = root.int("total_pages") ?: 1
+        val items = (root["results"] as? JsonArray)
+            ?.mapNotNull { parseTmdbCard(it as? JsonObject, type) }
+            .orEmpty()
+        return PagedResult(items = items, page = page, hasNextPage = page < totalPages)
+    }
+
+    private suspend fun browseAnimePreset(preset: String, page: Int): PagedResult<MediaCard> {
+        val endpoint = when (preset) {
+            "trending" -> "$ANIME_API/top-airing?page=$page"
+            "latest" -> "$ANIME_API/recently-updated?page=$page"
+            else -> return browseAnime(page)
+        }
+        return runCatching {
+            val body = networkClient.getText(endpoint, SITE_HEADERS)
+            val root = json.parseToJsonElement(body).jsonObject
+            val results = root["results"]?.jsonObject ?: return@runCatching browseAnime(page)
+            val totalPages = results.int("totalPages") ?: 1
+            val items = (results["data"] as? JsonArray)
+                ?.mapNotNull { parseAnimeCard(it as? JsonObject) }
+                .orEmpty()
+            if (items.isEmpty()) browseAnime(page)
+            else PagedResult(items = items, page = page, hasNextPage = page < totalPages)
+        }.getOrElse { browseAnime(page) }
     }
 
     private suspend fun browseTmdb(type: MediaType, page: Int): PagedResult<MediaCard> {
@@ -230,6 +318,16 @@ class MovyProvider(
                 )
             }.orEmpty()
 
+            val externalIdsObj = root["external_ids"] as? JsonObject
+            val externalIds = ExternalIds(
+                tmdbId = id.toLongOrNull() ?: root.int("id")?.toLong(),
+                imdbId = externalIdsObj?.str("imdb_id") ?: root.str("imdb_id")
+            )
+            val altTitles = listOfNotNull(
+                root.str("original_title"),
+                root.str("original_name")
+            ).filter { it.isNotBlank() && !it.equals(title, ignoreCase = true) }.distinct()
+
             MediaDetails(
                 id = id,
                 sourceId = SOURCE_ID,
@@ -243,7 +341,9 @@ class MovyProvider(
                 genres = genres,
                 cast = cast,
                 runtimeMinutes = runtime,
-                seasons = seasons
+                seasons = seasons,
+                externalIds = externalIds,
+                altTitles = altTitles
             )
         }.getOrElse {
             // Fallback to site __NEXT_DATA__

@@ -23,7 +23,11 @@ data class WatchlistEntity(
     val hasNewEpisode: Boolean = false,
     val unwatchedAheadCount: Int = 0,
     val lastCheckedAt: Long = 0L,
-    val cachedReleasedEpisodesJson: String? = null
+    val cachedReleasedEpisodesJson: String? = null,
+    val canonicalId: String? = null,
+    val externalIdsJson: String? = null,
+    val nextAiringAt: Long? = null,
+    val nextAiringEpisode: Int? = null
 ) {
     companion object {
         fun buildKeyId(sourceId: String, mediaId: String): String = "$sourceId:$mediaId"

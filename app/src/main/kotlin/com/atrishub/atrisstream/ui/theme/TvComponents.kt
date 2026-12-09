@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Movie
@@ -94,8 +95,8 @@ fun TvPosterCard(
     val borderColor by animateColorAsState(
         targetValue = when {
             isFocused -> AtrisColors.AccentCyan
-            highlightBorder -> Color(0xFF10B981)
-            else -> AtrisColors.CardBorder.copy(alpha = 0.45f)
+            highlightBorder -> AtrisColors.SavedEmerald
+            else -> AtrisColors.CardBorder
         },
         animationSpec = tween(durationMillis = 150),
         label = "posterBorder"
@@ -259,7 +260,10 @@ fun TvPosterCard(
 }
 
 /**
- * D-pad first action button with crisp 2dp cyan focus border and scale animation.
+ * A+B Hybrid 10-foot TV action button:
+ * - Primary CTA: Crisp Cinema White squircle (#F8FAFC) with dark ink (#090B10) and Ice Cyan focus ring.
+ * - Saved state: Subtle Emerald glass squircle when unfocused; Active Control + Ice Cyan ring on focus.
+ * - Secondary: Obsidian Glass squircle (White 6% fill, White 12% border); #1F242E + Ice Cyan border on focus.
  */
 @Composable
 fun TvFocusButton(
@@ -268,31 +272,52 @@ fun TvFocusButton(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     isPrimary: Boolean = false,
+    isSaved: Boolean = false,
     enabled: Boolean = true
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.05f else 1.0f,
+        targetValue = if (isFocused) 1.04f else 1.0f,
         animationSpec = tween(130),
         label = "btnScale"
     )
 
-    val containerColor = when {
-        !enabled -> AtrisColors.ElevatedCard.copy(alpha = 0.5f)
-        isFocused && isPrimary -> AtrisColors.AccentCyan
-        isFocused -> AtrisColors.ElevatedCard
-        isPrimary -> AtrisColors.AccentCyan.copy(alpha = 0.88f)
-        else -> AtrisColors.Surface
-    }
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> AtrisColors.Surface.copy(alpha = 0.55f)
+            isPrimary -> AtrisColors.PrimaryCtaFill
+            isFocused -> AtrisColors.ActiveControl
+            isSaved -> AtrisColors.SavedEmeraldBg
+            else -> AtrisColors.GlassFill
+        },
+        animationSpec = tween(130),
+        label = "btnContainer"
+    )
 
     val contentColor = when {
-        !enabled -> AtrisColors.TextSecondary
-        isPrimary -> AtrisColors.Background
-        isFocused -> AtrisColors.AccentCyan
+        !enabled -> AtrisColors.TextSecondary.copy(alpha = 0.65f)
+        isPrimary -> AtrisColors.PrimaryCtaInk
+        isSaved && !isFocused -> AtrisColors.SavedEmerald
         else -> AtrisColors.TextPrimary
     }
 
-    val borderColor = if (isFocused) AtrisColors.AccentCyan else AtrisColors.CardBorder
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> AtrisColors.CardBorder
+            isFocused -> AtrisColors.AccentCyan
+            isPrimary -> AtrisColors.PrimaryCtaFill
+            isSaved -> AtrisColors.SavedEmeraldBorder
+            else -> AtrisColors.GlassBorder
+        },
+        animationSpec = tween(130),
+        label = "btnBorder"
+    )
+
+    val borderWidth = when {
+        isFocused && isPrimary -> 2.5.dp
+        isFocused -> 2.dp
+        else -> 1.dp
+    }
 
     Surface(
         modifier = modifier
@@ -302,7 +327,7 @@ fun TvFocusButton(
             .clickable(enabled = enabled, onClick = onClick),
         shape = RoundedCornerShape(10.dp),
         color = containerColor,
-        border = BorderStroke(if (isFocused) 2.dp else 1.dp, borderColor)
+        border = BorderStroke(borderWidth, borderColor)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
@@ -321,42 +346,61 @@ fun TvFocusButton(
                 text = text,
                 color = contentColor,
                 fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = if (isPrimary) FontWeight.Bold else FontWeight.SemiBold,
                 maxLines = 1
             )
         }
     }
 }
 
+enum class TvChipStyle {
+    /** Preset / category filter squircle: active state uses raised #1F242E surface + glowing #38BDF8 micro-dot. */
+    PRESET,
+    /** Source selector squircle: active state uses subtle Ice tint (#38BDF8 14% bg, 40% border). */
+    SOURCE
+}
+
 /**
- * D-pad focusable pill chip for source selectors, season tabs, and settings options.
+ * D-pad focusable squircle chip (9dp radius) for presets, filters, seasons, and source selectors.
  */
 @Composable
 fun TvFilterChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    style: TvChipStyle = TvChipStyle.PRESET
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.05f else 1.0f,
+        targetValue = if (isFocused) 1.04f else 1.0f,
         animationSpec = tween(120),
         label = "chipScale"
     )
 
-    val bg = when {
-        selected -> AtrisColors.AccentCyan.copy(alpha = 0.2f)
-        isFocused -> AtrisColors.ElevatedCard
-        else -> AtrisColors.Surface
-    }
-    val border = when {
-        isFocused -> AtrisColors.AccentCyan
-        selected -> AtrisColors.SecondaryIndigo
-        else -> AtrisColors.CardBorder
-    }
+    val bg by animateColorAsState(
+        targetValue = when {
+            style == TvChipStyle.SOURCE && selected -> AtrisColors.IceTintBg
+            selected -> AtrisColors.ActiveControl
+            isFocused -> AtrisColors.ActiveControl
+            else -> AtrisColors.Surface
+        },
+        animationSpec = tween(120),
+        label = "chipBg"
+    )
+    val border by animateColorAsState(
+        targetValue = when {
+            isFocused -> AtrisColors.AccentCyan
+            style == TvChipStyle.SOURCE && selected -> AtrisColors.IceTintBorder
+            selected -> Color.White.copy(alpha = 0.16f)
+            else -> AtrisColors.CardBorder
+        },
+        animationSpec = tween(120),
+        label = "chipBorder"
+    )
     val textColor = when {
-        isFocused -> AtrisColors.AccentCyan
+        isFocused -> AtrisColors.TextPrimary
+        style == TvChipStyle.SOURCE && selected -> AtrisColors.AccentCyan
         selected -> AtrisColors.TextPrimary
         else -> AtrisColors.TextSecondary
     }
@@ -367,17 +411,92 @@ fun TvFilterChip(
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(50),
+        shape = RoundedCornerShape(9.dp),
         color = bg,
         border = BorderStroke(if (isFocused) 2.dp else 1.dp, border)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Text(
+                text = label,
+                color = textColor,
+                fontSize = 13.sp,
+                fontWeight = if (selected || isFocused) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+/**
+ * Clean 10-foot underline TV tab with a glowing 2.5dp Ice Cyan active indicator bar
+ * and clear D-pad focus highlight.
+ */
+@Composable
+fun TvUnderlineTab(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.03f else 1.0f,
+        animationSpec = tween(120),
+        label = "tabScale"
+    )
+    val bg by animateColorAsState(
+        targetValue = if (isFocused) AtrisColors.ActiveControl else Color.Transparent,
+        animationSpec = tween(120),
+        label = "tabBg"
+    )
+    val textColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> AtrisColors.TextPrimary
+            selected -> AtrisColors.TextPrimary
+            else -> AtrisColors.TextSecondary
+        },
+        animationSpec = tween(120),
+        label = "tabText"
+    )
+
+    Column(
+        modifier = modifier
+            .scale(scale)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .then(
+                if (isFocused) {
+                    Modifier.border(1.5.dp, AtrisColors.AccentCyan, RoundedCornerShape(8.dp))
+                } else {
+                    Modifier
+                }
+            )
+            .onFocusChanged { isFocused = it.isFocused }
+            .focusable()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Text(
             text = label,
             color = textColor,
-            fontSize = 13.sp,
+            fontSize = 14.sp,
             fontWeight = if (selected || isFocused) FontWeight.SemiBold else FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             maxLines = 1
+        )
+        Box(
+            modifier = Modifier
+                .width(if (selected) 28.dp else 0.dp)
+                .height(2.5.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(
+                    if (selected) AtrisColors.AccentCyan else Color.Transparent
+                )
         )
     }
 }

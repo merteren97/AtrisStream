@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use atris_core::{
-    Episode, HomeSection, MediaCard, MediaDetails, MediaType, PagedResult, ProviderManifest,
-    StreamResult,
+    BrowseFilter, BrowsePreset, Episode, HomeSection, MediaCard, MediaDetails, MediaType,
+    PagedResult, ProviderManifest, StreamResult,
 };
 use atris_storage::StorageError;
 
@@ -31,11 +31,24 @@ pub trait MediaProvider: Send + Sync {
 
     async fn get_home(&self) -> Result<Vec<HomeSection>, SourceError>;
 
+    fn get_browse_presets(&self, _media_type: MediaType) -> Vec<BrowsePreset> {
+        Vec::new()
+    }
+
     async fn browse(
         &self,
         media_type: MediaType,
         page: u32,
     ) -> Result<PagedResult<MediaCard>, SourceError>;
+
+    async fn browse_filtered(
+        &self,
+        media_type: MediaType,
+        page: u32,
+        _filter: Option<BrowseFilter>,
+    ) -> Result<PagedResult<MediaCard>, SourceError> {
+        self.browse(media_type, page).await
+    }
 
     async fn search(
         &self,

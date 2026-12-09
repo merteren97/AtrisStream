@@ -1,9 +1,24 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Film, Flame, Loader2, Sparkles, Tv } from "lucide-react";
+import {
+  Calendar,
+  CalendarClock,
+  Check,
+  ChevronDown,
+  Compass,
+  Film,
+  Flame,
+  Loader2,
+  Sparkles,
+  Tv,
+  X,
+} from "lucide-react";
+import { AnimeScheduleView } from "../components/AnimeScheduleView";
 import { CategorySwitcherDock } from "../components/CategorySwitcherDock";
 import { MediaCardView } from "../components/MediaCardView";
 import { usePreferences } from "../hooks/usePreferences";
+import { resolvePresetLabel } from "../lib/i18n";
+import { useIsMobileLayout } from "../lib/platform";
 import { api } from "../lib/tauri";
 import { useAppStore } from "../store/appStore";
 import type { MediaCard, MediaType } from "../types/models";
@@ -13,12 +28,25 @@ interface BrowsePageProps {
   title: string;
 }
 
+type AnimeSubTab = "explore" | "seasonal" | "weekly";
+
 const MAX_BROWSE_ITEMS = 200;
 
 export function BrowsePage({ mediaType, title }: BrowsePageProps) {
   const { prefs, t } = usePreferences();
+  const isMobile = useIsMobileLayout();
   const activeSourceId = useAppStore((s) => s.activeSourceId);
   const openDetails = useAppStore((s) => s.openDetails);
+
+  const [animeTab, setAnimeTab] = useState<AnimeSubTab>("explore");
+  const [sourceSheetOpen, setSourceSheetOpen] = useState(false);
+
+  // Reset anime sub-tab when navigating away from ANIME
+  useEffect(() => {
+    if (mediaType !== "ANIME") {
+      setAnimeTab("explore");
+    }
+  }, [mediaType]);
 
   const { data: sources = [] } = useQuery({
     queryKey: ["sources"],
@@ -58,21 +86,57 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
     return categorySources[0]?.id ?? "";
   }, [selectedByType, mediaType, categorySources, activeSourceId, primarySourceId]);
 
+  const activeSourceName = useMemo(
+    () =>
+      categorySources.find((s) => s.id === targetSourceId)?.name ??
+      t.browse.sourceLabel,
+    [categorySources, targetSourceId, t.browse.sourceLabel]
+  );
+
+  const isExploreMode = mediaType !== "ANIME" || animeTab === "explore";
+
+  // Dynamic source browse presets
+  const { data: presets = [] } = useQuery({
+    queryKey: ["browsePresets", targetSourceId, mediaType],
+    queryFn: () => api.getBrowsePresets(targetSourceId, mediaType),
+    enabled: Boolean(targetSourceId) && isExploreMode,
+  });
+
+  const [selectedPresetByKey, setSelectedPresetByKey] = useState<
+    Record<string, string>
+  >({});
+  const presetKey = `${targetSourceId}:${mediaType}`;
+
+  const activePresetId = useMemo(() => {
+    const chosen = selectedPresetByKey[presetKey];
+    if (chosen && presets.some((p) => p.id === chosen)) {
+      return chosen;
+    }
+    const def = presets.find((p) => p.isDefault) ?? presets[0];
+    return def?.id ?? null;
+  }, [selectedPresetByKey, presetKey, presets]);
+
   const [page, setPage] = useState(1);
   const [items, setItems] = useState<MediaCard[]>([]);
   const [hasNextPage, setHasNextPage] = useState(false);
 
-  // Reset pagination when mediaType or source changes
+  // Reset pagination when mediaType, source, or preset changes
   useEffect(() => {
     setPage(1);
     setItems([]);
     setHasNextPage(false);
-  }, [mediaType, targetSourceId]);
+  }, [mediaType, targetSourceId, activePresetId]);
 
   const { data, isFetching } = useQuery({
-    queryKey: ["browse", targetSourceId, mediaType, page],
-    queryFn: () => api.browseMedia(targetSourceId, mediaType, page),
-    enabled: Boolean(targetSourceId),
+    queryKey: ["browse", targetSourceId, mediaType, activePresetId ?? "default", page],
+    queryFn: () =>
+      api.browseMedia(
+        targetSourceId,
+        mediaType,
+        page,
+        activePresetId ? { presetId: activePresetId } : null
+      ),
+    enabled: Boolean(targetSourceId) && isExploreMode,
   });
 
   useEffect(() => {
@@ -111,104 +175,318 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
           : Sparkles;
 
   return (
-    <div className="space-y-6 pb-12">
+    <div className="space-y-4 pb-12 md:space-y-6">
       <CategorySwitcherDock activeRoute={activeDockRoute} />
 
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <span className="flex h-10 w-10 items-center justify-center rounded-2xl border border-[#38BDF8]/30 bg-[#38BDF8]/10 text-[#38BDF8]">
-            <CategoryIcon className="h-5 w-5" />
-          </span>
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-[#F8FAFC]">
-              {title}
-            </h1>
-            <p className="text-xs text-[#94A3B8]">
-              {items.length} {t.browse.itemsCount}
-            </p>
-          </div>
-        </div>
+      {/* 3-way Tabs for ANIME: Desktop Underline Tabs + Mobile Obsidian Glass Segmented Control */}
+      {mediaType === "ANIME" && (() => {
+        const animeTabs: { id: AnimeSubTab; label: string; icon: typeof Compass }[] = [
+          { id: "explore", label: t.browse.tabExplore, icon: Compass },
+          { id: "seasonal", label: t.browse.tabSeasonal, icon: Calendar },
+          { id: "weekly", label: t.browse.tabWeekly, icon: CalendarClock },
+        ];
+        return (
+          <>
+            {/* Desktop Underline Tabs */}
+            <div className="hidden items-center gap-6 border-b border-white/[0.08] md:flex">
+              {animeTabs.map((tab) => {
+                const Icon = tab.icon;
+                const active = animeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setAnimeTab(tab.id)}
+                    className={`relative flex items-center gap-2 pb-3 pt-1 text-sm font-semibold transition-colors ${
+                      active
+                        ? "text-[#F8FAFC]"
+                        : "text-[#8B95A7] hover:text-[#F8FAFC]"
+                    }`}
+                  >
+                    <Icon
+                      className={`h-4 w-4 shrink-0 ${
+                        active ? "text-[#38BDF8]" : "text-[#8B95A7]"
+                      }`}
+                    />
+                    <span>{tab.label}</span>
+                    {active && (
+                      <span className="absolute bottom-0 left-0 right-0 h-[2px] rounded-full bg-gradient-to-r from-[#38BDF8] to-[#818CF8] shadow-[0_0_10px_rgba(56,189,248,0.6)]" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
 
-        {categorySources.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-[#94A3B8]">
-              {t.browse.sourceLabel}:
-            </span>
-            {categorySources.map((src) => {
-              const isSelected = src.id === targetSourceId;
-              return (
-                <button
-                  key={src.id}
-                  onClick={() =>
-                    setSelectedByType((prev) => ({
-                      ...prev,
-                      [mediaType]: src.id,
-                    }))
-                  }
-                  className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-                    isSelected
-                      ? "bg-[#38BDF8] text-[#0B0E14] shadow-sm shadow-[#38BDF8]/25"
-                      : "border border-[#283347] bg-[#141923] text-[#94A3B8] hover:border-[#38BDF8]/50 hover:text-[#F8FAFC]"
-                  }`}
-                >
-                  {src.name}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
+            {/* Mobile Obsidian Glass Segmented Control */}
+            <div className="grid grid-cols-3 gap-1 rounded-xl border border-white/[0.08] bg-white/[0.04] p-1 md:hidden">
+              {animeTabs.map((tab) => {
+                const Icon = tab.icon;
+                const active = animeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setAnimeTab(tab.id)}
+                    className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-[9px] px-2.5 py-1.5 text-xs font-semibold transition-all ${
+                      active
+                        ? "bg-[#1F242E] text-[#F8FAFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+                        : "text-[#8B95A7] hover:text-[#F8FAFC]"
+                    }`}
+                  >
+                    <Icon
+                      className={`h-3.5 w-3.5 shrink-0 ${
+                        active ? "text-[#38BDF8]" : ""
+                      }`}
+                    />
+                    <span className="truncate">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        );
+      })()}
 
-      {items.length === 0 && isFetching ? (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-          {Array.from({ length: 12 }).map((_, idx) => (
-            <div
-              key={idx}
-              className="aspect-[2/3] w-full animate-pulse rounded-xl bg-[#1C2331]"
-            />
-          ))}
-        </div>
-      ) : items.length === 0 ? (
-        <div className="rounded-2xl border border-[#283347] bg-[#141923] p-12 text-center text-sm text-[#94A3B8]">
-          {t.browse.empty}
-        </div>
+      {/* Seasonal or Weekly Anime Schedule View */}
+      {mediaType === "ANIME" && animeTab !== "explore" ? (
+        <AnimeScheduleView mode={animeTab} />
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-            {items.map((item) => (
-              <MediaCardView
-                key={`${item.sourceId}_${item.type}_${item.id}`}
-                fluid
-                title={item.title}
-                posterUrl={item.posterUrl}
-                type={item.type}
-                year={item.year}
-                rating={item.rating}
-                subtitle={item.subtitle}
-                onClick={() =>
-                  openDetails({
-                    sourceId: item.sourceId,
-                    mediaId: item.id,
-                    mediaType: item.type,
-                  })
-                }
-              />
-            ))}
-          </div>
+          {/* Header & Controls */}
+          {isMobile ? (
+            /* Mobile: Single-line compact control bar! Left: [Source ▾], Right: scrollable preset chips */
+            <div className="flex items-center gap-2">
+              {categorySources.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSourceSheetOpen(true)}
+                  className="btn-obsidian-glass flex min-h-[40px] max-w-[46%] shrink-0 items-center gap-1.5 rounded-[9px] px-3 py-1.5 text-xs font-semibold"
+                >
+                  <span className="truncate">{activeSourceName}</span>
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" />
+                </button>
+              )}
 
-          {hasNextPage && items.length < MAX_BROWSE_ITEMS && (
-            <div className="flex justify-center pt-4">
-              <button
-                onClick={() => setPage((p) => p + 1)}
-                disabled={isFetching}
-                className="flex items-center gap-2 rounded-xl border border-[#283347] bg-[#1C2331] px-6 py-2.5 text-sm font-medium text-[#F8FAFC] transition-colors hover:border-[#38BDF8] hover:text-[#38BDF8] disabled:opacity-50"
-              >
-                {isFetching && <Loader2 className="h-4 w-4 animate-spin" />}
-                <span>{isFetching ? t.browse.loading : t.browse.loadMore}</span>
-              </button>
+              {presets.length > 0 && (
+                <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+                  {presets.map((preset) => {
+                    const isSelected = preset.id === activePresetId;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() =>
+                          setSelectedPresetByKey((prev) => ({
+                            ...prev,
+                            [presetKey]: preset.id,
+                          }))
+                        }
+                        className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] border px-3 py-1.5 text-xs font-semibold transition-all ${
+                          isSelected
+                            ? "border-white/[0.15] bg-[#1F242E] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
+                            : "border-white/[0.08] bg-[#111318] text-[#8B95A7] hover:text-[#F8FAFC]"
+                        }`}
+                      >
+                        <span>{resolvePresetLabel(preset, t)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            /* Desktop: Title + Source pills + Precision Preset Toolbar */
+            <div className="space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/[0.08] bg-[#111318] text-[#38BDF8]">
+                    <CategoryIcon className="h-5 w-5" />
+                  </span>
+                  <div>
+                    <h1 className="text-2xl font-bold tracking-tight text-[#F8FAFC]">
+                      {title}
+                    </h1>
+                    <p className="text-xs text-[#8B95A7]">
+                      {items.length} {t.browse.itemsCount}
+                    </p>
+                  </div>
+                </div>
+
+                {categorySources.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-medium text-[#8B95A7]">
+                      {t.browse.sourceLabel}:
+                    </span>
+                    {categorySources.map((src) => {
+                      const isSelected = src.id === targetSourceId;
+                      return (
+                        <button
+                          key={src.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedByType((prev) => ({
+                              ...prev,
+                              [mediaType]: src.id,
+                            }))
+                          }
+                          className={`px-3.5 py-1.5 text-xs font-semibold ${
+                            isSelected
+                              ? "btn-obsidian-ice"
+                              : "btn-obsidian-chip"
+                          }`}
+                        >
+                          {src.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Desktop Unified Precision Preset Toolbar */}
+              {presets.length > 0 && (
+                <div className="no-scrollbar overflow-x-auto pb-0.5">
+                  <div className="inline-flex divide-x divide-white/[0.07] overflow-hidden rounded-[10px] border border-white/[0.08] bg-[#111318]">
+                    {presets.map((preset) => {
+                      const isSelected = preset.id === activePresetId;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedPresetByKey((prev) => ({
+                              ...prev,
+                              [presetKey]: preset.id,
+                            }))
+                          }
+                          className={`inline-flex shrink-0 items-center gap-2 px-3.5 py-2 text-xs transition-all ${
+                            isSelected
+                              ? "bg-[#1F242E] font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
+                              : "font-medium text-[#8B95A7] hover:bg-[#171A21] hover:text-[#F8FAFC]"
+                          }`}
+                        >
+                          <span>{resolvePresetLabel(preset, t)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
+
+          {/* Media Grid */}
+          {items.length === 0 && isFetching ? (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+              {Array.from({ length: 12 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="aspect-[2/3] w-full animate-pulse rounded-xl bg-[#111318]"
+                />
+              ))}
+            </div>
+          ) : items.length === 0 ? (
+            <div className="rounded-2xl border border-white/[0.08] bg-[#111318] p-12 text-center text-sm text-[#8B95A7]">
+              {t.browse.empty}
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                {items.map((item) => (
+                  <MediaCardView
+                    key={`${item.sourceId}_${item.type}_${item.id}`}
+                    fluid
+                    title={item.title}
+                    posterUrl={item.posterUrl}
+                    type={item.type}
+                    year={item.year}
+                    rating={item.rating}
+                    subtitle={item.subtitle}
+                    onClick={() =>
+                      openDetails({
+                        sourceId: item.sourceId,
+                        mediaId: item.id,
+                        mediaType: item.type,
+                      })
+                    }
+                  />
+                ))}
+              </div>
+
+              {hasNextPage && items.length < MAX_BROWSE_ITEMS && (
+                <div className="flex justify-center pt-4">
+                  <button
+                    type="button"
+                    onClick={() => setPage((p) => p + 1)}
+                    disabled={isFetching}
+                    className="btn-obsidian-glass flex min-h-[44px] items-center gap-2 px-6 py-2.5 text-sm font-medium"
+                  >
+                    {isFetching && <Loader2 className="h-4 w-4 animate-spin text-[#38BDF8]" />}
+                    <span>{isFetching ? t.browse.loading : t.browse.loadMore}</span>
+                  </button>
+                </div>
+              )}
+            </>
+          )}
         </>
+      )}
+
+      {/* Mobile Source Picker Bottom Sheet */}
+      {sourceSheetOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-md"
+          onClick={() => setSourceSheetOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={t.browse.chooseSource}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-h-[70vh] overflow-hidden rounded-t-3xl border-t border-white/[0.10] bg-[#111318]/95 pb-6 shadow-2xl backdrop-blur-2xl"
+          >
+            <div className="flex justify-center pt-2.5 pb-1">
+              <div className="h-1 w-10 rounded-full bg-white/[0.16]" />
+            </div>
+            <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-3">
+              <h2 className="text-base font-bold text-[#F8FAFC]">
+                {t.browse.chooseSource}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setSourceSheetOpen(false)}
+                className="btn-obsidian-glass flex h-9 w-9 items-center justify-center text-[#8B95A7] hover:text-[#F8FAFC]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="max-h-[52vh] space-y-2 overflow-y-auto p-4">
+              {categorySources.map((src) => {
+                const isSelected = src.id === targetSourceId;
+                return (
+                  <button
+                    key={src.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedByType((prev) => ({
+                        ...prev,
+                        [mediaType]: src.id,
+                      }));
+                      setSourceSheetOpen(false);
+                    }}
+                    className={`flex min-h-[48px] w-full items-center justify-between px-4 py-3 text-left text-sm font-semibold ${
+                      isSelected
+                        ? "btn-obsidian-ice"
+                        : "rounded-[10px] border border-white/[0.08] bg-[#171A21]/80 text-[#F8FAFC] hover:bg-[#1F242E]"
+                    }`}
+                  >
+                    <span className="truncate">{src.name}</span>
+                    {isSelected && <Check className="h-4 w-4 shrink-0 text-[#38BDF8]" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

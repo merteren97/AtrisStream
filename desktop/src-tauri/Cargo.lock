@@ -186,11 +186,12 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]
 name = "atris-stream-desktop"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "atris-core",
  "atris-proxy",

@@ -1,21 +1,31 @@
 package com.atrishub.atrisstream.core.database.repository
 
+import androidx.room.withTransaction
 import com.atrishub.atrisstream.core.database.AtrisDatabase
+import com.atrishub.atrisstream.core.database.entity.AnimeScheduleCacheEntity
+import com.atrishub.atrisstream.core.database.entity.CanonicalMediaEntity
+import com.atrishub.atrisstream.core.database.entity.MediaSourceLinkEntity
 import com.atrishub.atrisstream.core.database.entity.WatchProgressEntity
 import com.atrishub.atrisstream.core.database.entity.WatchlistEntity
 import com.atrishub.atrisstream.core.database.mapper.decodeCachedReleasedPairs
 import com.atrishub.atrisstream.core.database.mapper.encodeCachedReleasedPairs
+import com.atrishub.atrisstream.core.database.mapper.encodeExternalIds
 import com.atrishub.atrisstream.core.database.mapper.toEntity
 import com.atrishub.atrisstream.core.database.mapper.toModel
+import com.atrishub.atrisstream.core.model.CanonicalMedia
+import com.atrishub.atrisstream.core.model.ExternalIds
 import com.atrishub.atrisstream.core.model.InstalledSource
+import com.atrishub.atrisstream.core.model.MediaSourceLink
 import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.core.model.SourceRepository
+import com.atrishub.atrisstream.core.model.SourceSwitchResult
 import com.atrishub.atrisstream.core.model.WatchProgress
 import com.atrishub.atrisstream.core.model.WatchProgressPolicy
 import com.atrishub.atrisstream.core.model.WatchlistItem
 import com.atrishub.atrisstream.core.model.WatchlistTrackingPolicy
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.util.UUID
 
 /**
  * Facade repository exposing installed sources, watch history, and watchlist persistence
@@ -28,6 +38,8 @@ class AtrisRepository(
     private val sourceRepositoryDao = database.sourceRepositoryDao()
     private val watchProgressDao = database.watchProgressDao()
     private val watchlistDao = database.watchlistDao()
+    private val canonicalMediaDao = database.canonicalMediaDao()
+    private val scheduleCacheDao = database.animeScheduleCacheDao()
 
     // --- Sources ---
 
@@ -85,11 +97,14 @@ class AtrisRepository(
 
     fun observeContinueWatching(limit: Int = 20): Flow<List<WatchProgress>> =
         watchProgressDao.observeContinueWatching(
-            limit = limit,
+            limit = limit * 2,
             minPositionMs = WatchProgressPolicy.MIN_RESUME_POSITION_MS
         ).map { entities ->
             entities.map { it.toModel() }
-                .distinctBy { it.sourceId to it.mediaId }
+                .distinctBy { progress ->
+                    progress.canonicalId?.takeIf { it.isNotBlank() }
+                        ?: "${progress.sourceId}:${progress.mediaId}"
+                }
                 .take(limit)
         }
 
@@ -97,12 +112,47 @@ class AtrisRepository(
         watchProgressDao.getAll().map { it.toModel() }
 
     suspend fun getLatestProgressForMedia(sourceId: String, mediaId: String): WatchProgress? {
-        val all = watchProgressDao.getAllProgressForMedia(sourceId, mediaId).map { it.toModel() }
+        val all = getAllProgressForMedia(sourceId, mediaId)
         return WatchProgressPolicy.resolveResumeOrHighestCompleted(all)
     }
 
-    suspend fun getAllProgressForMedia(sourceId: String, mediaId: String): List<WatchProgress> =
-        watchProgressDao.getAllProgressForMedia(sourceId, mediaId).map { it.toModel() }
+    suspend fun getAllProgressForMedia(sourceId: String, mediaId: String): List<WatchProgress> {
+        val direct = watchProgressDao.getAllProgressForMedia(sourceId, mediaId).map { it.toModel() }
+        val canonicalId = canonicalMediaDao.getLink(sourceId, mediaId)?.canonicalId
+            ?: direct.firstOrNull { !it.canonicalId.isNullOrBlank() }?.canonicalId
+        if (canonicalId.isNullOrBlank()) {
+            return direct
+        }
+        val byCanonical = watchProgressDao.getAllProgressForCanonical(canonicalId).map { it.toModel() }
+        val linkedPairs = canonicalMediaDao.getLinksForCanonical(canonicalId)
+        val fromLinks = linkedPairs.flatMap { link ->
+            if (link.sourceId == sourceId && link.mediaId == mediaId) {
+                emptyList()
+            } else {
+                watchProgressDao.getAllProgressForMedia(link.sourceId, link.mediaId).map { it.toModel() }
+            }
+        }
+        return mergeCanonicalProgress(direct + byCanonical + fromLinks, canonicalId)
+    }
+
+    private fun mergeCanonicalProgress(
+        entries: List<WatchProgress>,
+        canonicalId: String
+    ): List<WatchProgress> {
+        if (entries.isEmpty()) return emptyList()
+        return entries
+            .groupBy { (it.seasonNumber ?: -1) to (it.episodeNumber ?: -1) }
+            .values
+            .map { group ->
+                val newest = group.maxByOrNull { it.updatedAt } ?: group.first()
+                val anyCompleted = group.any { it.isCompleted }
+                newest.copy(
+                    isCompleted = anyCompleted,
+                    canonicalId = canonicalId
+                )
+            }
+            .sortedByDescending { it.updatedAt }
+    }
 
     suspend fun markWatchProgressCompleted(
         sourceId: String,
@@ -143,12 +193,15 @@ class AtrisRepository(
     ) {
         val nowMs = System.currentTimeMillis()
         val existing = watchProgressDao.getProgress(sourceId, mediaId, seasonNumber, episodeNumber)
+        val resolvedCanonicalId = existing?.canonicalId
+            ?: canonicalMediaDao.getLink(sourceId, mediaId)?.canonicalId
         val progress = if (existing != null) {
             existing.toModel().copy(
                 title = title,
                 posterUrl = posterUrl ?: existing.posterUrl,
                 isCompleted = completed,
-                updatedAt = nowMs
+                updatedAt = nowMs,
+                canonicalId = resolvedCanonicalId
             )
         } else {
             WatchProgress(
@@ -162,14 +215,16 @@ class AtrisRepository(
                 positionMs = 0L,
                 durationMs = 0L,
                 updatedAt = nowMs,
-                isCompleted = completed
+                isCompleted = completed,
+                canonicalId = resolvedCanonicalId
             )
         }
         watchProgressDao.upsert(progress.toEntity())
 
         val saved = watchlistDao.getByKey(sourceId, mediaId)
+            ?: resolvedCanonicalId?.let { watchlistDao.getByCanonicalId(it) }
         if (saved != null) {
-            val allProgress = watchProgressDao.getAllProgressForMedia(sourceId, mediaId).map { it.toModel() }
+            val allProgress = getAllProgressForMedia(sourceId, mediaId)
             val cachedPairs = decodeCachedReleasedPairs(saved.cachedReleasedEpisodesJson)
             val updated = if (completed) {
                 WatchlistTrackingPolicy.onEpisodeMarkedCompletedWithEpisodes(
@@ -202,21 +257,28 @@ class AtrisRepository(
         watchProgressDao.getProgress(sourceId, mediaId, seasonNumber, episodeNumber)?.toModel()
 
     suspend fun upsertWatchProgress(progress: WatchProgress) {
-        watchProgressDao.upsert(progress.toEntity())
-        if (progress.isCompleted) {
-            val saved = watchlistDao.getByKey(progress.sourceId, progress.mediaId)
+        val resolvedCanonicalId = progress.canonicalId
+            ?: canonicalMediaDao.getLink(progress.sourceId, progress.mediaId)?.canonicalId
+        val enriched = if (resolvedCanonicalId != null && progress.canonicalId == null) {
+            progress.copy(canonicalId = resolvedCanonicalId)
+        } else {
+            progress
+        }
+        watchProgressDao.upsert(enriched.toEntity())
+        if (enriched.isCompleted) {
+            val saved = watchlistDao.getByKey(enriched.sourceId, enriched.mediaId)
+                ?: resolvedCanonicalId?.let { watchlistDao.getByCanonicalId(it) }
             if (saved != null) {
-                val allProgress = watchProgressDao.getAllProgressForMedia(progress.sourceId, progress.mediaId)
-                    .map { it.toModel() }
+                val allProgress = getAllProgressForMedia(enriched.sourceId, enriched.mediaId)
                 val cachedPairs = decodeCachedReleasedPairs(saved.cachedReleasedEpisodesJson)
                 val updated = WatchlistTrackingPolicy.onEpisodeMarkedCompletedWithEpisodes(
                     item = saved.toModel(),
-                    season = progress.seasonNumber,
-                    episode = progress.episodeNumber,
+                    season = enriched.seasonNumber,
+                    episode = enriched.episodeNumber,
                     releasedCount = null,
                     cachedReleased = cachedPairs,
                     progressList = allProgress,
-                    nowMs = maxOf(progress.updatedAt, System.currentTimeMillis())
+                    nowMs = maxOf(enriched.updatedAt, System.currentTimeMillis())
                 )
                 watchlistDao.upsert(updated.toEntity(saved.cachedReleasedEpisodesJson))
             }
@@ -264,5 +326,181 @@ class AtrisRepository(
 
     suspend fun removeFromWatchlist(sourceId: String, mediaId: String) {
         watchlistDao.delete(sourceId, mediaId)
+    }
+
+    // --- Canonical Media & Source Switching ---
+
+    suspend fun getAllCanonicalMedia(): List<CanonicalMedia> =
+        canonicalMediaDao.getAllCanonicalMedia().map { it.toModel() }
+
+    suspend fun upsertCanonicalMedia(media: CanonicalMedia) {
+        canonicalMediaDao.upsertCanonicalMedia(media.toEntity())
+    }
+
+    suspend fun getAllMediaSourceLinks(): List<MediaSourceLink> =
+        canonicalMediaDao.getAllLinks().map { it.toModel() }
+
+    suspend fun upsertMediaSourceLink(link: MediaSourceLink) {
+        canonicalMediaDao.upsertLink(link.toEntity())
+    }
+
+    suspend fun findCanonicalId(sourceId: String, mediaId: String): String? =
+        canonicalMediaDao.getLink(sourceId, mediaId)?.canonicalId
+
+    suspend fun switchMediaSource(
+        oldSourceId: String,
+        oldMediaId: String,
+        newSourceId: String,
+        newMediaId: String,
+        mediaType: MediaType,
+        title: String,
+        altTitles: List<String> = emptyList(),
+        posterUrl: String? = null,
+        year: Int? = null,
+        externalIds: ExternalIds? = null
+    ): SourceSwitchResult = database.withTransaction {
+        val nowMs = System.currentTimeMillis()
+        val oldLink = canonicalMediaDao.getLink(oldSourceId, oldMediaId)
+        val newLink = canonicalMediaDao.getLink(newSourceId, newMediaId)
+
+        val canonicalId = when {
+            oldLink != null && newLink != null && oldLink.canonicalId != newLink.canonicalId -> {
+                val keepId = oldLink.canonicalId
+                val dropId = newLink.canonicalId
+                canonicalMediaDao.reassignLinks(dropId, keepId)
+                watchProgressDao.reassignCanonicalId(dropId, keepId)
+                watchlistDao.reassignCanonicalId(dropId, keepId)
+                canonicalMediaDao.deleteCanonicalById(dropId)
+                keepId
+            }
+            oldLink != null -> oldLink.canonicalId
+            newLink != null -> newLink.canonicalId
+            else -> "canon_${UUID.randomUUID()}"
+        }
+
+        val existingCanonical = canonicalMediaDao.getCanonicalById(canonicalId)?.toModel()
+        val mergedAltTitles = ((existingCanonical?.altTitles.orEmpty()) + altTitles + title)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val mergedExternalIds = mergeExternalIds(existingCanonical?.externalIds, externalIds)
+
+        canonicalMediaDao.upsertCanonicalMedia(
+            CanonicalMedia(
+                canonicalId = canonicalId,
+                type = mediaType,
+                title = title.ifBlank { existingCanonical?.title ?: newMediaId },
+                altTitles = mergedAltTitles,
+                posterUrl = posterUrl ?: existingCanonical?.posterUrl,
+                year = year ?: existingCanonical?.year,
+                externalIds = mergedExternalIds,
+                createdAt = existingCanonical?.createdAt?.takeIf { it > 0L } ?: nowMs,
+                updatedAt = nowMs
+            ).toEntity()
+        )
+
+        canonicalMediaDao.upsertLink(
+            MediaSourceLinkEntity(
+                sourceId = oldSourceId,
+                mediaId = oldMediaId,
+                canonicalId = canonicalId,
+                type = mediaType.name,
+                title = title,
+                linkedAt = oldLink?.linkedAt?.takeIf { it > 0L } ?: nowMs
+            )
+        )
+        canonicalMediaDao.upsertLink(
+            MediaSourceLinkEntity(
+                sourceId = newSourceId,
+                mediaId = newMediaId,
+                canonicalId = canonicalId,
+                type = mediaType.name,
+                title = title,
+                linkedAt = nowMs
+            )
+        )
+
+        watchProgressDao.backfillCanonicalId(oldSourceId, oldMediaId, canonicalId)
+        watchProgressDao.backfillCanonicalId(newSourceId, newMediaId, canonicalId)
+
+        val oldWatchlist = watchlistDao.getByKey(oldSourceId, oldMediaId)
+        val newWatchlist = watchlistDao.getByKey(newSourceId, newMediaId)
+        val canonicalWatchlist = watchlistDao.getAllByCanonicalId(canonicalId)
+        val existingWatchlist = oldWatchlist ?: newWatchlist ?: canonicalWatchlist.firstOrNull()
+        var watchlistUpdated = false
+        if (existingWatchlist != null) {
+            val baseModel = existingWatchlist.toModel()
+            val updatedItem = baseModel.copy(
+                sourceId = newSourceId,
+                mediaId = newMediaId,
+                title = title.ifBlank { baseModel.title },
+                posterUrl = posterUrl ?: baseModel.posterUrl,
+                year = year ?: baseModel.year,
+                canonicalId = canonicalId,
+                externalIds = mergeExternalIds(baseModel.externalIds, mergedExternalIds),
+                lastCheckedAt = 0L
+            )
+            // Remove duplicates under old key or same canonicalId
+            for (dup in canonicalWatchlist) {
+                if (dup.keyId != WatchlistEntity.buildKeyId(newSourceId, newMediaId)) {
+                    watchlistDao.deleteByKey(dup.keyId)
+                }
+            }
+            if (oldWatchlist != null && oldWatchlist.keyId != WatchlistEntity.buildKeyId(newSourceId, newMediaId)) {
+                watchlistDao.deleteByKey(oldWatchlist.keyId)
+            }
+            watchlistDao.upsert(updatedItem.toEntity(cachedReleasedEpisodesJson = null))
+            watchlistUpdated = true
+        }
+
+        val mergedProgress = mergeCanonicalProgress(
+            watchProgressDao.getAllProgressForCanonical(canonicalId).map { it.toModel() },
+            canonicalId
+        )
+
+        SourceSwitchResult(
+            canonicalId = canonicalId,
+            oldSourceId = oldSourceId,
+            oldMediaId = oldMediaId,
+            newSourceId = newSourceId,
+            newMediaId = newMediaId,
+            preservedEpisodeCount = mergedProgress.size,
+            watchlistUpdated = watchlistUpdated
+        )
+    }
+
+    private fun mergeExternalIds(a: ExternalIds?, b: ExternalIds?): ExternalIds? {
+        if (a == null) return b
+        if (b == null) return a
+        return ExternalIds(
+            anilistId = b.anilistId ?: a.anilistId,
+            malId = b.malId ?: a.malId,
+            tmdbId = b.tmdbId ?: a.tmdbId,
+            imdbId = b.imdbId ?: a.imdbId,
+            livechartId = b.livechartId ?: a.livechartId
+        )
+    }
+
+    // --- Anime Schedule Cache ---
+
+    suspend fun getScheduleCache(cacheKey: String): AnimeScheduleCacheEntity? =
+        scheduleCacheDao.getByKey(cacheKey)
+
+    suspend fun saveScheduleCache(
+        cacheKey: String,
+        payloadJson: String,
+        provider: String,
+        fetchedAt: Long,
+        expiresAt: Long
+    ) {
+        scheduleCacheDao.upsert(
+            AnimeScheduleCacheEntity(
+                cacheKey = cacheKey,
+                payloadJson = payloadJson,
+                provider = provider,
+                fetchedAt = fetchedAt,
+                expiresAt = expiresAt
+            )
+        )
     }
 }

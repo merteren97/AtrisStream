@@ -1,5 +1,7 @@
 package com.atrishub.atrisstream.core.sourceengine.driver
 
+import com.atrishub.atrisstream.core.model.BrowseFilter
+import com.atrishub.atrisstream.core.model.BrowsePreset
 import com.atrishub.atrisstream.core.model.Episode
 import com.atrishub.atrisstream.core.model.HomeSection
 import com.atrishub.atrisstream.core.model.MediaCard
@@ -33,7 +35,8 @@ data class JsonSourceManifestConfig(
     val languages: List<String> = listOf("en"),
     val headers: Map<String, String> = emptyMap(),
     val endpoints: Map<String, String> = emptyMap(),
-    val selectors: Map<String, String> = emptyMap()
+    val selectors: Map<String, String> = emptyMap(),
+    val browsePresets: List<BrowsePreset> = emptyList()
 )
 
 /**
@@ -89,6 +92,36 @@ class JsonManifestProvider(
             }
         }
         return sections
+    }
+
+    override fun getBrowsePresets(type: MediaType): List<BrowsePreset> =
+        config.browsePresets.filter { it.mediaTypes.isEmpty() || type in it.mediaTypes }
+
+    override suspend fun browseFiltered(
+        type: MediaType,
+        page: Int,
+        filter: BrowseFilter?
+    ): PagedResult<MediaCard> {
+        val presetId = filter?.presetId?.takeIf { it.isNotBlank() } ?: return browse(type, page)
+        val template = endpoints["browsePreset_$presetId"]
+            ?: endpoints["browse_$presetId"]
+            ?: endpoints["browse"]?.takeIf { it.contains("{preset}") }
+            ?: return browse(type, page)
+        val path = template
+            .replace("{preset}", URLEncoder.encode(presetId, StandardCharsets.UTF_8.name()))
+            .replace("{page}", page.toString())
+        val url = resolveUrl(path)
+        val html = fetchText(url, headers)
+        val doc = Jsoup.parse(html, url)
+
+        val cards = parseCards(doc, defaultType = type)
+        val nextSel = selectors["nextPage"]
+        val hasNext = if (!nextSel.isNullOrBlank()) {
+            doc.selectFirst(nextSel.substringBefore("@")) != null
+        } else {
+            cards.isNotEmpty()
+        }
+        return PagedResult(items = cards, page = page, hasNextPage = hasNext)
     }
 
     override suspend fun browse(type: MediaType, page: Int): PagedResult<MediaCard> {

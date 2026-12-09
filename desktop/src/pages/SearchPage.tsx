@@ -37,29 +37,29 @@ export function SearchPage() {
           {t.search.title}
         </h1>
         <div className="relative max-w-2xl">
-          <SearchIcon className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-[#94A3B8]" />
+          <SearchIcon className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-[#8B95A7]" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={t.search.placeholder}
             autoFocus
-            className="w-full rounded-2xl border border-[#283347] bg-[#141923] py-3 pl-12 pr-4 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none transition-colors focus:border-[#38BDF8]"
+            className="w-full rounded-xl border border-white/[0.08] bg-[#111318] py-3 pl-12 pr-4 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none transition-colors focus:border-[#38BDF8]/60"
           />
         </div>
       </div>
 
       {debouncedQuery.length < 2 ? (
-        <div className="rounded-2xl border border-[#283347] bg-[#141923] p-10 text-center text-sm text-[#94A3B8]">
+        <div className="rounded-2xl border border-white/[0.08] bg-[#111318] p-10 text-center text-sm text-[#8B95A7]">
           {t.search.hint}
         </div>
       ) : isFetching ? (
-        <div className="flex items-center gap-2 text-sm text-[#94A3B8]">
+        <div className="flex items-center gap-2 text-sm text-[#8B95A7]">
           <Loader2 className="h-4 w-4 animate-spin text-[#38BDF8]" />
           <span>{t.search.searching}</span>
         </div>
       ) : nonEmptyGroups.length === 0 ? (
-        <div className="rounded-2xl border border-[#283347] bg-[#141923] p-10 text-center text-sm text-[#94A3B8]">
+        <div className="rounded-2xl border border-white/[0.08] bg-[#111318] p-10 text-center text-sm text-[#8B95A7]">
           {t.search.noResults}
         </div>
       ) : (
@@ -70,7 +70,7 @@ export function SearchPage() {
                 <h2 className="text-lg font-semibold text-[#F8FAFC]">
                   {group.sourceName}
                 </h2>
-                <span className="rounded-full bg-[#1C2331] px-2.5 py-0.5 text-xs text-[#94A3B8]">
+                <span className="rounded-[7px] border border-white/[0.08] bg-[#171A21] px-2 py-0.5 text-xs text-[#8B95A7]">
                   {group.result.items.length}
                 </span>
               </div>

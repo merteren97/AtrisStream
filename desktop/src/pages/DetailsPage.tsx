@@ -2,15 +2,20 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  ArrowLeftRight,
   Bookmark,
   BookmarkCheck,
+  Check,
   CheckCircle2,
   Clock,
   ExternalLink,
   Globe,
+  Link2,
   Play,
   Star,
+  X,
 } from "lucide-react";
+import { SourceSwitcherSheet } from "../components/SourceSwitcherSheet";
 import { usePreferences } from "../hooks/usePreferences";
 import { formatEpisodeTag } from "../lib/episodeFormat";
 import { api } from "../lib/tauri";
@@ -21,6 +26,7 @@ export function DetailsPage() {
   const { prefs, t } = usePreferences();
   const queryClient = useQueryClient();
   const target = useAppStore((s) => s.detailsTarget);
+  const openDetails = useAppStore((s) => s.openDetails);
   const goBack = useAppStore((s) => s.goBackFromDetails);
   const openPlayer = useAppStore((s) => s.openPlayer);
 
@@ -28,6 +34,32 @@ export function DetailsPage() {
   const initializedSeasonKeyRef = useRef<string | null>(null);
   const [browserError, setBrowserError] = useState<string | null>(null);
   const [openingBrowser, setOpeningBrowser] = useState(false);
+  const [sourceSwitcherOpen, setSourceSwitcherOpen] = useState(false);
+  const [switchToast, setSwitchToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!switchToast) return;
+    const timer = window.setTimeout(() => setSwitchToast(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [switchToast]);
+
+  const { data: sources = [] } = useQuery({
+    queryKey: ["sources"],
+    queryFn: api.getSources,
+  });
+
+  const activeSourceName = useMemo(() => {
+    if (!target) return "";
+    return (
+      sources.find((s) => s.id === target.sourceId)?.name ?? target.sourceId
+    );
+  }, [sources, target]);
+
+  const { data: sourceLinks = [] } = useQuery({
+    queryKey: ["mediaSourceLinks", target?.sourceId, target?.mediaId],
+    queryFn: () => api.getMediaSourceLinks(target!.sourceId, target!.mediaId),
+    enabled: Boolean(target),
+  });
 
   const { data: details, isLoading } = useQuery({
     queryKey: ["details", target?.sourceId, target?.mediaId, target?.mediaType],
@@ -411,8 +443,8 @@ export function DetailsPage() {
   if (isLoading || !details) {
     return (
       <div className="space-y-6">
-        <div className="h-[320px] w-full animate-pulse rounded-2xl bg-[#1C2331]" />
-        <div className="h-8 w-64 animate-pulse rounded-lg bg-[#1C2331]" />
+        <div className="h-[320px] w-full animate-pulse rounded-2xl bg-[#111318]" />
+        <div className="h-8 w-64 animate-pulse rounded-lg bg-[#111318]" />
       </div>
     );
   }
@@ -422,14 +454,14 @@ export function DetailsPage() {
       {/* Back button */}
       <button
         onClick={goBack}
-        className="inline-flex items-center gap-2 rounded-xl border border-[#283347] bg-[#141923] px-3.5 py-2 text-xs font-medium text-[#94A3B8] transition-colors hover:border-[#38BDF8] hover:text-[#F8FAFC]"
+        className="btn-obsidian-glass inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#8B95A7] hover:text-[#F8FAFC]"
       >
         <ArrowLeft className="h-4 w-4" />
         <span>{t.player.back}</span>
       </button>
 
       {/* Backdrop Hero */}
-      <div className="relative overflow-hidden rounded-2xl border border-[#283347] bg-[#141923]">
+      <div className="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-[#111318]">
         {(details.backdropUrl || details.posterUrl) && (
           <img
             src={details.backdropUrl ?? details.posterUrl ?? ""}
@@ -437,20 +469,20 @@ export function DetailsPage() {
             className="h-[220px] w-full object-cover opacity-40 sm:h-[340px]"
           />
         )}
-        <div className="absolute inset-0 bg-gradient-to-t from-[#0B0E14] via-[#0B0E14]/75 to-transparent" />
+        <div className="absolute inset-0 bg-gradient-to-t from-[#08090C] via-[#08090C]/78 to-transparent" />
 
         <div className="relative z-10 -mt-24 flex flex-col gap-5 p-4 sm:-mt-44 sm:gap-6 sm:p-8 md:flex-row md:items-end">
           {details.posterUrl && (
             <img
               src={details.posterUrl}
               alt={details.title}
-              className="h-44 w-28 shrink-0 rounded-xl border border-[#283347] object-cover shadow-2xl sm:h-56 sm:w-38"
+              className="h-44 w-28 shrink-0 rounded-xl border border-white/[0.10] object-cover shadow-2xl sm:h-56 sm:w-38"
             />
           )}
 
           <div className="flex-1 space-y-3">
-            <div className="flex flex-wrap items-center gap-2.5 text-xs font-medium text-[#94A3B8]">
-              <span className="rounded-md bg-[#38BDF8]/20 px-2 py-0.5 font-semibold text-[#38BDF8]">
+            <div className="flex flex-wrap items-center gap-2.5 text-xs font-medium text-[#8B95A7]">
+              <span className="rounded-[7px] border border-[#38BDF8]/[0.32] bg-[#38BDF8]/[0.14] px-2 py-0.5 font-semibold text-[#E0F2FE]">
                 {details.type}
               </span>
               {details.year && <span>{details.year}</span>}
@@ -466,6 +498,28 @@ export function DetailsPage() {
                   {details.runtimeMinutes} {t.details.minutes}
                 </span>
               )}
+              {activeSourceName && (
+                <button
+                  type="button"
+                  onClick={() => setSourceSwitcherOpen(true)}
+                  className="btn-obsidian-glass inline-flex items-center gap-1.5 rounded-[8px] px-2.5 py-0.5 text-[11px] font-medium"
+                >
+                  <span className="text-[#8B95A7]">
+                    {t.sourceSwitch.currentSource}:
+                  </span>
+                  <span className="font-semibold text-[#F8FAFC]">{activeSourceName}</span>
+                  <span className="inline-flex items-center gap-0.5 text-[#38BDF8]">
+                    <span>{t.sourceSwitch.changeSource}</span>
+                    <ArrowLeftRight className="h-3 w-3" />
+                  </span>
+                </button>
+              )}
+              {sourceLinks.length > 1 && (
+                <span className="inline-flex items-center gap-1 rounded-[7px] border border-emerald-400/[0.28] bg-emerald-400/[0.12] px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+                  <Link2 className="h-3 w-3" />
+                  {t.sourceSwitch.unifiedTracking}
+                </span>
+              )}
             </div>
 
             <h1 className="text-2xl font-bold tracking-tight text-[#F8FAFC] sm:text-3xl">
@@ -477,7 +531,7 @@ export function DetailsPage() {
                 {details.genres.map((g) => (
                   <span
                     key={g}
-                    className="rounded-full border border-[#283347] bg-[#1C2331] px-2.5 py-0.5 text-xs text-[#94A3B8]"
+                    className="rounded-[7px] border border-white/[0.08] bg-[#171A21] px-2.5 py-0.5 text-xs text-[#8B95A7]"
                   >
                     {g}
                   </span>
@@ -485,12 +539,12 @@ export function DetailsPage() {
               </div>
             )}
 
-            <p className="max-w-3xl text-sm leading-relaxed text-[#94A3B8]">
+            <p className="max-w-3xl text-sm leading-relaxed text-[#8B95A7]">
               {details.description || t.details.noDescription}
             </p>
 
             {/* Primary Actions */}
-            <div className="flex flex-wrap items-center gap-3 pt-2">
+            <div className="flex flex-col gap-2.5 pt-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
               {smartCta && !isPreviewBrowserOnly && (
                 <button
                   onClick={() =>
@@ -507,68 +561,79 @@ export function DetailsPage() {
                       seasons: details.seasons,
                     })
                   }
-                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#38BDF8] px-6 py-2.5 text-sm font-semibold text-[#0B0E14] shadow-lg shadow-[#38BDF8]/25 transition-transform hover:scale-[1.02] sm:w-auto"
+                  className="btn-obsidian-primary flex min-h-[44px] w-full items-center justify-center gap-2 px-6 py-2.5 text-sm sm:w-auto"
                 >
                   <Play className="h-4 w-4 fill-current" />
                   <span>{smartCta.label}</span>
                 </button>
               )}
 
-              {hasValidBrowserPlayback && (
+              <div className="flex flex-wrap items-center gap-2 sm:contents">
+                {hasValidBrowserPlayback && (
+                  <button
+                    type="button"
+                    onClick={handleWatchInBrowser}
+                    disabled={openingBrowser}
+                    className={
+                      isPreviewBrowserOnly
+                        ? "btn-obsidian-primary flex min-h-[44px] flex-1 items-center justify-center gap-2 px-5 py-2.5 text-sm sm:flex-none"
+                        : "btn-obsidian-glass flex min-h-[44px] flex-1 items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold sm:flex-none sm:px-5 sm:text-sm"
+                    }
+                  >
+                    <ExternalLink className={`h-4 w-4 shrink-0 ${isPreviewBrowserOnly ? "" : "text-[#38BDF8]"}`} />
+                    <span className="truncate">{t.details.watchInBrowser}</span>
+                  </button>
+                )}
+
+                {latestProgress && !latestProgress.isCompleted && (
+                  <button
+                    onClick={() =>
+                      setEpisodeCompletedMutation.mutate({
+                        seasonNumber: latestProgress.seasonNumber,
+                        episodeNumber: latestProgress.episodeNumber,
+                        completed: true,
+                      })
+                    }
+                    disabled={setEpisodeCompletedMutation.isPending}
+                    className="btn-obsidian-glass flex min-h-[44px] items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-semibold sm:px-4 sm:text-sm"
+                  >
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                    <span>{t.details.finishCurrentEpisode}</span>
+                  </button>
+                )}
+
+                <button
+                  onClick={() => toggleWatchlistMutation.mutate()}
+                  className={`flex min-h-[44px] flex-1 items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-semibold sm:flex-none sm:px-4 sm:text-sm ${
+                    isSaved
+                      ? "btn-obsidian-saved"
+                      : "btn-obsidian-glass"
+                  }`}
+                >
+                  {isSaved ? (
+                    <BookmarkCheck className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <Bookmark className="h-4 w-4 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {isSaved ? t.details.inWatchlist : t.details.addToWatchlist}
+                  </span>
+                </button>
+
                 <button
                   type="button"
-                  onClick={handleWatchInBrowser}
-                  disabled={openingBrowser}
-                  className={
-                    isPreviewBrowserOnly
-                      ? "flex items-center gap-2 rounded-xl bg-[#38BDF8] px-6 py-2.5 text-sm font-semibold text-[#0B0E14] shadow-lg shadow-[#38BDF8]/25 transition-transform hover:scale-[1.02] disabled:opacity-50"
-                      : "flex items-center gap-2 rounded-xl border border-[#38BDF8]/50 bg-[#38BDF8]/15 px-5 py-2.5 text-sm font-semibold text-[#38BDF8] transition-colors hover:bg-[#38BDF8]/25 disabled:opacity-50"
-                  }
+                  onClick={() => setSourceSwitcherOpen(true)}
+                  className="btn-obsidian-glass flex min-h-[44px] flex-1 items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-medium sm:flex-none sm:px-4 sm:text-sm"
                 >
-                  <ExternalLink className="h-4 w-4" />
-                  <span>{t.details.watchInBrowser}</span>
+                  <ArrowLeftRight className="h-4 w-4 shrink-0 text-[#38BDF8]" />
+                  <span className="truncate">{t.sourceSwitch.changeSourceFull}</span>
                 </button>
-              )}
-
-              {latestProgress && !latestProgress.isCompleted && (
-                <button
-                  onClick={() =>
-                    setEpisodeCompletedMutation.mutate({
-                      seasonNumber: latestProgress.seasonNumber,
-                      episodeNumber: latestProgress.episodeNumber,
-                      completed: true,
-                    })
-                  }
-                  disabled={setEpisodeCompletedMutation.isPending}
-                  className="flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2.5 text-sm font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/25 disabled:opacity-50"
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  <span>{t.details.finishCurrentEpisode}</span>
-                </button>
-              )}
-
-              <button
-                onClick={() => toggleWatchlistMutation.mutate()}
-                className={`flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-medium transition-colors ${
-                  isSaved
-                    ? "border-[#818CF8] bg-[#818CF8]/15 text-[#818CF8]"
-                    : "border-[#283347] bg-[#1C2331] text-[#F8FAFC] hover:border-[#38BDF8]"
-                }`}
-              >
-                {isSaved ? (
-                  <BookmarkCheck className="h-4 w-4" />
-                ) : (
-                  <Bookmark className="h-4 w-4" />
-                )}
-                <span>
-                  {isSaved ? t.details.inWatchlist : t.details.addToWatchlist}
-                </span>
-              </button>
+              </div>
             </div>
 
             {hasValidBrowserPlayback && (
               <div className="space-y-1.5 pt-1">
-                <div className="inline-flex items-center gap-2 rounded-full border border-[#38BDF8]/25 bg-[#1C2331]/80 px-3 py-1 text-xs text-[#94A3B8]">
+                <div className="inline-flex items-center gap-2 rounded-[8px] border border-white/[0.08] bg-[#171A21]/90 px-3 py-1 text-xs text-[#8B95A7]">
                   <Globe className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" />
                   <span>{t.details.browserPreviewNotice}</span>
                 </div>
@@ -589,10 +654,10 @@ export function DetailsPage() {
               <button
                 key={season.seasonNumber}
                 onClick={() => setSelectedSeason(season.seasonNumber)}
-                className={`min-h-[44px] shrink-0 rounded-xl px-4 py-2 text-sm font-medium transition-colors ${
+                className={`min-h-[42px] shrink-0 px-4 py-2 text-sm font-semibold ${
                   selectedSeason === season.seasonNumber
-                    ? "bg-[#38BDF8] text-[#0B0E14]"
-                    : "border border-[#283347] bg-[#141923] text-[#94A3B8] hover:text-[#F8FAFC]"
+                    ? "btn-obsidian-ice"
+                    : "btn-obsidian-chip"
                 }`}
               >
                 {season.name || `Sezon ${season.seasonNumber}`}
@@ -643,16 +708,16 @@ export function DetailsPage() {
                       launchEpisode();
                     }
                   }}
-                  className={`group relative flex items-center gap-4 overflow-hidden rounded-xl border border-[#283347] bg-[#141923] p-3.5 text-left transition-colors ${
+                  className={`group relative flex items-center gap-4 overflow-hidden rounded-xl border border-white/[0.08] bg-[#111318] p-3.5 text-left transition-colors ${
                     isReleased
-                      ? "cursor-pointer hover:border-[#38BDF8] hover:bg-[#1C2331]"
+                      ? "cursor-pointer hover:border-white/[0.18] hover:bg-[#171A21]"
                       : "cursor-not-allowed opacity-55"
                   }`}
                 >
                   <div
-                    className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-[#1C2331] text-sm font-bold text-[#38BDF8] ${
+                    className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#171A21] text-sm font-bold text-[#38BDF8] transition-colors ${
                       isReleased
-                        ? "group-hover:bg-[#38BDF8] group-hover:text-[#0B0E14]"
+                        ? "group-hover:border-transparent group-hover:bg-[#F8FAFC] group-hover:text-[#090B10]"
                         : ""
                     }`}
                   >
@@ -665,13 +730,13 @@ export function DetailsPage() {
                       </p>
                       <div className="flex shrink-0 items-center gap-1.5">
                         {!isReleased ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                          <span className="inline-flex items-center gap-1 rounded-[7px] bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300">
                             {t.details.upcoming}
                           </span>
                         ) : (
                           <>
                             {isCompleted && (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-400">
+                              <span className="inline-flex items-center gap-1 rounded-[7px] bg-emerald-400/[0.12] px-2 py-0.5 text-[11px] font-medium text-emerald-300">
                                 <CheckCircle2 className="h-3 w-3" />
                                 {t.details.watched}
                               </span>
@@ -692,10 +757,10 @@ export function DetailsPage() {
                                   ? t.details.markUnwatched
                                   : t.details.markFinished
                               }
-                              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
+                              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium ${
                                 isCompleted
-                                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
-                                  : "border-[#283347] bg-[#1C2331] text-[#94A3B8] hover:border-[#38BDF8] hover:text-[#38BDF8]"
+                                  ? "btn-obsidian-saved"
+                                  : "btn-obsidian-glass text-[#8B95A7] hover:text-[#F8FAFC]"
                               }`}
                             >
                               <CheckCircle2 className="h-3 w-3" />
@@ -710,14 +775,14 @@ export function DetailsPage() {
                       </div>
                     </div>
                     {ep.overview && (
-                      <p className="mt-0.5 line-clamp-2 text-xs text-[#94A3B8]">
+                      <p className="mt-0.5 line-clamp-2 text-xs text-[#8B95A7]">
                         {ep.overview}
                       </p>
                     )}
                   </div>
 
                   {!isCompleted && ratio > 0 && (
-                    <div className="absolute bottom-0 left-0 right-0 h-1 bg-[#0B0E14]">
+                    <div className="absolute bottom-0 left-0 right-0 h-1 bg-[#08090C]">
                       <div
                         className="h-full bg-[#38BDF8]"
                         style={{ width: `${Math.min(100, ratio * 100)}%` }}
@@ -728,6 +793,53 @@ export function DetailsPage() {
               );
             })}
           </div>
+        </div>
+      )}
+      {/* Source Switcher Sheet / Modal */}
+      <SourceSwitcherSheet
+        open={sourceSwitcherOpen}
+        onClose={() => setSourceSwitcherOpen(false)}
+        currentSourceId={details.sourceId}
+        currentMediaId={details.id}
+        mediaType={details.type}
+        title={details.title}
+        altTitles={details.altTitles}
+        externalIds={details.externalIds}
+        onSwitched={(result, candidate) => {
+          const msg =
+            result.migratedProgressCount > 0
+              ? t.sourceSwitch.switchedToast
+                  .replace("{source}", candidate.sourceName)
+                  .replace("{count}", String(result.migratedProgressCount))
+              : t.sourceSwitch.switchedToastNoProgress.replace(
+                  "{source}",
+                  candidate.sourceName
+                );
+          setSwitchToast(msg);
+          openDetails({
+            sourceId: result.newSourceId,
+            mediaId: result.newMediaId,
+            mediaType: details.type,
+          });
+        }}
+      />
+
+      {/* Source Switch Confirmation Toast */}
+      {switchToast && (
+        <div className="fixed bottom-20 left-1/2 z-40 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-center justify-between gap-3 rounded-2xl border border-emerald-400/[0.28] bg-[#111318]/95 px-4 py-3 shadow-2xl backdrop-blur-2xl md:bottom-6">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-400/[0.15] text-emerald-400">
+              <Check className="h-4 w-4" />
+            </span>
+            <p className="text-xs font-medium text-[#F8FAFC]">{switchToast}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSwitchToast(null)}
+            className="rounded-lg p-1 text-[#8B95A7] hover:text-[#F8FAFC]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
     </div>

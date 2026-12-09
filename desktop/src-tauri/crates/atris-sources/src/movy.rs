@@ -3,8 +3,9 @@ use crate::http::{HttpClient, DEFAULT_USER_AGENT};
 use crate::provider::{MediaProvider, SourceError};
 use async_trait::async_trait;
 use atris_core::{
-    Episode, HomeSection, MediaCard, MediaDetails, MediaType, PagedResult, ProviderManifest,
-    Season, StreamFormat, StreamResult, StreamSource, SubtitleFormat, SubtitleTrack,
+    BrowseFilter, BrowsePreset, Episode, ExternalIds, HomeSection, MediaCard, MediaDetails,
+    MediaType, PagedResult, ProviderManifest, Season, StreamFormat, StreamResult, StreamSource,
+    SubtitleFormat, SubtitleTrack,
 };
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -79,15 +80,9 @@ impl MovyProvider {
         &self,
         media_type: MediaType,
         page: u32,
+        filter: Option<&BrowseFilter>,
     ) -> Result<PagedResult<MediaCard>, SourceError> {
-        let media_seg = if media_type == MediaType::TV {
-            "tv"
-        } else {
-            "movie"
-        };
-        let url = format!(
-            "{TMDB_PROXY}/discover/{media_seg}?page={page}&language=tr-TR&include_adult=false&include_video=false&sort_by=popularity.desc"
-        );
+        let url = build_movy_tmdb_browse_url(media_type, page, filter);
         let body = self.http.get_text(&url, &Self::site_headers()).await?;
         let root: Value = serde_json::from_str(&body)?;
         let total_pages = json_u32(&root, "total_pages").unwrap_or(1);
@@ -239,6 +234,26 @@ impl MovyProvider {
                     })
                     .unwrap_or_default();
 
+                let imdb_id = root
+                    .pointer("/external_ids/imdb_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let mut alt_titles = Vec::new();
+                if let Some(orig) = json_str(&root, "original_title")
+                    .or_else(|| json_str(&root, "original_name"))
+                {
+                    if !orig.eq_ignore_ascii_case(&title) {
+                        alt_titles.push(orig);
+                    }
+                }
+                let external_ids = ExternalIds {
+                    tmdb_id: id.parse::<i64>().ok(),
+                    imdb_id,
+                    ..Default::default()
+                };
+
                 return Ok(MediaDetails {
                     id: id.to_string(),
                     source_id: SOURCE_ID.to_string(),
@@ -254,6 +269,12 @@ impl MovyProvider {
                     runtime_minutes,
                     seasons,
                     browser_playback_url: None,
+                    external_ids: if external_ids.is_empty() {
+                        None
+                    } else {
+                        Some(external_ids)
+                    },
+                    alt_titles,
                 });
             }
         }
@@ -292,12 +313,24 @@ impl MovyProvider {
             })
             .unwrap_or_default();
 
+        let fallback_title = json_str(details, "title")
+            .or_else(|| json_str(details, "titleOriginal"))
+            .unwrap_or_else(|| id.to_string());
+        let mut fallback_alt_titles = Vec::new();
+        if let Some(orig) = json_str(details, "titleOriginal") {
+            if !orig.eq_ignore_ascii_case(&fallback_title) {
+                fallback_alt_titles.push(orig);
+            }
+        }
+        let fallback_ext = ExternalIds {
+            tmdb_id: id.parse::<i64>().ok(),
+            ..Default::default()
+        };
+
         Ok(MediaDetails {
             id: id.to_string(),
             source_id: SOURCE_ID.to_string(),
-            title: json_str(details, "title")
-                .or_else(|| json_str(details, "titleOriginal"))
-                .unwrap_or_else(|| id.to_string()),
+            title: fallback_title,
             r#type: media_type,
             description: json_str(details, "desc"),
             poster_url: normalize_image_url(json_str(details, "poster").as_deref()),
@@ -317,6 +350,12 @@ impl MovyProvider {
             runtime_minutes: json_i32(details, "duration"),
             seasons,
             browser_playback_url: None,
+            external_ids: if fallback_ext.is_empty() {
+                None
+            } else {
+                Some(fallback_ext)
+            },
+            alt_titles: fallback_alt_titles,
         })
     }
 
@@ -387,6 +426,8 @@ impl MovyProvider {
             runtime_minutes: None,
             seasons,
             browser_playback_url: None,
+            external_ids: None,
+            alt_titles: Vec::new(),
         })
     }
 
@@ -706,15 +747,104 @@ impl MediaProvider for MovyProvider {
         Ok(sections)
     }
 
+    fn get_browse_presets(&self, media_type: MediaType) -> Vec<BrowsePreset> {
+        match media_type {
+            MediaType::MOVIE => vec![
+                BrowsePreset {
+                    id: "popular".into(),
+                    label: "Popular".into(),
+                    label_key: Some("browse.preset.popular".into()),
+                    media_types: vec![MediaType::MOVIE],
+                    is_default: true,
+                },
+                BrowsePreset {
+                    id: "latest".into(),
+                    label: "Latest".into(),
+                    label_key: Some("browse.preset.latest".into()),
+                    media_types: vec![MediaType::MOVIE],
+                    is_default: false,
+                },
+                BrowsePreset {
+                    id: "trending".into(),
+                    label: "Trending".into(),
+                    label_key: Some("browse.preset.trending".into()),
+                    media_types: vec![MediaType::MOVIE],
+                    is_default: false,
+                },
+                BrowsePreset {
+                    id: "top_rated".into(),
+                    label: "Top Rated".into(),
+                    label_key: Some("browse.preset.topRated".into()),
+                    media_types: vec![MediaType::MOVIE],
+                    is_default: false,
+                },
+                BrowsePreset {
+                    id: "now_playing".into(),
+                    label: "Now Playing".into(),
+                    label_key: Some("browse.preset.nowPlaying".into()),
+                    media_types: vec![MediaType::MOVIE],
+                    is_default: false,
+                },
+            ],
+            MediaType::TV => vec![
+                BrowsePreset {
+                    id: "popular".into(),
+                    label: "Popular".into(),
+                    label_key: Some("browse.preset.popular".into()),
+                    media_types: vec![MediaType::TV],
+                    is_default: true,
+                },
+                BrowsePreset {
+                    id: "latest".into(),
+                    label: "Latest".into(),
+                    label_key: Some("browse.preset.latest".into()),
+                    media_types: vec![MediaType::TV],
+                    is_default: false,
+                },
+                BrowsePreset {
+                    id: "trending".into(),
+                    label: "Trending".into(),
+                    label_key: Some("browse.preset.trending".into()),
+                    media_types: vec![MediaType::TV],
+                    is_default: false,
+                },
+                BrowsePreset {
+                    id: "top_rated".into(),
+                    label: "Top Rated".into(),
+                    label_key: Some("browse.preset.topRated".into()),
+                    media_types: vec![MediaType::TV],
+                    is_default: false,
+                },
+                BrowsePreset {
+                    id: "on_air".into(),
+                    label: "On Air".into(),
+                    label_key: Some("browse.preset.onAir".into()),
+                    media_types: vec![MediaType::TV],
+                    is_default: false,
+                },
+            ],
+            _ => Vec::new(),
+        }
+    }
+
     async fn browse(
         &self,
         media_type: MediaType,
         page: u32,
     ) -> Result<PagedResult<MediaCard>, SourceError> {
+        self.browse_filtered(media_type, page, None).await
+    }
+
+    async fn browse_filtered(
+        &self,
+        media_type: MediaType,
+        page: u32,
+        filter: Option<BrowseFilter>,
+    ) -> Result<PagedResult<MediaCard>, SourceError> {
         match media_type {
             MediaType::ANIME => self.browse_anime(page).await,
             MediaType::MOVIE | MediaType::TV | MediaType::LIVE => {
-                self.browse_tmdb(media_type, page).await
+                self.browse_tmdb(media_type, page, filter.as_ref()).await
             }
         }
     }
@@ -1303,6 +1433,57 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+pub fn build_movy_tmdb_browse_url(
+    media_type: MediaType,
+    page: u32,
+    filter: Option<&BrowseFilter>,
+) -> String {
+    let media_seg = if media_type == MediaType::TV {
+        "tv"
+    } else {
+        "movie"
+    };
+    let preset = filter
+        .and_then(|f| f.preset_id.as_deref())
+        .unwrap_or("popular");
+    let year_param = filter
+        .and_then(|f| f.year)
+        .map(|y| {
+            if media_type == MediaType::TV {
+                format!("&first_air_date_year={y}")
+            } else {
+                format!("&primary_release_year={y}")
+            }
+        })
+        .unwrap_or_default();
+
+    match preset {
+        "trending" => format!("{TMDB_PROXY}/trending/{media_seg}/week?page={page}&language=tr-TR"),
+        "now_playing" if media_type != MediaType::TV => {
+            format!("{TMDB_PROXY}/movie/now_playing?page={page}&language=tr-TR")
+        }
+        "on_air" if media_type == MediaType::TV => {
+            format!("{TMDB_PROXY}/tv/on_the_air?page={page}&language=tr-TR")
+        }
+        "latest" => {
+            let sort = if media_type == MediaType::TV {
+                "first_air_date.desc"
+            } else {
+                "primary_release_date.desc"
+            };
+            format!(
+                "{TMDB_PROXY}/discover/{media_seg}?page={page}&language=tr-TR&include_adult=false&include_video=false&sort_by={sort}{year_param}"
+            )
+        }
+        "top_rated" => format!(
+            "{TMDB_PROXY}/discover/{media_seg}?page={page}&language=tr-TR&include_adult=false&include_video=false&sort_by=vote_average.desc&vote_count.gte=200{year_param}"
+        ),
+        _ => format!(
+            "{TMDB_PROXY}/discover/{media_seg}?page={page}&language=tr-TR&include_adult=false&include_video=false&sort_by=popularity.desc{year_param}"
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1337,5 +1518,45 @@ mod tests {
     #[test]
     fn extract_next_data_json_returns_none_when_missing() {
         assert_eq!(extract_next_data_json("<html><body>No data</body></html>"), None);
+    }
+
+    #[test]
+    fn movy_presets_and_filtered_urls() {
+        let provider = MovyProvider::new(HttpClient::new());
+        let movie_presets = provider.get_browse_presets(MediaType::MOVIE);
+        let movie_ids: Vec<&str> = movie_presets.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(
+            movie_ids,
+            vec!["popular", "latest", "trending", "top_rated", "now_playing"]
+        );
+
+        let tv_presets = provider.get_browse_presets(MediaType::TV);
+        let tv_ids: Vec<&str> = tv_presets.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(
+            tv_ids,
+            vec!["popular", "latest", "trending", "top_rated", "on_air"]
+        );
+
+        let trending_url = build_movy_tmdb_browse_url(
+            MediaType::MOVIE,
+            2,
+            Some(&BrowseFilter {
+                preset_id: Some("trending".into()),
+                ..Default::default()
+            }),
+        );
+        assert!(trending_url.contains("/trending/movie/week?page=2"));
+
+        let top_rated_url = build_movy_tmdb_browse_url(
+            MediaType::TV,
+            1,
+            Some(&BrowseFilter {
+                preset_id: Some("top_rated".into()),
+                year: Some(2024),
+                ..Default::default()
+            }),
+        );
+        assert!(top_rated_url.contains("vote_average.desc&vote_count.gte=200"));
+        assert!(top_rated_url.contains("first_air_date_year=2024"));
     }
 }

@@ -1,6 +1,8 @@
 package com.atrishub.atrisstream.core.sourceengine.driver
 
 import app.cash.quickjs.QuickJs
+import com.atrishub.atrisstream.core.model.BrowseFilter
+import com.atrishub.atrisstream.core.model.BrowsePreset
 import com.atrishub.atrisstream.core.model.Episode
 import com.atrishub.atrisstream.core.model.HomeSection
 import com.atrishub.atrisstream.core.model.MediaCard
@@ -71,6 +73,31 @@ class JsPluginProvider(
 
     override suspend fun getHome(): List<HomeSection> {
         val raw = evalString("(function(){ var r = getHome(); return typeof r === 'string' ? r : JSON.stringify(r); })()")
+        return json.decodeFromString(raw)
+    }
+
+    override fun getBrowsePresets(type: MediaType): List<BrowsePreset> {
+        return runCatching {
+            val raw = runBlocking {
+                evalString(
+                    "(function(){ if (typeof getBrowsePresets === 'function') { var r = getBrowsePresets(${quoteJs(type.name)}); return typeof r === 'string' ? r : JSON.stringify(r || []); } if (typeof manifest === 'object' && manifest && Array.isArray(manifest.browsePresets)) { return JSON.stringify(manifest.browsePresets); } return '[]'; })()"
+                )
+            }
+            json.decodeFromString<List<BrowsePreset>>(raw)
+                .filter { it.mediaTypes.isEmpty() || type in it.mediaTypes }
+        }.getOrDefault(emptyList())
+    }
+
+    override suspend fun browseFiltered(
+        type: MediaType,
+        page: Int,
+        filter: BrowseFilter?
+    ): PagedResult<MediaCard> {
+        if (filter == null) return browse(type, page)
+        val filterJson = json.encodeToString(BrowseFilter.serializer(), filter)
+        val raw = evalString(
+            "(function(){ var r = browse(${quoteJs(type.name)}, $page, $filterJson); return typeof r === 'string' ? r : JSON.stringify(r); })()"
+        )
         return json.decodeFromString(raw)
     }
 

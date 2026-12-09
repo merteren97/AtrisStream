@@ -1,16 +1,25 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { mockApi } from "./mockApi";
 import { isMobileOS } from "./platform";
 import type {
+  AddScheduleAnimeResult,
+  AnimeScheduleItem,
+  AnimeScheduleResponse,
+  AnimeSeason,
   AppPreferences,
+  BrowseFilter,
+  BrowsePreset,
   DeviceSyncOutcome,
   DiscoveredDevice,
   Episode,
+  ExternalIds,
   HomeSection,
   InstalledSource,
   LocalSyncServerInfo,
   MediaCard,
   MediaDetails,
+  MediaSourceLink,
   MediaType,
   MpvPlaybackState,
   PagedResult,
@@ -20,6 +29,8 @@ import type {
   SourceHealthResult,
   SourceRepositoryView,
   SourceSearchResult,
+  SourceSwitchCandidate,
+  SourceSwitchResult,
   StreamResult,
   SubtitleAppearance,
   SubtitleFormat,
@@ -33,45 +44,81 @@ import type {
   WatchProgress,
 } from "../types/models";
 
+const isTauriRuntime = () =>
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
 export const api = {
   // Sources
-  getSources: () => invoke<InstalledSource[]>("get_sources"),
+  getSources: () =>
+    isTauriRuntime()
+      ? invoke<InstalledSource[]>("get_sources")
+      : mockApi.getSources(),
   addSourceFromUrl: (url: string) =>
-    invoke<InstalledSource[]>("add_source_from_url", { url }),
+    isTauriRuntime()
+      ? invoke<InstalledSource[]>("add_source_from_url", { url })
+      : mockApi.addSourceFromUrl(url),
   setSourceEnabled: (id: string, enabled: boolean) =>
-    invoke<void>("set_source_enabled", { id, enabled }),
-  removeSource: (id: string) => invoke<boolean>("remove_source", { id }),
-  testSource: (id: string) => invoke<SourceHealthResult>("test_source", { id }),
+    isTauriRuntime()
+      ? invoke<void>("set_source_enabled", { id, enabled })
+      : mockApi.setSourceEnabled(id, enabled),
+  removeSource: (id: string) =>
+    isTauriRuntime()
+      ? invoke<boolean>("remove_source", { id })
+      : mockApi.removeSource(id),
+  testSource: (id: string) =>
+    isTauriRuntime()
+      ? invoke<SourceHealthResult>("test_source", { id })
+      : mockApi.testSource(id),
 
   // Source Repositories & External URL
   getSourceRepositories: () =>
-    invoke<SourceRepositoryView[]>("get_source_repositories"),
+    isTauriRuntime()
+      ? invoke<SourceRepositoryView[]>("get_source_repositories")
+      : mockApi.getSourceRepositories(),
   addSourceRepository: (url: string) =>
-    invoke<SourceRepositoryView>("add_source_repository", { url }),
+    isTauriRuntime()
+      ? invoke<SourceRepositoryView>("add_source_repository", { url })
+      : mockApi.addSourceRepository(url),
   refreshSourceRepository: (url: string) =>
-    invoke<SourceRepositoryView>("refresh_source_repository", { url }),
+    isTauriRuntime()
+      ? invoke<SourceRepositoryView>("refresh_source_repository", { url })
+      : mockApi.refreshSourceRepository(url),
   refreshAllSourceRepositories: () =>
-    invoke<SourceRepositoryView[]>("refresh_all_source_repositories"),
+    isTauriRuntime()
+      ? invoke<SourceRepositoryView[]>("refresh_all_source_repositories")
+      : mockApi.refreshAllSourceRepositories(),
   removeSourceRepository: (url: string, removeInstalledSources: boolean) =>
-    invoke<boolean>("remove_source_repository", {
-      url,
-      removeInstalledSources,
-    }),
+    isTauriRuntime()
+      ? invoke<boolean>("remove_source_repository", {
+          url,
+          removeInstalledSources,
+        })
+      : mockApi.removeSourceRepository(),
   installSourceFromRepo: (repoUrl: string, sourceId: string) =>
-    invoke<InstalledSource>("install_source_from_repo", {
-      repoUrl,
-      sourceId,
-    }),
+    isTauriRuntime()
+      ? invoke<InstalledSource>("install_source_from_repo", {
+          repoUrl,
+          sourceId,
+        })
+      : mockApi.installSourceFromRepo(),
   updateSourceFromRepo: (repoUrl: string, sourceId: string) =>
-    invoke<InstalledSource>("update_source_from_repo", {
-      repoUrl,
-      sourceId,
-    }),
+    isTauriRuntime()
+      ? invoke<InstalledSource>("update_source_from_repo", {
+          repoUrl,
+          sourceId,
+        })
+      : mockApi.updateSourceFromRepo(),
   updateAllSourcesFromRepo: (repoUrl: string) =>
-    invoke<InstalledSource[]>("update_all_sources_from_repo", { repoUrl }),
+    isTauriRuntime()
+      ? invoke<InstalledSource[]>("update_all_sources_from_repo", { repoUrl })
+      : mockApi.updateAllSourcesFromRepo(),
   openExternalUrl: async (url: string): Promise<void> => {
     const trimmed = url.trim();
     if (!trimmed) return;
+    if (!isTauriRuntime()) {
+      await mockApi.openExternalUrl(trimmed);
+      return;
+    }
     if (isMobileOS()) {
       const lower = trimmed.toLowerCase();
       if (lower.startsWith("altstore://") || lower.startsWith("sidestore://")) {
@@ -92,23 +139,43 @@ export const api = {
 
   // Media Catalog
   getHome: (sourceId?: string) =>
-    invoke<HomeSection[]>("get_home", { sourceId: sourceId ?? null }),
-  browseMedia: (sourceId: string, mediaType: MediaType, page: number) =>
-    invoke<PagedResult<MediaCard>>("browse_media", {
-      sourceId,
-      mediaType,
-      page,
-    }),
+    isTauriRuntime()
+      ? invoke<HomeSection[]>("get_home", { sourceId: sourceId ?? null })
+      : mockApi.getHome(),
+  getBrowsePresets: (sourceId: string, mediaType: MediaType) =>
+    isTauriRuntime()
+      ? invoke<BrowsePreset[]>("get_browse_presets", { sourceId, mediaType })
+      : mockApi.getBrowsePresets(sourceId, mediaType),
+  browseMedia: (
+    sourceId: string,
+    mediaType: MediaType,
+    page: number,
+    filter?: BrowseFilter | null
+  ) =>
+    isTauriRuntime()
+      ? invoke<PagedResult<MediaCard>>("browse_media", {
+          sourceId,
+          mediaType,
+          page,
+          filter: filter ?? null,
+        })
+      : mockApi.browseMedia(sourceId, mediaType, page, filter),
   searchMedia: (query: string, page: number, sourceId?: string | null) =>
-    invoke<SourceSearchResult[]>("search_media", {
-      query,
-      page,
-      sourceId: sourceId ?? null,
-    }),
+    isTauriRuntime()
+      ? invoke<SourceSearchResult[]>("search_media", {
+          query,
+          page,
+          sourceId: sourceId ?? null,
+        })
+      : mockApi.searchMedia(query, page, sourceId),
   getDetails: (sourceId: string, mediaId: string, mediaType: MediaType) =>
-    invoke<MediaDetails>("get_details", { sourceId, mediaId, mediaType }),
+    isTauriRuntime()
+      ? invoke<MediaDetails>("get_details", { sourceId, mediaId, mediaType })
+      : mockApi.getDetails(sourceId, mediaId, mediaType),
   getEpisodes: (sourceId: string, mediaId: string, season: number) =>
-    invoke<Episode[]>("get_episodes", { sourceId, mediaId, season }),
+    isTauriRuntime()
+      ? invoke<Episode[]>("get_episodes", { sourceId, mediaId, season })
+      : mockApi.getEpisodes(sourceId, mediaId, season),
   getStreams: (
     sourceId: string,
     mediaId: string,
@@ -116,47 +183,167 @@ export const api = {
     season?: number | null,
     episode?: number | null
   ) =>
-    invoke<StreamResult>("get_streams", {
-      sourceId,
-      mediaId,
-      mediaType,
-      season: season ?? null,
-      episode: episode ?? null,
-    }),
+    isTauriRuntime()
+      ? invoke<StreamResult>("get_streams", {
+          sourceId,
+          mediaId,
+          mediaType,
+          season: season ?? null,
+          episode: episode ?? null,
+        })
+      : mockApi.getStreams(),
+
+  // Source Switching & Canonical Links
+  searchSourceSwitchCandidates: (
+    mediaType: MediaType,
+    query: string,
+    targetSourceId?: string | null,
+    excludeSourceId?: string | null,
+    externalIds?: ExternalIds | null
+  ) =>
+    isTauriRuntime()
+      ? invoke<SourceSwitchCandidate[]>("search_source_switch_candidates", {
+          mediaType,
+          query,
+          targetSourceId: targetSourceId ?? null,
+          excludeSourceId: excludeSourceId ?? null,
+          externalIds: externalIds ?? null,
+        })
+      : mockApi.searchSourceSwitchCandidates(
+          mediaType,
+          query,
+          targetSourceId,
+          excludeSourceId,
+          externalIds
+        ),
+  switchMediaSource: (params: {
+    fromSourceId: string;
+    fromMediaId: string;
+    toSourceId: string;
+    toMediaId: string;
+    mediaType: MediaType;
+    toTitle: string;
+    toPosterUrl?: string | null;
+    externalIds?: ExternalIds | null;
+  }) =>
+    isTauriRuntime()
+      ? invoke<SourceSwitchResult>("switch_media_source", {
+          ...params,
+          toPosterUrl: params.toPosterUrl ?? null,
+          externalIds: params.externalIds ?? null,
+        })
+      : mockApi.switchMediaSource(params),
+  getMediaSourceLinks: (sourceId: string, mediaId: string) =>
+    isTauriRuntime()
+      ? invoke<MediaSourceLink[]>("get_media_source_links", {
+          sourceId,
+          mediaId,
+        })
+      : mockApi.getMediaSourceLinks(sourceId, mediaId),
+
+  // Anime Schedule & Seasonal Catalog
+  getSeasonalAnime: (
+    season: AnimeSeason,
+    year: number,
+    forceRefresh?: boolean
+  ) =>
+    isTauriRuntime()
+      ? invoke<AnimeScheduleResponse>("get_seasonal_anime", {
+          season,
+          year,
+          forceRefresh: forceRefresh ?? false,
+        })
+      : mockApi.getSeasonalAnime(season, year),
+  getWeeklyAnimeSchedule: (forceRefresh?: boolean) =>
+    isTauriRuntime()
+      ? invoke<AnimeScheduleResponse>("get_weekly_anime_schedule", {
+          forceRefresh: forceRefresh ?? false,
+        })
+      : mockApi.getWeeklyAnimeSchedule(),
+  addScheduleAnimeToWatchlist: (
+    item: AnimeScheduleItem,
+    preferredSourceId?: string | null,
+    forcePending?: boolean
+  ) =>
+    isTauriRuntime()
+      ? invoke<AddScheduleAnimeResult>("add_schedule_anime_to_watchlist", {
+          item,
+          preferredSourceId: preferredSourceId ?? null,
+          forcePending: forcePending ?? false,
+        })
+      : mockApi.addScheduleAnimeToWatchlist(item, preferredSourceId, forcePending),
+  linkScheduleAnimeCandidate: (
+    item: AnimeScheduleItem,
+    sourceId: string,
+    mediaId: string,
+    title: string,
+    posterUrl?: string | null
+  ) =>
+    isTauriRuntime()
+      ? invoke<AddScheduleAnimeResult>("link_schedule_anime_candidate", {
+          item,
+          sourceId,
+          mediaId,
+          title,
+          posterUrl: posterUrl ?? null,
+        })
+      : mockApi.linkScheduleAnimeCandidate(item, sourceId, mediaId, title, posterUrl),
 
   // Watch Progress
   getContinueWatching: (limit = 20) =>
-    invoke<WatchProgress[]>("get_continue_watching", { limit }),
+    isTauriRuntime()
+      ? invoke<WatchProgress[]>("get_continue_watching", { limit })
+      : mockApi.getContinueWatching(limit),
   getLatestProgress: (sourceId: string, mediaId: string) =>
-    invoke<WatchProgress | null>("get_latest_progress", { sourceId, mediaId }),
+    isTauriRuntime()
+      ? invoke<WatchProgress | null>("get_latest_progress", { sourceId, mediaId })
+      : mockApi.getLatestProgress(sourceId, mediaId),
   getAllProgress: (sourceId: string, mediaId: string) =>
-    invoke<WatchProgress[]>("get_all_progress", { sourceId, mediaId }),
+    isTauriRuntime()
+      ? invoke<WatchProgress[]>("get_all_progress", { sourceId, mediaId })
+      : mockApi.getAllProgress(sourceId, mediaId),
   saveWatchProgress: (progress: WatchProgress, isEnded = false) =>
-    invoke<void>("save_watch_progress", { progress, isEnded }),
+    isTauriRuntime()
+      ? invoke<void>("save_watch_progress", { progress, isEnded })
+      : mockApi.saveWatchProgress(progress),
   markWatchProgressCompleted: (
     sourceId: string,
     mediaId: string,
     seasonNumber?: number | null,
     episodeNumber?: number | null
   ) =>
-    invoke<void>("mark_watch_progress_completed", {
-      sourceId,
-      mediaId,
-      seasonNumber: seasonNumber ?? null,
-      episodeNumber: episodeNumber ?? null,
-    }),
+    isTauriRuntime()
+      ? invoke<void>("mark_watch_progress_completed", {
+          sourceId,
+          mediaId,
+          seasonNumber: seasonNumber ?? null,
+          episodeNumber: episodeNumber ?? null,
+        })
+      : mockApi.markWatchProgressCompleted(
+          sourceId,
+          mediaId,
+          seasonNumber,
+          episodeNumber
+        ),
   deleteWatchProgress: (
     sourceId: string,
     mediaId: string,
     seasonNumber?: number | null,
     episodeNumber?: number | null
   ) =>
-    invoke<void>("delete_watch_progress", {
-      sourceId,
-      mediaId,
-      seasonNumber: seasonNumber ?? null,
-      episodeNumber: episodeNumber ?? null,
-    }),
+    isTauriRuntime()
+      ? invoke<void>("delete_watch_progress", {
+          sourceId,
+          mediaId,
+          seasonNumber: seasonNumber ?? null,
+          episodeNumber: episodeNumber ?? null,
+        })
+      : mockApi.deleteWatchProgress(
+          sourceId,
+          mediaId,
+          seasonNumber,
+          episodeNumber
+        ),
   setEpisodeCompleted: (params: {
     sourceId: string;
     mediaId: string;
@@ -168,43 +355,69 @@ export const api = {
     completed: boolean;
     releasedCount?: number | null;
   }) =>
-    invoke<void>("set_episode_completed", {
-      sourceId: params.sourceId,
-      mediaId: params.mediaId,
-      mediaType: params.mediaType,
-      title: params.title,
-      posterUrl: params.posterUrl ?? null,
-      seasonNumber: params.seasonNumber ?? null,
-      episodeNumber: params.episodeNumber ?? null,
-      completed: params.completed,
-      releasedCount: params.releasedCount ?? null,
-    }),
+    isTauriRuntime()
+      ? invoke<void>("set_episode_completed", {
+          sourceId: params.sourceId,
+          mediaId: params.mediaId,
+          mediaType: params.mediaType,
+          title: params.title,
+          posterUrl: params.posterUrl ?? null,
+          seasonNumber: params.seasonNumber ?? null,
+          episodeNumber: params.episodeNumber ?? null,
+          completed: params.completed,
+          releasedCount: params.releasedCount ?? null,
+        })
+      : mockApi.setEpisodeCompleted(params),
 
   // Watchlist
-  getWatchlist: () => invoke<WatchlistItem[]>("get_watchlist"),
+  getWatchlist: () =>
+    isTauriRuntime()
+      ? invoke<WatchlistItem[]>("get_watchlist")
+      : mockApi.getWatchlist(),
   isSavedToWatchlist: (sourceId: string, mediaId: string) =>
-    invoke<boolean>("is_saved_to_watchlist", { sourceId, mediaId }),
+    isTauriRuntime()
+      ? invoke<boolean>("is_saved_to_watchlist", { sourceId, mediaId })
+      : mockApi.isSavedToWatchlist(sourceId, mediaId),
   toggleWatchlist: (item: WatchlistItem) =>
-    invoke<boolean>("toggle_watchlist", { item }),
+    isTauriRuntime()
+      ? invoke<boolean>("toggle_watchlist", { item })
+      : mockApi.toggleWatchlist(item),
   refreshWatchlistEpisodes: () =>
-    invoke<WatchlistItem[]>("refresh_watchlist_episodes"),
+    isTauriRuntime()
+      ? invoke<WatchlistItem[]>("refresh_watchlist_episodes")
+      : mockApi.refreshWatchlistEpisodes(),
 
   // Preferences
-  getPreferences: () => invoke<AppPreferences>("get_preferences"),
+  getPreferences: () =>
+    isTauriRuntime()
+      ? invoke<AppPreferences>("get_preferences")
+      : mockApi.getPreferences(),
   savePreferences: (prefs: AppPreferences) =>
-    invoke<void>("save_preferences", { prefs }),
+    isTauriRuntime()
+      ? invoke<void>("save_preferences", { prefs })
+      : mockApi.savePreferences(prefs),
 
   // Player Capabilities & Proxy
   getPlayerCapabilities: () =>
-    invoke<PlayerCapabilities>("get_player_capabilities"),
-  proxyEnsureAlive: () => invoke<ProxyStatus>("proxy_ensure_alive"),
+    isTauriRuntime()
+      ? invoke<PlayerCapabilities>("get_player_capabilities")
+      : mockApi.getPlayerCapabilities(),
+  proxyEnsureAlive: () =>
+    isTauriRuntime()
+      ? invoke<ProxyStatus>("proxy_ensure_alive")
+      : mockApi.proxyEnsureAlive(),
   registerProxyStream: (url: string, headers: Record<string, string>) =>
-    invoke<string>("register_proxy_stream", { url, headers }),
+    isTauriRuntime()
+      ? invoke<string>("register_proxy_stream", { url, headers })
+      : mockApi.registerProxyStream(url),
   registerProxySubtitle: (
     url: string,
     headers: Record<string, string>,
     format: SubtitleFormat
-  ) => invoke<string>("register_proxy_subtitle", { url, headers, format }),
+  ) =>
+    isTauriRuntime()
+      ? invoke<string>("register_proxy_subtitle", { url, headers, format })
+      : mockApi.registerProxySubtitle(url),
 
   // libmpv Controls
   mpvLoad: (params: {
@@ -214,45 +427,100 @@ export const api = {
     subtitles: SubtitleTrack[];
     subtitleAppearance: SubtitleAppearance;
     topInsetLogical?: number;
-  }) => invoke<void>("mpv_load", params),
-  mpvSetPaused: (paused: boolean) => invoke<void>("mpv_set_paused", { paused }),
-  mpvSeek: (positionMs: number) => invoke<void>("mpv_seek", { positionMs }),
-  mpvSetVolume: (volume: number) => invoke<void>("mpv_set_volume", { volume }),
-  mpvSetSpeed: (speed: number) => invoke<void>("mpv_set_speed", { speed }),
+  }) =>
+    isTauriRuntime()
+      ? invoke<void>("mpv_load", params)
+      : mockApi.mpvLoad(),
+  mpvSetPaused: (paused: boolean) =>
+    isTauriRuntime()
+      ? invoke<void>("mpv_set_paused", { paused })
+      : mockApi.mpvSetPaused(),
+  mpvSeek: (positionMs: number) =>
+    isTauriRuntime()
+      ? invoke<void>("mpv_seek", { positionMs })
+      : mockApi.mpvSeek(),
+  mpvSetVolume: (volume: number) =>
+    isTauriRuntime()
+      ? invoke<void>("mpv_set_volume", { volume })
+      : mockApi.mpvSetVolume(),
+  mpvSetSpeed: (speed: number) =>
+    isTauriRuntime()
+      ? invoke<void>("mpv_set_speed", { speed })
+      : mockApi.mpvSetSpeed(),
   mpvSelectSubtitle: (trackId: number | null) =>
-    invoke<void>("mpv_select_subtitle", { trackId }),
+    isTauriRuntime()
+      ? invoke<void>("mpv_select_subtitle", { trackId })
+      : mockApi.mpvSelectSubtitle(),
   mpvAddSubtitle: (url: string, headers: Record<string, string>) =>
-    invoke<void>("mpv_add_subtitle", { url, headers }),
-  mpvStop: () => invoke<void>("mpv_stop"),
+    isTauriRuntime()
+      ? invoke<void>("mpv_add_subtitle", { url, headers })
+      : mockApi.mpvAddSubtitle(),
+  mpvStop: () =>
+    isTauriRuntime() ? invoke<void>("mpv_stop") : mockApi.mpvStop(),
   mpvSetViewport: (topInsetLogical: number) =>
-    invoke<void>("mpv_set_viewport", { topInsetLogical }),
-  mpvGetState: () => invoke<MpvPlaybackState>("mpv_get_state"),
+    isTauriRuntime()
+      ? invoke<void>("mpv_set_viewport", { topInsetLogical })
+      : mockApi.mpvSetViewport(),
+  mpvGetState: () =>
+    isTauriRuntime()
+      ? invoke<MpvPlaybackState>("mpv_get_state")
+      : mockApi.mpvGetState(),
   onMpvState: (handler: (state: MpvPlaybackState) => void): Promise<UnlistenFn> =>
-    listen<MpvPlaybackState>("mpv-state", (event) => handler(event.payload)),
+    isTauriRuntime()
+      ? listen<MpvPlaybackState>("mpv-state", (event) => handler(event.payload))
+      : Promise.resolve(() => {}),
 
   // LAN Device Sync & Backup
-  discoverTvDevices: () => invoke<DiscoveredDevice[]>("discover_tv_devices"),
+  discoverTvDevices: () =>
+    isTauriRuntime()
+      ? invoke<DiscoveredDevice[]>("discover_tv_devices")
+      : mockApi.discoverTvDevices(),
   pairTvDevice: (host: string, port: number, pin: string) =>
-    invoke<PairedDevice>("pair_tv_device", { host, port, pin }),
-  getPairedDevices: () => invoke<PairedDevice[]>("get_paired_devices"),
+    isTauriRuntime()
+      ? invoke<PairedDevice>("pair_tv_device", { host, port, pin })
+      : mockApi.pairTvDevice(),
+  getPairedDevices: () =>
+    isTauriRuntime()
+      ? invoke<PairedDevice[]>("get_paired_devices")
+      : mockApi.getPairedDevices(),
   removePairedDevice: (id: string) =>
-    invoke<void>("remove_paired_device", { id }),
+    isTauriRuntime()
+      ? invoke<void>("remove_paired_device", { id })
+      : mockApi.removePairedDevice(),
   syncWithTv: (deviceId: string) =>
-    invoke<SyncSummary>("sync_with_tv", { deviceId }),
+    isTauriRuntime()
+      ? invoke<SyncSummary>("sync_with_tv", { deviceId })
+      : mockApi.syncWithTv(),
   sendSourceUrlToTv: (host: string, port: number, url: string) =>
-    invoke<string>("send_source_url_to_tv", { host, port, url }),
+    isTauriRuntime()
+      ? invoke<string>("send_source_url_to_tv", { host, port, url })
+      : mockApi.sendSourceUrlToTv(),
   getSyncServerInfo: () =>
-    invoke<LocalSyncServerInfo>("get_sync_server_info"),
+    isTauriRuntime()
+      ? invoke<LocalSyncServerInfo>("get_sync_server_info")
+      : mockApi.getSyncServerInfo(),
   regenerateSyncPin: () =>
-    invoke<LocalSyncServerInfo>("regenerate_sync_pin"),
+    isTauriRuntime()
+      ? invoke<LocalSyncServerInfo>("regenerate_sync_pin")
+      : mockApi.regenerateSyncPin(),
   syncAllPairedDevices: () =>
-    invoke<DeviceSyncOutcome[]>("sync_all_paired_devices"),
-  exportBackupJson: () => invoke<string>("export_backup_json"),
+    isTauriRuntime()
+      ? invoke<DeviceSyncOutcome[]>("sync_all_paired_devices")
+      : mockApi.syncAllPairedDevices(),
+  exportBackupJson: () =>
+    isTauriRuntime()
+      ? invoke<string>("export_backup_json")
+      : mockApi.exportBackupJson(),
   importBackupJson: (json: string) =>
-    invoke<SyncSummary>("import_backup_json", { json }),
+    isTauriRuntime()
+      ? invoke<SyncSummary>("import_backup_json", { json })
+      : mockApi.importBackupJson(),
 
   // Auto-Updater & LAN TV APK Relay
-  checkForUpdates: () => invoke<UpdateCheckResult>("check_for_updates"),
+  checkForUpdates: () =>
+    isTauriRuntime()
+      ? invoke<UpdateCheckResult>("check_for_updates")
+      : mockApi.checkForUpdates(),
   downloadAndInstallUpdate: (asset: UpdateAsset, targetVersion: string) =>
     invoke<UpdateInstallOutcome>("download_and_install_update", {
       asset,
@@ -271,7 +539,9 @@ export const api = {
   onUpdateProgress: (
     handler: (event: UpdateProgressEvent) => void
   ): Promise<UnlistenFn> =>
-    listen<UpdateProgressEvent>("app-update-progress", (event) =>
-      handler(event.payload)
-    ),
+    isTauriRuntime()
+      ? listen<UpdateProgressEvent>("app-update-progress", (event) =>
+          handler(event.payload)
+        )
+      : Promise.resolve(() => {}),
 };

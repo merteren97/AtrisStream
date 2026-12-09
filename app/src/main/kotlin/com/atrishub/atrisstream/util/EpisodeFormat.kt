@@ -62,3 +62,32 @@ fun formatWatchedSubtitle(
     val watchedWord = if (isEnglish) "watched" else "izlendi"
     return "$tag $watchedWord"
 }
+
+/**
+ * Formats an upcoming airing countdown badge (e.g. `Ep 8 · 1g 4s` or `Ep 8 · 1d 4h`).
+ */
+fun formatAiringCountdown(
+    nextEpisode: Int?,
+    nextAiringAtMs: Long?,
+    isEnglish: Boolean,
+    nowMs: Long = System.currentTimeMillis()
+): String? {
+    val epPart = nextEpisode?.takeIf { it > 0 }?.let { "Ep $it" }
+    val diffMs = nextAiringAtMs?.let { it - nowMs }
+    val timePart = if (diffMs != null && diffMs > 0L) {
+        val totalMinutes = diffMs / 60_000L
+        val days = totalMinutes / (60 * 24)
+        val hours = (totalMinutes % (60 * 24)) / 60
+        val mins = totalMinutes % 60
+        val dUnit = if (isEnglish) "d" else "g"
+        val hUnit = if (isEnglish) "h" else "s"
+        val mUnit = if (isEnglish) "m" else "dk"
+        when {
+            days > 0 -> "${days}$dUnit ${hours}$hUnit"
+            hours > 0 -> "${hours}$hUnit ${mins}$mUnit"
+            else -> "${mins.coerceAtLeast(1)}$mUnit"
+        }
+    } else null
+
+    return listOfNotNull(epPart, timePart).joinToString(" · ").takeIf { it.isNotBlank() }
+}

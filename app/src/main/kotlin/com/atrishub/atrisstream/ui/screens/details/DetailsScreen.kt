@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -134,6 +135,7 @@ fun DetailsScreen(
                     isSaved = isSaved,
                     mainCta = mainCta,
                     onToggleWatchlist = { viewModel.toggleWatchlist() },
+                    onOpenSourceSwitcher = { viewModel.openSourceSwitcher() },
                     onMarkCurrentCompleted = { viewModel.markCurrentEpisodeCompleted() },
                     onToggleEpisodeCompleted = { viewModel.toggleEpisodeCompleted(it) },
                     onSelectSeason = { viewModel.selectSeason(it) },
@@ -182,6 +184,27 @@ fun DetailsScreen(
                     },
                     onBack = onBack
                 )
+
+                if (state.showSourceSwitcher) {
+                    val searchTitles = remember(details.title, details.altTitles) {
+                        (listOf(details.title) + details.altTitles).distinct().take(6)
+                    }
+                    SourceSwitcherOverlay(
+                        currentTitle = details.title,
+                        currentSourceName = state.sourceName.ifBlank { details.sourceId },
+                        availableSources = state.availableSwitchSources,
+                        selectedTargetSourceId = state.selectedTargetSourceId,
+                        searchTitles = searchTitles,
+                        activeQuery = state.switchQuery,
+                        candidates = state.switchCandidates,
+                        isSearching = state.isSearchingCandidates,
+                        isSwitching = state.isSwitchingSource,
+                        onSelectTargetSource = { viewModel.selectSwitchTargetSource(it) },
+                        onSelectQuery = { viewModel.selectSwitchQuery(it) },
+                        onSelectCandidate = { viewModel.switchToCandidate(it) },
+                        onDismiss = { viewModel.dismissSourceSwitcher() }
+                    )
+                }
             }
         }
     }
@@ -253,6 +276,7 @@ private fun DetailsContent(
     isSaved: Boolean,
     mainCta: MainCtaTarget,
     onToggleWatchlist: () -> Unit,
+    onOpenSourceSwitcher: () -> Unit,
     onMarkCurrentCompleted: () -> Unit,
     onToggleEpisodeCompleted: (Episode) -> Unit,
     onSelectSeason: (Int) -> Unit,
@@ -436,7 +460,17 @@ private fun DetailsContent(
                                 ),
                                 icon = if (isSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                                 isPrimary = false,
+                                isSaved = isSaved,
                                 onClick = onToggleWatchlist
+                            )
+                            TvFocusButton(
+                                text = stringResource(
+                                    R.string.source_switch_button,
+                                    state.sourceName.ifBlank { details.sourceId }
+                                ),
+                                icon = Icons.Default.SwapHoriz,
+                                isPrimary = false,
+                                onClick = onOpenSourceSwitcher
                             )
                         }
                     }
@@ -506,7 +540,7 @@ private fun EpisodeRowCard(
     val context = LocalContext.current
     var isFocused by remember { mutableStateOf(false) }
     val bg by animateColorAsState(
-        targetValue = if (isFocused) AtrisColors.ElevatedCard else AtrisColors.Surface,
+        targetValue = if (isFocused) AtrisColors.ActiveControl else AtrisColors.Surface,
         label = "epBg"
     )
     val isReleased = episode.isReleased
@@ -655,7 +689,8 @@ private fun EpisodeRowCard(
                     if (isCompleted) R.string.details_marked_watched else R.string.details_mark_finished
                 ),
                 icon = Icons.Default.CheckCircle,
-                isPrimary = isCompleted,
+                isPrimary = false,
+                isSaved = isCompleted,
                 onClick = onToggleCompleted
             )
         }

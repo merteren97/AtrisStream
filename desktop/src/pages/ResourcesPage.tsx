@@ -555,23 +555,23 @@ export function ResourcesPage() {
           {t.resources.title}
         </h1>
 
-        <div className="grid w-full grid-cols-3 items-center gap-1 rounded-2xl border border-[#283347] bg-[#141923] p-1 sm:inline-flex sm:w-auto">
+        <div className="grid w-full grid-cols-3 items-center gap-1 rounded-xl border border-white/[0.08] bg-white/[0.04] p-1 sm:inline-flex sm:w-auto">
           <button
             type="button"
             onClick={() => setActiveTab("installed")}
-            className={`inline-flex min-w-0 items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[11px] font-semibold transition-colors sm:px-4 sm:text-xs ${
+            className={`inline-flex min-w-0 items-center justify-center gap-1.5 rounded-[9px] px-2 py-2 text-[11px] font-semibold transition-all sm:px-4 sm:text-xs ${
               activeTab === "installed"
-                ? "bg-[#38BDF8] text-[#0B0E14] shadow-sm"
-                : "text-[#94A3B8] hover:text-[#F8FAFC]"
+                ? "bg-[#1F242E] text-[#F8FAFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+                : "text-[#8B95A7] hover:text-[#F8FAFC]"
             }`}
           >
-            <Layers className="h-3.5 w-3.5 shrink-0" />
+            <Layers className={`h-3.5 w-3.5 shrink-0 ${activeTab === "installed" ? "text-[#38BDF8]" : ""}`} />
             <span className="truncate">{t.resources.tabInstalled}</span>
             <span
-              className={`hidden rounded-full px-1.5 py-0.5 text-[10px] font-bold sm:inline ${
+              className={`hidden rounded-md px-1.5 py-0.5 text-[10px] font-bold sm:inline ${
                 activeTab === "installed"
-                  ? "bg-[#0B0E14]/20 text-[#0B0E14]"
-                  : "bg-[#1C2331] text-[#94A3B8]"
+                  ? "bg-white/[0.08] text-[#F8FAFC]"
+                  : "bg-[#171A21] text-[#8B95A7]"
               }`}
             >
               {sources.length}
@@ -581,19 +581,19 @@ export function ResourcesPage() {
           <button
             type="button"
             onClick={() => setActiveTab("repos")}
-            className={`inline-flex min-w-0 items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[11px] font-semibold transition-colors sm:px-4 sm:text-xs ${
+            className={`inline-flex min-w-0 items-center justify-center gap-1.5 rounded-[9px] px-2 py-2 text-[11px] font-semibold transition-all sm:px-4 sm:text-xs ${
               activeTab === "repos"
-                ? "bg-[#38BDF8] text-[#0B0E14] shadow-sm"
-                : "text-[#94A3B8] hover:text-[#F8FAFC]"
+                ? "bg-[#1F242E] text-[#F8FAFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+                : "text-[#8B95A7] hover:text-[#F8FAFC]"
             }`}
           >
-            <FolderGit2 className="h-3.5 w-3.5 shrink-0" />
+            <FolderGit2 className={`h-3.5 w-3.5 shrink-0 ${activeTab === "repos" ? "text-[#38BDF8]" : ""}`} />
             <span className="truncate">{t.resources.tabRepositories}</span>
             {totalRepoUpdates > 0 && (
               <span
-                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
                   activeTab === "repos"
-                    ? "bg-[#0B0E14] text-[#38BDF8]"
+                    ? "bg-amber-400/20 text-amber-300"
                     : "bg-amber-500/20 text-amber-300"
                 }`}
               >
@@ -605,13 +605,13 @@ export function ResourcesPage() {
           <button
             type="button"
             onClick={() => setActiveTab("sync")}
-            className={`inline-flex min-w-0 items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[11px] font-semibold transition-colors sm:px-4 sm:text-xs ${
+            className={`inline-flex min-w-0 items-center justify-center gap-1.5 rounded-[9px] px-2 py-2 text-[11px] font-semibold transition-all sm:px-4 sm:text-xs ${
               activeTab === "sync"
-                ? "bg-[#38BDF8] text-[#0B0E14] shadow-sm"
-                : "text-[#94A3B8] hover:text-[#F8FAFC]"
+                ? "bg-[#1F242E] text-[#F8FAFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+                : "text-[#8B95A7] hover:text-[#F8FAFC]"
             }`}
           >
-            <Smartphone className="h-3.5 w-3.5 shrink-0" />
+            <Smartphone className={`h-3.5 w-3.5 shrink-0 ${activeTab === "sync" ? "text-[#38BDF8]" : ""}`} />
             <span className="truncate">{t.resources.tabTvSync}</span>
           </button>
         </div>
@@ -635,10 +635,10 @@ export function ResourcesPage() {
                   key={tab.id}
                   type="button"
                   onClick={() => setCategoryFilter(tab.id)}
-                  className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                  className={`px-3.5 py-1.5 text-xs font-semibold ${
                     categoryFilter === tab.id
-                      ? "bg-[#38BDF8] text-[#0B0E14]"
-                      : "border border-[#283347] bg-[#141923] text-[#94A3B8] hover:text-[#F8FAFC]"
+                      ? "btn-obsidian-ice"
+                      : "btn-obsidian-chip"
                   }`}
                 >
                   {tab.label}
@@ -649,7 +649,7 @@ export function ResourcesPage() {
             <button
               type="button"
               onClick={() => setDirectUrlOpen((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#283347] bg-[#141923] px-3.5 py-2 text-xs font-medium text-[#94A3B8] transition-colors hover:border-[#38BDF8] hover:text-[#F8FAFC]"
+              className="btn-obsidian-glass inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium"
             >
               <Plus className="h-3.5 w-3.5 text-[#38BDF8]" />
               <span>{t.resources.directUrlToggle}</span>
@@ -663,7 +663,7 @@ export function ResourcesPage() {
 
           {/* Collapsible Direct Source URL Drawer */}
           {directUrlOpen && (
-            <section className="space-y-3 rounded-2xl border border-[#283347] bg-[#141923] p-5">
+            <section className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#111318] p-5">
               <h2 className="text-sm font-semibold text-[#F8FAFC]">
                 {t.resources.addSourceTitle}
               </h2>
@@ -681,12 +681,12 @@ export function ResourcesPage() {
                   value={sourceUrl}
                   onChange={(e) => setSourceUrl(e.target.value)}
                   placeholder={t.resources.addSourcePlaceholder}
-                  className="min-w-0 flex-1 rounded-xl border border-[#283347] bg-[#0B0E14] px-4 py-2.5 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+                  className="min-w-0 flex-1 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-4 py-2.5 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[#38BDF8]/60"
                 />
                 <button
                   type="submit"
                   disabled={addSourceMutation.isPending || !sourceUrl.trim()}
-                  className="flex shrink-0 items-center justify-center gap-2 rounded-xl bg-[#38BDF8] px-5 py-2.5 text-sm font-semibold text-[#0B0E14] transition-opacity disabled:opacity-50"
+                  className="btn-obsidian-primary flex shrink-0 items-center justify-center gap-2 px-5 py-2.5 text-sm"
                 >
                   {addSourceMutation.isPending ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -708,7 +708,7 @@ export function ResourcesPage() {
 
           {/* Installed Sources List */}
           {filteredInstalledSources.length === 0 ? (
-            <div className="rounded-2xl border border-[#283347] bg-[#141923] p-8 text-center text-sm text-[#94A3B8]">
+            <div className="rounded-2xl border border-white/[0.08] bg-[#111318] p-8 text-center text-sm text-[#8B95A7]">
               {t.resources.noInstalledSources}
             </div>
           ) : (
@@ -727,33 +727,33 @@ export function ResourcesPage() {
                 return (
                   <div
                     key={src.id}
-                    className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#283347] bg-[#141923] p-4"
+                    className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-4"
                   >
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-semibold text-[#F8FAFC]">
                           {src.name}
                         </span>
-                        <span className="rounded-md bg-[#1C2331] px-2 py-0.5 text-[11px] font-medium text-[#94A3B8]">
+                        <span className="rounded-md border border-white/[0.08] bg-[#171A21] px-2 py-0.5 text-[11px] font-medium text-[#8B95A7]">
                           v{src.version}
                         </span>
                         <span className="rounded-md bg-[#818CF8]/15 px-2 py-0.5 text-[11px] font-medium text-[#818CF8]">
                           {src.driverType}
                         </span>
                         {src.isBuiltIn && (
-                          <span className="rounded-md bg-[#38BDF8]/15 px-2 py-0.5 text-[11px] font-medium text-[#38BDF8]">
+                          <span className="rounded-md border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.12] px-2 py-0.5 text-[11px] font-medium text-[#38BDF8]">
                             {t.resources.builtIn}
                           </span>
                         )}
                         {isPrimary && (
-                          <span className="rounded-md bg-emerald-500/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-400">
+                          <span className="rounded-md border border-emerald-400/[0.28] bg-emerald-400/[0.12] px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                             {t.resources.primaryBadge}
                           </span>
                         )}
                         {repoName && (
                           <span
                             title={src.repoUrl ?? undefined}
-                            className="inline-flex items-center gap-1 rounded-md border border-[#283347] bg-[#1C2331] px-2 py-0.5 text-[11px] font-medium text-[#94A3B8]"
+                            className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#171A21] px-2 py-0.5 text-[11px] font-medium text-[#8B95A7]"
                           >
                             <FolderGit2 className="h-3 w-3 text-[#38BDF8]" />
                             {repoName}
@@ -777,14 +777,14 @@ export function ResourcesPage() {
                         {src.supportedTypes.map((st) => (
                           <span
                             key={st}
-                            className="rounded-md border border-[#283347] bg-[#0B0E14] px-1.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]"
+                            className="rounded-md border border-white/[0.08] bg-[#0B0C10] px-1.5 py-0.5 text-[10px] font-semibold text-[#8B95A7]"
                           >
                             {st}
                           </span>
                         ))}
                       </div>
 
-                      <p className="truncate text-xs text-[#94A3B8]">
+                      <p className="truncate text-xs text-[#8B95A7]">
                         {src.baseUrl}
                       </p>
 
@@ -810,7 +810,7 @@ export function ResourcesPage() {
                         type="button"
                         onClick={() => handleTestSource(src.id)}
                         disabled={testingId === src.id}
-                        className="flex items-center gap-1.5 rounded-xl border border-[#283347] bg-[#1C2331] px-3 py-1.5 text-xs font-medium text-[#F8FAFC] hover:border-[#38BDF8]"
+                        className="btn-obsidian-glass flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
                       >
                         {testingId === src.id ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -832,10 +832,10 @@ export function ResourcesPage() {
                             enabled: !src.enabled,
                           })
                         }
-                        className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        className={`px-3 py-1.5 text-xs font-semibold ${
                           src.enabled
-                            ? "bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25"
-                            : "bg-[#1C2331] text-[#94A3B8] hover:text-[#F8FAFC]"
+                            ? "btn-obsidian-saved"
+                            : "btn-obsidian-chip"
                         }`}
                       >
                         {src.enabled ? t.resources.enabled : t.resources.disabled}
@@ -845,7 +845,7 @@ export function ResourcesPage() {
                         <button
                           type="button"
                           onClick={() => removeSourceMutation.mutate(src.id)}
-                          className="rounded-xl border border-[#283347] bg-[#1C2331] p-1.5 text-rose-400 hover:bg-rose-500/15"
+                          className="rounded-[10px] border border-white/[0.08] bg-[#171A21] p-1.5 text-rose-400 transition-colors hover:border-rose-500/40 hover:bg-rose-500/15"
                           title={t.resources.remove}
                         >
                           <Trash2 className="h-4 w-4" />
@@ -864,7 +864,7 @@ export function ResourcesPage() {
       {activeTab === "repos" && (
         <div className="space-y-6">
           {/* Add Repository Card */}
-          <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5">
+          <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-base font-semibold text-[#F8FAFC]">
                 {t.resources.addRepoTitle}
@@ -874,7 +874,7 @@ export function ResourcesPage() {
                   type="button"
                   onClick={() => refreshAllReposMutation.mutate()}
                   disabled={refreshAllReposMutation.isPending}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#283347] bg-[#1C2331] px-3.5 py-1.5 text-xs font-semibold text-[#F8FAFC] transition-colors hover:border-[#38BDF8] disabled:opacity-50"
+                  className="btn-obsidian-glass inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 text-[#38BDF8] ${
@@ -904,12 +904,12 @@ export function ResourcesPage() {
                 value={repoUrlInput}
                 onChange={(e) => setRepoUrlInput(e.target.value)}
                 placeholder={t.resources.addRepoPlaceholder}
-                className="min-w-0 flex-1 rounded-xl border border-[#283347] bg-[#0B0E14] px-4 py-2.5 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+                className="min-w-0 flex-1 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-4 py-2.5 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[#38BDF8]/60"
               />
               <button
                 type="submit"
                 disabled={addRepoMutation.isPending || !repoUrlInput.trim()}
-                className="flex shrink-0 items-center justify-center gap-2 rounded-xl bg-[#38BDF8] px-5 py-2.5 text-sm font-semibold text-[#0B0E14] transition-opacity disabled:opacity-50"
+                className="btn-obsidian-primary flex shrink-0 items-center justify-center gap-2 px-5 py-2.5 text-sm"
               >
                 {addRepoMutation.isPending ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -930,16 +930,16 @@ export function ResourcesPage() {
                 type="button"
                 disabled={isOfficialRepoAdded || addRepoMutation.isPending}
                 onClick={() => addRepoMutation.mutate(OFFICIAL_REPO_URL)}
-                className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold ${
                   isOfficialRepoAdded
-                    ? "cursor-default border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                    : "border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#38BDF8] hover:bg-[#38BDF8]/20 disabled:opacity-50"
+                    ? "btn-obsidian-saved cursor-default"
+                    : "btn-obsidian-ice"
                 }`}
               >
                 {isOfficialRepoAdded ? (
                   <CheckCircle2 className="h-3.5 w-3.5" />
                 ) : (
-                  <Sparkles className="h-3.5 w-3.5" />
+                  <Sparkles className="h-3.5 w-3.5 text-[#38BDF8]" />
                 )}
                 <span>
                   {isOfficialRepoAdded
@@ -956,12 +956,12 @@ export function ResourcesPage() {
 
           {/* Subscribed Repositories List */}
           {repositories.length === 0 ? (
-            <div className="rounded-2xl border border-[#283347] bg-[#141923] p-10 text-center space-y-2">
+            <div className="space-y-2 rounded-2xl border border-white/[0.08] bg-[#111318] p-10 text-center">
               <FolderGit2 className="mx-auto h-8 w-8 text-[#38BDF8]/70" />
               <h3 className="text-base font-semibold text-[#F8FAFC]">
                 {t.resources.noReposTitle}
               </h3>
-              <p className="mx-auto max-w-md text-xs text-[#94A3B8]">
+              <p className="mx-auto max-w-md text-xs text-[#8B95A7]">
                 {t.resources.noReposHint}
               </p>
             </div>
@@ -1010,17 +1010,17 @@ export function ResourcesPage() {
                 return (
                   <section
                     key={repo.url}
-                    className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5"
+                    className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5"
                   >
                     {/* Repo Header */}
-                    <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#283347] pb-4">
+                    <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
                       <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <h3 className="text-lg font-bold text-[#F8FAFC]">
                             {repo.name}
                           </h3>
                           {repo.version && (
-                            <span className="rounded-md bg-[#1C2331] px-2 py-0.5 text-[11px] font-medium text-[#94A3B8]">
+                            <span className="rounded-md border border-white/[0.08] bg-[#171A21] px-2 py-0.5 text-[11px] font-medium text-[#8B95A7]">
                               v{repo.version}
                             </span>
                           )}
@@ -1030,7 +1030,7 @@ export function ResourcesPage() {
                               onClick={() =>
                                 api.openExternalUrl(repo.homepage!.trim())
                               }
-                              className="inline-flex items-center gap-1 rounded-md border border-[#283347] bg-[#1C2331] px-2 py-0.5 text-[11px] font-medium text-[#38BDF8] hover:border-[#38BDF8]"
+                              className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#171A21] px-2 py-0.5 text-[11px] font-medium text-[#38BDF8] hover:border-[#38BDF8]/50"
                             >
                               <span>{t.resources.openHomepage}</span>
                               <ExternalLink className="h-3 w-3" />
@@ -1039,12 +1039,12 @@ export function ResourcesPage() {
                         </div>
 
                         {repo.description && (
-                          <p className="text-xs text-[#94A3B8]">
+                          <p className="text-xs text-[#8B95A7]">
                             {repo.description}
                           </p>
                         )}
 
-                        <p className="truncate text-[11px] text-[#94A3B8]/80">
+                        <p className="truncate text-[11px] text-[#8B95A7]/80">
                           {t.resources.lastSyncedRepo}{" "}
                           {formatTimestamp(repo.lastSyncedAt) || t.resources.never}
                         </p>
@@ -1057,7 +1057,7 @@ export function ResourcesPage() {
                             type="button"
                             onClick={() => handleUpdateAllFromRepo(repo.url)}
                             disabled={isUpdatingAll}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-semibold text-[#0B0E14] transition-opacity hover:opacity-90 disabled:opacity-50"
+                            className="inline-flex items-center gap-1.5 rounded-[10px] bg-amber-400 px-3.5 py-2 text-xs font-semibold text-[#08090C] transition-opacity hover:opacity-90 disabled:opacity-50"
                           >
                             {isUpdatingAll ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1076,7 +1076,7 @@ export function ResourcesPage() {
                           type="button"
                           onClick={() => handleRefreshRepo(repo.url)}
                           disabled={isRefreshing}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-[#283347] bg-[#1C2331] px-3 py-2 text-xs font-medium text-[#F8FAFC] hover:border-[#38BDF8] disabled:opacity-50"
+                          className="btn-obsidian-glass inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium"
                         >
                           <RefreshCw
                             className={`h-3.5 w-3.5 text-[#38BDF8] ${
@@ -1098,7 +1098,7 @@ export function ResourcesPage() {
                             )
                           }
                           disabled={isRemoving}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-[#283347] bg-[#1C2331] px-3 py-2 text-xs font-medium text-rose-400 hover:bg-rose-500/15 disabled:opacity-50"
+                          className="inline-flex items-center gap-1.5 rounded-[10px] border border-white/[0.08] bg-[#171A21] px-3 py-2 text-xs font-medium text-rose-400 transition-colors hover:border-rose-500/40 hover:bg-rose-500/15 disabled:opacity-50"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           <span>{t.resources.removeRepo}</span>
@@ -1117,7 +1117,7 @@ export function ResourcesPage() {
                             type="button"
                             disabled={isRemoving}
                             onClick={() => handleRemoveRepo(repo.url, false)}
-                            className="rounded-lg border border-[#283347] bg-[#1C2331] px-3 py-1.5 text-xs font-semibold text-[#F8FAFC] hover:border-[#38BDF8] disabled:opacity-50"
+                            className="btn-obsidian-glass px-3 py-1.5 text-xs font-semibold"
                           >
                             {t.resources.removeRepoKeepSources}
                           </button>
@@ -1125,7 +1125,7 @@ export function ResourcesPage() {
                             type="button"
                             disabled={isRemoving}
                             onClick={() => handleRemoveRepo(repo.url, true)}
-                            className="rounded-lg bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-600 disabled:opacity-50"
+                            className="rounded-[9px] bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-600 disabled:opacity-50"
                           >
                             {t.resources.removeRepoWithSources}
                           </button>
@@ -1133,7 +1133,7 @@ export function ResourcesPage() {
                             type="button"
                             disabled={isRemoving}
                             onClick={() => setConfirmRemoveRepoUrl(null)}
-                            className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC]"
+                            className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#8B95A7] hover:text-[#F8FAFC]"
                           >
                             {t.resources.cancel}
                           </button>
@@ -1155,7 +1155,7 @@ export function ResourcesPage() {
                     {catalog.length > 0 && (
                       <div className="flex flex-wrap items-center gap-3">
                         <div className="relative min-w-[200px] flex-1">
-                          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#94A3B8]" />
+                          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8B95A7]" />
                           <input
                             type="text"
                             value={filter.search}
@@ -1165,7 +1165,7 @@ export function ResourcesPage() {
                               })
                             }
                             placeholder={t.resources.catalogSearchPlaceholder}
-                            className="w-full rounded-xl border border-[#283347] bg-[#0B0E14] py-2 pl-9 pr-3 text-xs text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+                            className="w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] py-2 pl-9 pr-3 text-xs text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[#38BDF8]/60"
                           />
                         </div>
 
@@ -1186,10 +1186,10 @@ export function ResourcesPage() {
                                   mediaType: tab.id,
                                 })
                               }
-                              className={`rounded-full px-3 py-1 text-[11px] font-semibold transition-colors ${
+                              className={`px-3 py-1 text-[11px] font-semibold ${
                                 filter.mediaType === tab.id
-                                  ? "bg-[#38BDF8] text-[#0B0E14]"
-                                  : "border border-[#283347] bg-[#1C2331] text-[#94A3B8] hover:text-[#F8FAFC]"
+                                  ? "btn-obsidian-ice"
+                                  : "btn-obsidian-chip"
                               }`}
                             >
                               {tab.label}
@@ -1205,7 +1205,7 @@ export function ResourcesPage() {
                                 language: e.target.value,
                               })
                             }
-                            className="rounded-xl border border-[#283347] bg-[#0B0E14] px-3 py-1.5 text-xs text-[#F8FAFC] outline-none focus:border-[#38BDF8]"
+                            className="rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-xs text-[#F8FAFC] outline-none focus:border-[#38BDF8]/60"
                           >
                             <option value="ALL">
                               {t.resources.allLanguages}
@@ -1222,7 +1222,7 @@ export function ResourcesPage() {
 
                     {/* Catalog Grid */}
                     {filteredCatalog.length === 0 ? (
-                      <p className="py-4 text-center text-xs text-[#94A3B8]">
+                      <p className="py-4 text-center text-xs text-[#8B95A7]">
                         {t.resources.noMatchingCatalogSources}
                       </p>
                     ) : (
@@ -1235,7 +1235,7 @@ export function ResourcesPage() {
                           return (
                             <div
                               key={item.id}
-                              className="flex flex-col justify-between gap-3 rounded-xl border border-[#283347] bg-[#1C2331] p-4"
+                              className="flex flex-col justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#171A21] p-4"
                             >
                               <div className="min-w-0 space-y-2">
                                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1253,7 +1253,7 @@ export function ResourcesPage() {
                                         </span>
                                       )}
                                     </div>
-                                    <p className="truncate text-[11px] text-[#94A3B8]">
+                                    <p className="truncate text-[11px] text-[#8B95A7]">
                                       {item.id} ·{" "}
                                       {item.installState === "updateAvailable" &&
                                       item.installedVersion
@@ -1270,7 +1270,7 @@ export function ResourcesPage() {
                                 </div>
 
                                 {item.description && (
-                                  <p className="line-clamp-2 text-xs text-[#94A3B8]">
+                                  <p className="line-clamp-2 text-xs text-[#8B95A7]">
                                     {item.description}
                                   </p>
                                 )}
@@ -1279,7 +1279,7 @@ export function ResourcesPage() {
                                   {item.supportedTypes.map((st) => (
                                     <span
                                       key={st}
-                                      className="rounded-md border border-[#283347] bg-[#0B0E14] px-1.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]"
+                                      className="rounded-md border border-white/[0.08] bg-[#0B0C10] px-1.5 py-0.5 text-[10px] font-semibold text-[#8B95A7]"
                                     >
                                       {st}
                                     </span>
@@ -1287,7 +1287,7 @@ export function ResourcesPage() {
                                   {item.languages.map((lang) => (
                                     <span
                                       key={lang}
-                                      className="rounded-md bg-[#141923] px-1.5 py-0.5 text-[10px] font-medium text-[#38BDF8]"
+                                      className="rounded-md border border-white/[0.08] bg-[#111318] px-1.5 py-0.5 text-[10px] font-medium text-[#38BDF8]"
                                     >
                                       {lang.toUpperCase()}
                                     </span>
@@ -1295,7 +1295,7 @@ export function ResourcesPage() {
                                 </div>
                               </div>
 
-                              <div className="space-y-2 border-t border-[#283347]/70 pt-3">
+                              <div className="space-y-2 border-t border-white/[0.07] pt-3">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   {item.installState === "notInstalled" && (
                                     <button
@@ -1308,7 +1308,7 @@ export function ResourcesPage() {
                                           "install"
                                         )
                                       }
-                                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#38BDF8] px-3.5 py-1.5 text-xs font-semibold text-[#0B0E14] transition-opacity hover:opacity-90 disabled:opacity-50"
+                                      className="btn-obsidian-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs"
                                     >
                                       {busyAction === "install" ? (
                                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1335,7 +1335,7 @@ export function ResourcesPage() {
                                             "update"
                                           )
                                         }
-                                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-1.5 text-xs font-semibold text-[#0B0E14] transition-opacity hover:opacity-90 disabled:opacity-50"
+                                        className="inline-flex items-center gap-1.5 rounded-[10px] bg-amber-400 px-3.5 py-1.5 text-xs font-semibold text-[#08090C] transition-opacity hover:opacity-90 disabled:opacity-50"
                                       >
                                         {busyAction === "update" ? (
                                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1359,7 +1359,7 @@ export function ResourcesPage() {
                                             "remove"
                                           )
                                         }
-                                        className="inline-flex items-center gap-1 rounded-xl border border-[#283347] bg-[#141923] px-3 py-1.5 text-xs font-medium text-rose-400 hover:bg-rose-500/15 disabled:opacity-50"
+                                        className="inline-flex items-center gap-1 rounded-[10px] border border-white/[0.08] bg-[#111318] px-3 py-1.5 text-xs font-medium text-rose-400 hover:bg-rose-500/15 disabled:opacity-50"
                                       >
                                         {busyAction === "remove" ? (
                                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1377,7 +1377,7 @@ export function ResourcesPage() {
 
                                   {item.installState === "installed" && (
                                     <>
-                                      <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-400">
+                                      <span className="inline-flex items-center gap-1.5 rounded-[9px] border border-emerald-400/[0.28] bg-emerald-400/[0.12] px-3 py-1.5 text-xs font-semibold text-emerald-300">
                                         <CheckCircle2 className="h-3.5 w-3.5" />
                                         <span>{t.resources.installedBadge}</span>
                                       </span>
@@ -1392,7 +1392,7 @@ export function ResourcesPage() {
                                             "remove"
                                           )
                                         }
-                                        className="inline-flex items-center gap-1 rounded-xl border border-[#283347] bg-[#141923] px-3 py-1.5 text-xs font-medium text-rose-400 hover:bg-rose-500/15 disabled:opacity-50"
+                                        className="inline-flex items-center gap-1 rounded-[10px] border border-white/[0.08] bg-[#111318] px-3 py-1.5 text-xs font-medium text-rose-400 hover:bg-rose-500/15 disabled:opacity-50"
                                       >
                                         {busyAction === "remove" ? (
                                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1432,17 +1432,17 @@ export function ResourcesPage() {
       {activeTab === "sync" && (
         <div className="space-y-6">
           {/* This Device (Pairing Info) */}
-          <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5 sm:p-6">
+          <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5 sm:p-6">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#38BDF8]/15 text-[#38BDF8]">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.12] text-[#38BDF8]">
                   <Smartphone className="h-5 w-5" />
                 </div>
                 <div>
                   <h2 className="text-base font-semibold text-[#F8FAFC] sm:text-lg">
                     {t.resources.thisDeviceTitle}
                   </h2>
-                  <p className="text-xs text-[#94A3B8]">
+                  <p className="text-xs text-[#8B95A7]">
                     {t.resources.thisDeviceDesc}
                   </p>
                 </div>
@@ -1454,7 +1454,7 @@ export function ResourcesPage() {
                   void regeneratePinMutation.mutate();
                 }}
                 disabled={regeneratePinMutation.isPending}
-                className="flex items-center gap-1.5 rounded-xl border border-[#283347] bg-[#1C2331] px-3.5 py-2 text-xs font-semibold text-[#F8FAFC] transition-colors hover:border-[#38BDF8] disabled:opacity-50"
+                className="btn-obsidian-glass flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 text-[#38BDF8] ${
@@ -1467,21 +1467,21 @@ export function ResourcesPage() {
 
             {syncServerInfo?.running ? (
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="rounded-xl border border-[#283347] bg-[#0B0E14] p-4">
-                  <p className="text-[11px] font-medium uppercase tracking-wider text-[#94A3B8]">
+                <div className="rounded-xl border border-white/[0.08] bg-[#0B0C10] p-4">
+                  <p className="text-[11px] font-medium uppercase tracking-wider text-[#8B95A7]">
                     {t.resources.lanAddressLabel} · {syncServerInfo.deviceName}
                   </p>
                   <p className="mt-1 font-mono text-base font-semibold tabular-nums text-[#F8FAFC]">
                     {syncServerInfo.host}:{syncServerInfo.port}
                   </p>
                   {syncServerInfo.hosts.length > 1 && (
-                    <p className="mt-1 truncate text-[11px] text-[#94A3B8]">
+                    <p className="mt-1 truncate text-[11px] text-[#8B95A7]">
                       {syncServerInfo.hosts.join(", ")}
                     </p>
                   )}
                 </div>
 
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-[#38BDF8]/30 bg-[#38BDF8]/10 p-4">
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.09] p-4">
                   <div>
                     <p className="text-[11px] font-medium uppercase tracking-wider text-[#38BDF8]">
                       {t.resources.pairingPinLabel}
@@ -1497,7 +1497,7 @@ export function ResourcesPage() {
                       setPinCopied(true);
                       window.setTimeout(() => setPinCopied(false), 2000);
                     }}
-                    className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#38BDF8] px-3.5 py-2 text-xs font-semibold text-[#0B0E14]"
+                    className="btn-obsidian-primary flex min-h-[40px] items-center gap-1.5 px-3.5 py-2 text-xs"
                   >
                     {pinCopied ? (
                       <Check className="h-3.5 w-3.5" />
@@ -1525,17 +1525,17 @@ export function ResourcesPage() {
           </section>
 
           {/* Pair & Sync Devices */}
-          <section className="space-y-5 rounded-2xl border border-[#283347] bg-[#141923] p-5 sm:p-6">
+          <section className="space-y-5 rounded-2xl border border-white/[0.08] bg-[#111318] p-5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#38BDF8]/15 text-[#38BDF8]">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.12] text-[#38BDF8]">
                   <Tv className="h-5 w-5" />
                 </div>
                 <div>
                   <h2 className="text-base font-semibold text-[#F8FAFC] sm:text-lg">
                     {t.resources.tvSyncTitle}
                   </h2>
-                  <p className="text-xs text-[#94A3B8]">
+                  <p className="text-xs text-[#8B95A7]">
                     {t.resources.tabTvSyncSubtitle}
                   </p>
                 </div>
@@ -1545,12 +1545,12 @@ export function ResourcesPage() {
                 type="button"
                 onClick={() => discoverMutation.mutate()}
                 disabled={discoverMutation.isPending}
-                className="flex items-center gap-2 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-4 py-2 text-xs font-semibold text-[#38BDF8] hover:bg-[#38BDF8]/20 disabled:opacity-50"
+                className="btn-obsidian-ice flex items-center gap-2 px-4 py-2 text-xs font-semibold"
               >
                 {discoverMutation.isPending ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin text-[#38BDF8]" />
                 ) : (
-                  <Radio className="h-4 w-4" />
+                  <Radio className="h-4 w-4 text-[#38BDF8]" />
                 )}
                 <span>
                   {discoverMutation.isPending
@@ -1571,7 +1571,7 @@ export function ResourcesPage() {
                     setHost(dev.host);
                     setPort(String(dev.port));
                   }}
-                  className="flex items-center gap-2 rounded-xl border border-[#38BDF8]/40 bg-[#1C2331] px-3 py-2 text-xs text-[#F8FAFC] hover:border-[#38BDF8]"
+                  className="btn-obsidian-glass flex items-center gap-2 px-3 py-2 text-xs"
                 >
                   <Tv className="h-3.5 w-3.5 text-[#38BDF8]" />
                   <span>
@@ -1584,7 +1584,7 @@ export function ResourcesPage() {
 
           {/* Manual Pair Form */}
           <div className="space-y-2">
-            <p className="text-xs font-medium text-[#94A3B8]">
+            <p className="text-xs font-medium text-[#8B95A7]">
               {t.resources.manualPairTitle}
             </p>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
@@ -1593,14 +1593,14 @@ export function ResourcesPage() {
                 value={host}
                 onChange={(e) => setHost(e.target.value)}
                 placeholder={t.resources.hostPlaceholder}
-                className="min-h-[44px] w-full min-w-0 rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+                className="min-h-[44px] w-full min-w-0 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[#38BDF8]/60"
               />
               <input
                 type="text"
                 value={port}
                 onChange={(e) => setPort(e.target.value)}
                 placeholder={t.resources.portPlaceholder}
-                className="min-h-[44px] w-full min-w-0 rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+                className="min-h-[44px] w-full min-w-0 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[#38BDF8]/60"
               />
               <input
                 type="text"
@@ -1608,7 +1608,7 @@ export function ResourcesPage() {
                 value={pin}
                 onChange={(e) => setPin(e.target.value)}
                 placeholder={t.resources.pinPlaceholder}
-                className="min-h-[44px] w-full min-w-0 rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm tracking-widest text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+                className="min-h-[44px] w-full min-w-0 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm tracking-widest text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[#38BDF8]/60"
               />
               <button
                 type="button"
@@ -1616,7 +1616,7 @@ export function ResourcesPage() {
                 disabled={
                   pairMutation.isPending || !host.trim() || !pin.trim()
                 }
-                className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#818CF8] px-4 py-2 text-sm font-semibold text-[#0B0E14] disabled:opacity-50"
+                className="btn-obsidian-primary flex min-h-[44px] items-center justify-center gap-2 px-4 py-2 text-sm"
               >
                 <ShieldCheck className="h-4 w-4" />
                 <span>
@@ -1639,10 +1639,10 @@ export function ResourcesPage() {
                   type="button"
                   onClick={() => syncAllMutation.mutate()}
                   disabled={syncAllMutation.isPending}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-3 py-1.5 text-xs font-semibold text-[#38BDF8] hover:bg-[#38BDF8]/20 disabled:opacity-50"
+                  className="btn-obsidian-ice inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold"
                 >
                   <RefreshCw
-                    className={`h-3.5 w-3.5 ${
+                    className={`h-3.5 w-3.5 text-[#38BDF8] ${
                       syncAllMutation.isPending ? "animate-spin" : ""
                     }`}
                   />
@@ -1655,7 +1655,7 @@ export function ResourcesPage() {
               )}
             </div>
             {pairedDevices.length === 0 ? (
-              <p className="text-xs text-[#94A3B8]">
+              <p className="text-xs text-[#8B95A7]">
                 {t.resources.noPairedDevices}
               </p>
             ) : (
@@ -1663,13 +1663,13 @@ export function ResourcesPage() {
                 {pairedDevices.map((dev) => (
                   <div
                     key={dev.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#283347] bg-[#1C2331] p-3.5"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#171A21] p-3.5"
                   >
                     <div>
                       <p className="text-sm font-semibold text-[#F8FAFC]">
                         {dev.name}
                       </p>
-                      <p className="text-xs text-[#94A3B8]">
+                      <p className="text-xs text-[#8B95A7]">
                         {dev.host}:{dev.port} · {t.resources.lastSynced}{" "}
                         {dev.lastSyncedAt
                           ? formatTimestamp(dev.lastSyncedAt)
@@ -1681,7 +1681,7 @@ export function ResourcesPage() {
                         type="button"
                         onClick={() => syncMutation.mutate(dev.id)}
                         disabled={syncMutation.isPending}
-                        className="flex items-center gap-1.5 rounded-xl bg-[#38BDF8] px-3.5 py-2 text-xs font-semibold text-[#0B0E14] disabled:opacity-50"
+                        className="btn-obsidian-primary flex items-center gap-1.5 px-3.5 py-2 text-xs"
                       >
                         <RefreshCw
                           className={`h-3.5 w-3.5 ${
@@ -1697,7 +1697,7 @@ export function ResourcesPage() {
                       <button
                         type="button"
                         onClick={() => removeDeviceMutation.mutate(dev.id)}
-                        className="rounded-xl border border-[#283347] bg-[#141923] p-2 text-rose-400 hover:bg-rose-500/15"
+                        className="rounded-[10px] border border-white/[0.08] bg-[#111318] p-2 text-rose-400 hover:bg-rose-500/15"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -1709,8 +1709,8 @@ export function ResourcesPage() {
           </div>
 
           {/* Send Source URL to TV */}
-          <div className="space-y-2 border-t border-[#283347] pt-4">
-            <p className="text-xs font-medium text-[#94A3B8]">
+          <div className="space-y-2 border-t border-white/[0.08] pt-4">
+            <p className="text-xs font-medium text-[#8B95A7]">
               {t.resources.sendUrlTitle}
             </p>
             <div className="flex gap-2">
@@ -1719,7 +1719,7 @@ export function ResourcesPage() {
                 value={sendUrl}
                 onChange={(e) => setSendUrl(e.target.value)}
                 placeholder="https://..."
-                className="min-w-0 flex-1 rounded-xl border border-[#283347] bg-[#0B0E14] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+                className="min-w-0 flex-1 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[#38BDF8]/60"
               />
               <button
                 type="button"
@@ -1729,7 +1729,7 @@ export function ResourcesPage() {
                   !sendUrl.trim() ||
                   (!host.trim() && pairedDevices.length === 0)
                 }
-                className="flex shrink-0 items-center gap-1.5 rounded-xl border border-[#283347] bg-[#1C2331] px-4 py-2 text-xs font-semibold text-[#F8FAFC] hover:border-[#38BDF8] disabled:opacity-50"
+                className="btn-obsidian-glass flex shrink-0 items-center gap-1.5 px-4 py-2 text-xs font-semibold"
               >
                 <Send className="h-3.5 w-3.5 text-[#38BDF8]" />
                 <span>{t.resources.sendUrlBtn}</span>
@@ -1742,7 +1742,7 @@ export function ResourcesPage() {
             <p className="text-xs font-medium text-[#38BDF8]">{tvStatus}</p>
           )}
           {syncSummary && (
-            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-300">
+            <div className="rounded-xl border border-emerald-400/[0.28] bg-emerald-400/[0.12] p-3 text-xs text-emerald-300">
               <span className="font-semibold">{t.resources.syncResult}:</span>{" "}
               ↑ {syncSummary.pushedSources} kaynak, ↓ {syncSummary.pulledSources}{" "}
               kaynak, ⏱ {syncSummary.mergedProgress} ilerleme, ★{" "}
@@ -1752,16 +1752,16 @@ export function ResourcesPage() {
           </section>
 
           {/* JSON Backup / Restore */}
-          <section className="space-y-4 rounded-2xl border border-[#283347] bg-[#141923] p-5 sm:p-6">
+          <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5 sm:p-6">
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#818CF8]/15 text-[#818CF8]">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#818CF8]/30 bg-[#818CF8]/15 text-[#818CF8]">
                 <HardDriveDownload className="h-5 w-5" />
               </div>
               <div>
                 <h2 className="text-base font-semibold text-[#F8FAFC] sm:text-lg">
                   {t.resources.backupTitle}
                 </h2>
-                <p className="text-xs text-[#94A3B8]">
+                <p className="text-xs text-[#8B95A7]">
                   {t.resources.backupDesc}
                 </p>
               </div>
@@ -1771,7 +1771,7 @@ export function ResourcesPage() {
               <button
                 type="button"
                 onClick={() => void handleCopyBackupJson()}
-                className="flex min-h-[40px] items-center gap-2 rounded-xl border border-[#283347] bg-[#1C2331] px-4 py-2 text-xs font-semibold text-[#F8FAFC] transition-colors hover:border-[#38BDF8]"
+                className="btn-obsidian-glass flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-semibold"
               >
                 <Copy className="h-3.5 w-3.5 text-[#38BDF8]" />
                 <span>{t.resources.copyBackupJson}</span>
@@ -1779,26 +1779,26 @@ export function ResourcesPage() {
               <button
                 type="button"
                 onClick={() => void handleDownloadBackupJson()}
-                className="flex min-h-[40px] items-center gap-2 rounded-xl border border-[#283347] bg-[#1C2331] px-4 py-2 text-xs font-semibold text-[#F8FAFC] transition-colors hover:border-[#38BDF8]"
+                className="btn-obsidian-glass flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-semibold"
               >
                 <Download className="h-3.5 w-3.5 text-[#38BDF8]" />
                 <span>{t.resources.downloadBackupJson}</span>
               </button>
             </div>
 
-            <div className="space-y-2.5 border-t border-[#283347] pt-4">
+            <div className="space-y-2.5 border-t border-white/[0.08] pt-4">
               <textarea
                 rows={3}
                 value={backupInput}
                 onChange={(e) => setBackupInput(e.target.value)}
                 placeholder={t.resources.importBackupPlaceholder}
-                className="w-full rounded-xl border border-[#283347] bg-[#0B0E14] p-3 font-mono text-xs text-[#F8FAFC] placeholder-[#94A3B8] outline-none focus:border-[#38BDF8]"
+                className="w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] p-3 font-mono text-xs text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[#38BDF8]/60"
               />
               <button
                 type="button"
                 disabled={importBackupMutation.isPending || !backupInput.trim()}
                 onClick={() => importBackupMutation.mutate(backupInput.trim())}
-                className="flex min-h-[40px] items-center gap-2 rounded-xl bg-[#818CF8] px-4 py-2 text-xs font-semibold text-[#0B0E14] disabled:opacity-50"
+                className="btn-obsidian-primary flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs"
               >
                 {importBackupMutation.isPending ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />

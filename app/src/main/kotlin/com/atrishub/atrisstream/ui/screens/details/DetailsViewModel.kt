@@ -5,43 +5,63 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.atrishub.atrisstream.core.database.repository.AtrisRepository
 import com.atrishub.atrisstream.core.model.Episode
+import com.atrishub.atrisstream.core.model.InstalledSource
 import com.atrishub.atrisstream.core.model.MediaDetails
 import com.atrishub.atrisstream.core.model.MediaType
+import com.atrishub.atrisstream.core.model.SourceSwitchCandidate
 import com.atrishub.atrisstream.core.model.WatchProgress
 import com.atrishub.atrisstream.core.model.WatchlistItem
 import com.atrishub.atrisstream.core.model.WatchlistTrackingPolicy
 import com.atrishub.atrisstream.core.sourceengine.SourceManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 data class DetailsUiState(
     val details: MediaDetails? = null,
+    val sourceName: String = "",
     val selectedSeasonNumber: Int = 1,
     val episodes: List<Episode> = emptyList(),
     val isLoadingEpisodes: Boolean = false,
     val latestProgress: WatchProgress? = null,
     val episodeProgressMap: Map<Pair<Int, Int>, WatchProgress> = emptyMap(),
     val isLoading: Boolean = true,
-    val error: String? = null
+    val error: String? = null,
+    // Source Switcher Overlay state
+    val showSourceSwitcher: Boolean = false,
+    val availableSwitchSources: List<InstalledSource> = emptyList(),
+    val selectedTargetSourceId: String? = null,
+    val switchQuery: String = "",
+    val switchCandidates: List<SourceSwitchCandidate> = emptyList(),
+    val isSearchingCandidates: Boolean = false,
+    val isSwitchingSource: Boolean = false,
+    val switchBanner: String? = null
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class DetailsViewModel(
-    private val sourceId: String,
-    private val mediaId: String,
+    initialSourceId: String,
+    initialMediaId: String,
     private val mediaType: MediaType,
     private val sourceManager: SourceManager,
     private val repository: AtrisRepository
 ) : ViewModel() {
 
+    private val activeKey = MutableStateFlow(initialSourceId to initialMediaId)
+    private val sourceId: String get() = activeKey.value.first
+    private val mediaId: String get() = activeKey.value.second
+
     private val _uiState = MutableStateFlow(DetailsUiState())
     val uiState: StateFlow<DetailsUiState> = _uiState.asStateFlow()
 
-    val isSavedToWatchlist: StateFlow<Boolean> = repository.observeIsSaved(sourceId, mediaId)
+    val isSavedToWatchlist: StateFlow<Boolean> = activeKey
+        .flatMapLatest { (srcId, mId) -> repository.observeIsSaved(srcId, mId) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     init {
@@ -52,14 +72,34 @@ class DetailsViewModel(
         _uiState.value = _uiState.value.copy(isLoading = true, error = null)
         viewModelScope.launch {
             runCatching {
-                val provider = sourceManager.getProvider(sourceId)
-                    ?: error("Source '$sourceId' not found or disabled")
-                val details = provider.getDetails(mediaId, mediaType)
-                val latestProgress = repository.getLatestProgressForMedia(sourceId, mediaId)
-                val episodeProgressMap = repository.getAllProgressForMedia(sourceId, mediaId)
+                val curSourceId = sourceId
+                val curMediaId = mediaId
+                val sourceMeta = repository.getSourceById(curSourceId)
+                if (curSourceId == SourceManager.PENDING_SCHEDULE_SOURCE_ID) {
+                    val wl = repository.getWatchlistItem(curSourceId, curMediaId)
+                        ?: error("Pending schedule item not found")
+                    val stub = MediaDetails(
+                        id = wl.mediaId,
+                        sourceId = curSourceId,
+                        title = wl.title,
+                        type = wl.type,
+                        posterUrl = wl.posterUrl,
+                        year = wl.year,
+                        rating = wl.rating,
+                        externalIds = wl.externalIds
+                    )
+                    return@runCatching Triple(stub, null as WatchProgress?, emptyMap<Pair<Int, Int>, WatchProgress>()) to
+                        "Takvim (Kaynak Seç)"
+                }
+                val provider = sourceManager.getProvider(curSourceId)
+                    ?: error("Source '$curSourceId' not found or disabled")
+                val details = provider.getDetails(curMediaId, mediaType)
+                val latestProgress = repository.getLatestProgressForMedia(curSourceId, curMediaId)
+                val episodeProgressMap = repository.getAllProgressForMedia(curSourceId, curMediaId)
                     .associateBy { (it.seasonNumber ?: -1) to (it.episodeNumber ?: -1) }
-                Triple(details, latestProgress, episodeProgressMap)
-            }.onSuccess { (details, latestProgress, episodeProgressMap) ->
+                Triple(details, latestProgress, episodeProgressMap) to (sourceMeta?.name ?: provider.manifest.name)
+            }.onSuccess { (triple, resolvedSourceName) ->
+                val (details, latestProgress, episodeProgressMap) = triple
                 val targetSeason = latestProgress?.seasonNumber?.let { s ->
                     details.seasons.firstOrNull { it.seasonNumber == s }
                 } ?: details.seasons.firstOrNull()
@@ -68,6 +108,7 @@ class DetailsViewModel(
 
                 _uiState.value = _uiState.value.copy(
                     details = details,
+                    sourceName = resolvedSourceName,
                     selectedSeasonNumber = initialSeasonNum,
                     episodes = initialEpisodes,
                     latestProgress = latestProgress,
@@ -76,7 +117,9 @@ class DetailsViewModel(
                     error = null
                 )
 
-                if ((details.type == MediaType.TV || details.type == MediaType.ANIME) &&
+                if (details.sourceId == SourceManager.PENDING_SCHEDULE_SOURCE_ID) {
+                    openSourceSwitcher()
+                } else if ((details.type == MediaType.TV || details.type == MediaType.ANIME) &&
                     initialEpisodes.isEmpty() && details.seasons.isNotEmpty()
                 ) {
                     loadEpisodesForSeason(initialSeasonNum)
@@ -87,6 +130,114 @@ class DetailsViewModel(
                     isLoading = false,
                     error = throwable.message ?: "Failed to load details"
                 )
+            }
+        }
+    }
+
+    fun openSourceSwitcher() {
+        val details = _uiState.value.details ?: return
+        viewModelScope.launch {
+            val allSources = repository.getAllSources().filter {
+                it.enabled && details.type in it.supportedTypes && it.id != sourceId
+            }
+            _uiState.value = _uiState.value.copy(
+                showSourceSwitcher = true,
+                availableSwitchSources = allSources,
+                selectedTargetSourceId = null,
+                switchQuery = details.title,
+                switchCandidates = emptyList(),
+                isSearchingCandidates = true
+            )
+            searchSwitchCandidates(targetSourceId = null, query = details.title)
+        }
+    }
+
+    fun dismissSourceSwitcher() {
+        if (_uiState.value.isSwitchingSource) return
+        _uiState.value = _uiState.value.copy(showSourceSwitcher = false)
+    }
+
+    fun selectSwitchTargetSource(targetSourceId: String?) {
+        val q = _uiState.value.switchQuery.ifBlank { _uiState.value.details?.title.orEmpty() }
+        _uiState.value = _uiState.value.copy(
+            selectedTargetSourceId = targetSourceId,
+            isSearchingCandidates = true
+        )
+        viewModelScope.launch {
+            searchSwitchCandidates(targetSourceId = targetSourceId, query = q)
+        }
+    }
+
+    fun selectSwitchQuery(query: String) {
+        _uiState.value = _uiState.value.copy(
+            switchQuery = query,
+            isSearchingCandidates = true
+        )
+        viewModelScope.launch {
+            searchSwitchCandidates(
+                targetSourceId = _uiState.value.selectedTargetSourceId,
+                query = query
+            )
+        }
+    }
+
+    private suspend fun searchSwitchCandidates(targetSourceId: String?, query: String) {
+        val details = _uiState.value.details ?: return
+        runCatching {
+            sourceManager.searchSourceSwitchCandidates(
+                currentSourceId = sourceId,
+                currentMediaId = mediaId,
+                mediaType = details.type,
+                title = details.title,
+                altTitles = details.altTitles,
+                externalIds = details.externalIds,
+                year = details.year,
+                targetSourceId = targetSourceId,
+                customQuery = query
+            )
+        }.onSuccess { list ->
+            _uiState.value = _uiState.value.copy(
+                switchCandidates = list,
+                isSearchingCandidates = false
+            )
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+            _uiState.value = _uiState.value.copy(
+                switchCandidates = emptyList(),
+                isSearchingCandidates = false
+            )
+        }
+    }
+
+    fun switchToCandidate(candidate: SourceSwitchCandidate) {
+        val details = _uiState.value.details ?: return
+        if (_uiState.value.isSwitchingSource) return
+        _uiState.value = _uiState.value.copy(isSwitchingSource = true)
+        viewModelScope.launch {
+            runCatching {
+                sourceManager.switchMediaSource(
+                    oldSourceId = sourceId,
+                    oldMediaId = mediaId,
+                    newSourceId = candidate.sourceId,
+                    newMediaId = candidate.mediaId,
+                    mediaType = details.type,
+                    title = details.title,
+                    altTitles = details.altTitles,
+                    posterUrl = details.posterUrl ?: candidate.posterUrl,
+                    year = details.year ?: candidate.year,
+                    externalIds = details.externalIds
+                )
+            }.onSuccess { result ->
+                activeKey.value = candidate.sourceId to candidate.mediaId
+                _uiState.value = _uiState.value.copy(
+                    showSourceSwitcher = false,
+                    isSwitchingSource = false,
+                    switchBanner = "${candidate.sourceName} (${result.preservedEpisodeCount})"
+                )
+                loadDetails()
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _uiState.value = _uiState.value.copy(isSwitchingSource = false)
             }
         }
     }

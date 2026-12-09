@@ -5,10 +5,13 @@ use crate::json_manifest::JsonManifestProvider;
 use crate::movy::{self, MovyProvider};
 use crate::provider::{MediaProvider, SourceError};
 use crate::reanime::{self, ReAnimeProvider};
+use crate::schedule::{score_title_match, AnimeScheduleService};
 use atris_core::{
-    Episode, HomeSection, InstalledSource, MediaCard, MediaDetails, MediaType, PagedResult,
-    ProviderManifest, RepoCatalogSource, RepoSourceInstallState, SourceDriverType,
-    SourceHealthResult, SourceRepository, SourceRepositoryView, SourceSearchResult, StreamResult,
+    AddScheduleAnimeResult, AnimeScheduleItem, AnimeScheduleResponse, AnimeSeason, BrowseFilter,
+    BrowsePreset, Episode, ExternalIds, HomeSection, InstalledSource, MediaCard, MediaDetails,
+    MediaType, PagedResult, ProviderManifest, RepoCatalogSource, RepoSourceInstallState,
+    SourceDriverType, SourceHealthResult, SourceRepository, SourceRepositoryView,
+    SourceSearchResult, SourceSwitchCandidate, StreamResult, WatchlistItem,
 };
 use atris_storage::AtrisStorage;
 use serde::Deserialize;
@@ -209,14 +212,24 @@ impl SourceManager {
         provider.get_home().await
     }
 
+    pub async fn get_browse_presets(
+        &self,
+        source_id: &str,
+        media_type: MediaType,
+    ) -> Result<Vec<BrowsePreset>, SourceError> {
+        let provider = self.get_provider(source_id).await?;
+        Ok(provider.get_browse_presets(media_type))
+    }
+
     pub async fn browse(
         &self,
         source_id: &str,
         media_type: MediaType,
         page: u32,
+        filter: Option<BrowseFilter>,
     ) -> Result<PagedResult<MediaCard>, SourceError> {
         let provider = self.get_provider(source_id).await?;
-        provider.browse(media_type, page).await
+        provider.browse_filtered(media_type, page, filter).await
     }
 
     pub async fn search(
@@ -257,7 +270,537 @@ impl SourceManager {
         media_type: MediaType,
     ) -> Result<MediaDetails, SourceError> {
         let provider = self.get_provider(source_id).await?;
-        provider.get_details(media_id, media_type).await
+        let details = provider.get_details(media_id, media_type).await?;
+        if let Some(ref ext) = details.external_ids {
+            if !ext.is_empty() {
+                let _ = self.storage.ensure_canonical_link(
+                    source_id,
+                    media_id,
+                    details.r#type,
+                    &details.title,
+                    details.poster_url.as_deref(),
+                    details.year,
+                    Some(ext),
+                    &details.alt_titles,
+                    "auto_details",
+                );
+            }
+        }
+        Ok(details)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn search_source_switch_candidates(
+        &self,
+        current_source_id: &str,
+        media_id: &str,
+        media_type: MediaType,
+        title: &str,
+        alt_titles: Vec<String>,
+        year: Option<i32>,
+        external_ids: Option<ExternalIds>,
+    ) -> Result<Vec<SourceSwitchCandidate>, SourceError> {
+        let enabled = self.storage.get_enabled_sources()?;
+        let targets: Vec<InstalledSource> = enabled
+            .into_iter()
+            .filter(|s| {
+                s.id != current_source_id
+                    && (s.supported_types.is_empty() || s.supported_types.contains(&media_type))
+            })
+            .collect();
+
+        let existing_links = self
+            .storage
+            .get_media_source_links(current_source_id, media_id)
+            .unwrap_or_default();
+        let linked_map: HashMap<String, String> = existing_links
+            .into_iter()
+            .map(|l| (l.source_id, l.media_id))
+            .collect();
+
+        let mut query_titles = vec![title.to_string()];
+        for alt in alt_titles {
+            if !alt.trim().is_empty() && !query_titles.iter().any(|q| q.eq_ignore_ascii_case(&alt)) {
+                query_titles.push(alt);
+            }
+        }
+
+        let mut join_set = tokio::task::JoinSet::new();
+        for src in targets {
+            let Ok(provider) = self.build_provider(&src).await else {
+                continue;
+            };
+            let q_title = title.to_string();
+            let q_titles = query_titles.clone();
+            let ext_clone = external_ids.clone();
+            let linked_media_id = linked_map.get(&src.id).cloned();
+            let src_id = src.id.clone();
+            let src_name = src.name.clone();
+            join_set.spawn(async move {
+                let res = tokio::time::timeout(
+                    std::time::Duration::from_secs(8),
+                    provider.search(&q_title, 1),
+                )
+                .await;
+                let mut source_candidates = Vec::new();
+                if let Ok(Ok(paged)) = res {
+                    for card in paged.items {
+                        if card.r#type != media_type {
+                            continue;
+                        }
+                        let is_linked_match =
+                            linked_media_id.as_deref() == Some(card.id.as_str());
+                        let is_exact_ext = match ext_clone.as_ref() {
+                            Some(ext) if src_id == animex::SOURCE_ID => {
+                                ext.anilist_id.is_some()
+                                    && card.id.parse::<i64>().ok() == ext.anilist_id
+                            }
+                            Some(ext) if src_id == movy::SOURCE_ID && media_type != MediaType::ANIME => {
+                                ext.tmdb_id.is_some()
+                                    && card.id.parse::<i64>().ok() == ext.tmdb_id
+                            }
+                            _ => false,
+                        };
+                        let is_exact = is_linked_match || is_exact_ext;
+                        let score = if is_exact {
+                            1.0
+                        } else {
+                            score_title_match(&q_titles, &card.title, card.year, year)
+                        };
+                        if is_exact || score >= 0.35 {
+                            source_candidates.push(SourceSwitchCandidate {
+                                card,
+                                source_name: src_name.clone(),
+                                match_score: score,
+                                is_exact_id_match: is_exact,
+                            });
+                        }
+                    }
+                }
+                source_candidates.sort_by(|a, b| {
+                    b.is_exact_id_match
+                        .cmp(&a.is_exact_id_match)
+                        .then_with(|| {
+                            b.match_score
+                                .partial_cmp(&a.match_score)
+                                .unwrap_or(Ordering::Equal)
+                        })
+                });
+                source_candidates.truncate(3);
+                source_candidates
+            });
+        }
+
+        let mut all = Vec::new();
+        while let Some(res) = join_set.join_next().await {
+            if let Ok(mut list) = res {
+                all.append(&mut list);
+            }
+        }
+        all.sort_by(|a, b| {
+            b.is_exact_id_match
+                .cmp(&a.is_exact_id_match)
+                .then_with(|| {
+                    b.match_score
+                        .partial_cmp(&a.match_score)
+                        .unwrap_or(Ordering::Equal)
+                })
+        });
+        Ok(all)
+    }
+
+    pub async fn get_seasonal_anime(
+        &self,
+        season: AnimeSeason,
+        year: i32,
+        force_refresh: bool,
+    ) -> Result<AnimeScheduleResponse, SourceError> {
+        const SEASONAL_TTL_MS: i64 = 6 * 3600 * 1000;
+        let cache_key = format!("seasonal:{}:{year}", season.as_str());
+        if !force_refresh {
+            if let Ok(Some((raw, _))) = self.storage.get_schedule_cache(&cache_key, SEASONAL_TTL_MS) {
+                if let Ok(mut cached) = serde_json::from_str::<AnimeScheduleResponse>(&raw) {
+                    self.enrich_schedule_items(&mut cached.items);
+                    return Ok(cached);
+                }
+            }
+        }
+        let svc = AnimeScheduleService::new(self.http.clone());
+        let mut resp = svc.fetch_seasonal(season, year).await?;
+        if let Ok(json) = serde_json::to_string(&resp) {
+            let _ = self.storage.set_schedule_cache(&cache_key, &json, resp.cached_at);
+        }
+        self.enrich_schedule_items(&mut resp.items);
+        Ok(resp)
+    }
+
+    pub async fn get_weekly_anime_schedule(
+        &self,
+        force_refresh: bool,
+    ) -> Result<AnimeScheduleResponse, SourceError> {
+        const WEEKLY_TTL_MS: i64 = 2 * 3600 * 1000;
+        let cache_key = "weekly_schedule";
+        if !force_refresh {
+            if let Ok(Some((raw, _))) = self.storage.get_schedule_cache(cache_key, WEEKLY_TTL_MS) {
+                if let Ok(mut cached) = serde_json::from_str::<AnimeScheduleResponse>(&raw) {
+                    self.enrich_schedule_items(&mut cached.items);
+                    return Ok(cached);
+                }
+            }
+        }
+        let svc = AnimeScheduleService::new(self.http.clone());
+        let mut resp = svc.fetch_weekly().await?;
+        if let Ok(json) = serde_json::to_string(&resp) {
+            let _ = self.storage.set_schedule_cache(cache_key, &json, resp.cached_at);
+        }
+        self.enrich_schedule_items(&mut resp.items);
+        Ok(resp)
+    }
+
+    fn enrich_schedule_items(&self, items: &mut [AnimeScheduleItem]) {
+        let watchlist = self.storage.get_watchlist().unwrap_or_default();
+        let mut wl_by_canonical: HashMap<String, &WatchlistItem> = HashMap::new();
+        let mut wl_by_anilist: HashMap<i64, &WatchlistItem> = HashMap::new();
+        for w in &watchlist {
+            if let Some(ref cid) = w.canonical_id {
+                wl_by_canonical.insert(cid.clone(), w);
+            }
+            if let Some(aid) = w.external_ids.as_ref().and_then(|e| e.anilist_id) {
+                wl_by_anilist.insert(aid, w);
+            }
+        }
+
+        for item in items.iter_mut() {
+            if !item.external_ids.is_empty() {
+                if let Ok(Some(cm)) = self
+                    .storage
+                    .get_canonical_media_by_external_ids(&item.external_ids, MediaType::ANIME)
+                {
+                    if let Some(wl_item) = wl_by_canonical.get(&cm.canonical_id) {
+                        item.is_in_watchlist = true;
+                        item.linked_source_id = Some(wl_item.source_id.clone());
+                        item.linked_media_id = Some(wl_item.media_id.clone());
+                        continue;
+                    }
+                    if let (Some(ps), Some(pm)) = (cm.preferred_source_id, cm.preferred_media_id) {
+                        item.linked_source_id = Some(ps);
+                        item.linked_media_id = Some(pm);
+                    }
+                }
+            }
+            if let Some(aid) = item.external_ids.anilist_id {
+                if let Some(wl_item) = wl_by_anilist.get(&aid) {
+                    item.is_in_watchlist = true;
+                    item.linked_source_id = Some(wl_item.source_id.clone());
+                    item.linked_media_id = Some(wl_item.media_id.clone());
+                }
+            }
+        }
+    }
+
+    pub async fn add_schedule_anime_to_watchlist(
+        &self,
+        item: AnimeScheduleItem,
+        preferred_source_id: Option<String>,
+    ) -> Result<AddScheduleAnimeResult, SourceError> {
+        let prefs = self.storage.get_preferences().unwrap_or_default();
+        let target_pref = preferred_source_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| prefs.primary_anime_source_id.clone());
+
+        // 1. Check if already linked to a canonical media entry with a preferred source
+        if !item.external_ids.is_empty() {
+            if let Ok(Some(cm)) = self
+                .storage
+                .get_canonical_media_by_external_ids(&item.external_ids, MediaType::ANIME)
+            {
+                if let (Some(sid), Some(mid)) = (cm.preferred_source_id, cm.preferred_media_id) {
+                    return self
+                        .link_schedule_anime_candidate(item, sid, mid, Some(cm.primary_title))
+                        .await;
+                }
+            }
+        }
+
+        let enabled = self.storage.get_enabled_sources()?;
+        let mut anime_sources: Vec<InstalledSource> = enabled
+            .into_iter()
+            .filter(|s| s.supported_types.contains(&MediaType::ANIME))
+            .collect();
+        // Sort preferred source first
+        anime_sources.sort_by_key(|s| if s.id == target_pref { 0 } else { 1 });
+
+        let mut query_titles = vec![item.title.clone()];
+        for t in [
+            item.english_title.as_deref(),
+            item.romaji_title.as_deref(),
+            item.native_title.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !query_titles.iter().any(|q| q.eq_ignore_ascii_case(t)) {
+                query_titles.push(t.to_string());
+            }
+        }
+        for alt in &item.alt_titles {
+            if !query_titles.iter().any(|q| q.eq_ignore_ascii_case(alt)) {
+                query_titles.push(alt.clone());
+            }
+        }
+
+        // Fast exact path if preferred source is AnimeX and we have anilist_id
+        if target_pref == animex::SOURCE_ID {
+            if let Some(aid) = item.external_ids.anilist_id {
+                if anime_sources.iter().any(|s| s.id == animex::SOURCE_ID) {
+                    return self
+                        .link_schedule_anime_candidate(
+                            item.clone(),
+                            animex::SOURCE_ID.to_string(),
+                            aid.to_string(),
+                            Some(item.title.clone()),
+                        )
+                        .await;
+                }
+            }
+        }
+
+        let mut candidates = Vec::new();
+        for src in &anime_sources {
+            if src.id == animex::SOURCE_ID {
+                if let Some(aid) = item.external_ids.anilist_id {
+                    candidates.push(SourceSwitchCandidate {
+                        card: MediaCard {
+                            id: aid.to_string(),
+                            source_id: animex::SOURCE_ID.to_string(),
+                            title: item.title.clone(),
+                            poster_url: item.poster_url.clone(),
+                            backdrop_url: item.banner_url.clone(),
+                            r#type: MediaType::ANIME,
+                            year: item.season_year,
+                            rating: item.rating,
+                            subtitle: None,
+                        },
+                        source_name: src.name.clone(),
+                        match_score: 1.0,
+                        is_exact_id_match: true,
+                    });
+                    continue;
+                }
+            }
+
+            let Ok(provider) = self.build_provider(src).await else {
+                continue;
+            };
+            let search_query = item
+                .romaji_title
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&item.title);
+            let mut found = match tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                provider.search(search_query, 1),
+            )
+            .await
+            {
+                Ok(Ok(paged)) => paged.items,
+                _ => Vec::new(),
+            };
+            if found.is_empty() && search_query != item.title {
+                if let Ok(Ok(paged)) = tokio::time::timeout(
+                    std::time::Duration::from_secs(8),
+                    provider.search(&item.title, 1),
+                )
+                .await
+                {
+                    found = paged.items;
+                }
+            }
+
+            let mut src_cands = Vec::new();
+            for card in found {
+                if card.r#type != MediaType::ANIME {
+                    continue;
+                }
+                let score = score_title_match(&query_titles, &card.title, card.year, item.season_year);
+                if score >= 0.45 {
+                    src_cands.push(SourceSwitchCandidate {
+                        card,
+                        source_name: src.name.clone(),
+                        match_score: score,
+                        is_exact_id_match: false,
+                    });
+                }
+            }
+            src_cands.sort_by(|a, b| {
+                b.match_score
+                    .partial_cmp(&a.match_score)
+                    .unwrap_or(Ordering::Equal)
+            });
+            src_cands.truncate(3);
+            candidates.extend(src_cands);
+        }
+
+        // Prioritize preferred source if high-confidence match exists, else overall best
+        candidates.sort_by(|a, b| {
+            let a_pref = a.card.source_id == target_pref;
+            let b_pref = b.card.source_id == target_pref;
+            b.is_exact_id_match
+                .cmp(&a.is_exact_id_match)
+                .then_with(|| {
+                    b.match_score
+                        .partial_cmp(&a.match_score)
+                        .unwrap_or(Ordering::Equal)
+                })
+                .then_with(|| b_pref.cmp(&a_pref))
+        });
+
+        let auto_match = candidates
+            .iter()
+            .find(|c| c.card.source_id == target_pref && (c.is_exact_id_match || c.match_score >= 0.85))
+            .or_else(|| {
+                candidates
+                    .first()
+                    .filter(|c| c.is_exact_id_match || c.match_score >= 0.88)
+            })
+            .cloned();
+
+        if let Some(best) = auto_match {
+            let mut res = self
+                .link_schedule_anime_candidate(
+                    item,
+                    best.card.source_id,
+                    best.card.id,
+                    Some(best.card.title),
+                )
+                .await?;
+            res.candidates = candidates;
+            return Ok(res);
+        }
+
+        if !candidates.is_empty() {
+            return Ok(AddScheduleAnimeResult {
+                status: "needs_selection".to_string(),
+                canonical_id: None,
+                matched_source_id: None,
+                matched_media_id: None,
+                matched_source_name: None,
+                matched_title: None,
+                candidates,
+            });
+        }
+
+        Ok(AddScheduleAnimeResult {
+            status: "no_match".to_string(),
+            canonical_id: None,
+            matched_source_id: None,
+            matched_media_id: None,
+            matched_source_name: None,
+            matched_title: None,
+            candidates: Vec::new(),
+        })
+    }
+
+    pub async fn link_schedule_anime_candidate(
+        &self,
+        item: AnimeScheduleItem,
+        source_id: String,
+        media_id: String,
+        matched_title: Option<String>,
+    ) -> Result<AddScheduleAnimeResult, SourceError> {
+        let mut all_alts = item.alt_titles.clone();
+        for t in [
+            item.english_title.as_deref(),
+            item.romaji_title.as_deref(),
+            item.native_title.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !all_alts.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                all_alts.push(t.to_string());
+            }
+        }
+
+        let title_for_link = matched_title
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| item.title.clone());
+        let ext = if item.external_ids.is_empty() {
+            None
+        } else {
+            Some(&item.external_ids)
+        };
+        let cm = self.storage.ensure_canonical_link(
+            &source_id,
+            &media_id,
+            MediaType::ANIME,
+            &title_for_link,
+            item.poster_url.as_deref(),
+            item.season_year,
+            ext,
+            &all_alts,
+            "schedule_link",
+        )?;
+
+        let now = now_ms();
+        let existing = self.storage.get_watchlist_item(&source_id, &media_id)?;
+        let wl_item = match existing {
+            Some(mut ex) => {
+                ex.canonical_id = Some(cm.canonical_id.clone());
+                if ex.external_ids.is_none() && !item.external_ids.is_empty() {
+                    ex.external_ids = Some(item.external_ids.clone());
+                }
+                if item.next_airing_at.is_some() {
+                    ex.next_airing_at = item.next_airing_at;
+                    ex.next_airing_episode = item.next_airing_episode;
+                }
+                ex
+            }
+            None => WatchlistItem {
+                media_id: media_id.clone(),
+                source_id: source_id.clone(),
+                r#type: MediaType::ANIME,
+                title: title_for_link.clone(),
+                poster_url: item.poster_url.clone(),
+                year: item.season_year,
+                rating: item.rating,
+                added_at: now,
+                last_watched_season: None,
+                last_watched_episode: None,
+                known_episode_count: 0,
+                latest_available_season: None,
+                latest_available_episode: None,
+                latest_episode_count: 0,
+                has_new_episode: false,
+                unwatched_ahead_count: 0,
+                last_checked_at: 0,
+                canonical_id: Some(cm.canonical_id.clone()),
+                external_ids: if item.external_ids.is_empty() {
+                    None
+                } else {
+                    Some(item.external_ids.clone())
+                },
+                next_airing_at: item.next_airing_at,
+                next_airing_episode: item.next_airing_episode,
+            },
+        };
+        self.storage.upsert_watchlist_item(&wl_item)?;
+
+        let source_name = self
+            .storage
+            .get_source_by_id(&source_id)?
+            .map(|s| s.name);
+
+        Ok(AddScheduleAnimeResult {
+            status: "linked".to_string(),
+            canonical_id: Some(cm.canonical_id),
+            matched_source_id: Some(source_id),
+            matched_media_id: Some(media_id),
+            matched_source_name: source_name,
+            matched_title: Some(title_for_link),
+            candidates: Vec::new(),
+        })
     }
 
     pub async fn get_episodes(

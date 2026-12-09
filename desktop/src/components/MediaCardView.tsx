@@ -63,7 +63,7 @@ export function MediaCardView({
       }}
     >
       {/* Poster Container */}
-      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl border border-[#283347] bg-[#1C2331] shadow-md transition-all duration-200 group-hover:scale-[1.03] group-hover:border-[#38BDF8] group-hover:shadow-xl group-hover:shadow-[#38BDF8]/15">
+      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#111318] shadow-md transition-all duration-200 group-hover:scale-[1.03] group-hover:border-[#38BDF8]/70 group-hover:shadow-xl group-hover:shadow-[#38BDF8]/12">
         {posterUrl ? (
           <img
             src={posterUrl}
@@ -72,25 +72,25 @@ export function MediaCardView({
             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
           />
         ) : (
-          <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#1C2331] to-[#141923] p-3 text-center text-xs font-medium text-[#94A3B8]">
+          <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#171A21] to-[#111318] p-3 text-center text-xs font-medium text-[#8B95A7]">
             {title}
           </div>
         )}
 
         {/* Hover play overlay */}
-        <div className="absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 transition-opacity group-hover:opacity-100">
-          <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[#38BDF8] text-[#0B0E14] shadow-lg">
+        <div className="absolute inset-0 flex items-center justify-center bg-black/45 opacity-0 transition-opacity group-hover:opacity-100">
+          <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[#F8FAFC] text-[#090B10] shadow-[0_4px_18px_rgba(248,250,252,0.28)]">
             <Play className="ml-0.5 h-5 w-5 fill-current" />
           </div>
         </div>
 
         {/* Top badges */}
         <div className="absolute left-2 top-2 flex flex-wrap items-center gap-1.5 pr-12">
-          <span className="rounded-md bg-[#0B0E14]/80 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#38BDF8] backdrop-blur-sm">
+          <span className="rounded-md border border-white/[0.08] bg-[#08090C]/85 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#38BDF8] backdrop-blur-sm">
             {type}
           </span>
           {episodeBadge && (
-            <span className="rounded-md bg-[#818CF8]/90 px-1.5 py-0.5 text-[10px] font-bold text-[#0B0E14]">
+            <span className="rounded-md bg-[#818CF8]/90 px-1.5 py-0.5 text-[10px] font-bold text-[#08090C]">
               {episodeBadge}
             </span>
           )}
@@ -100,7 +100,7 @@ export function MediaCardView({
           <div className="absolute left-2 right-2 top-8 flex">
             <span
               title={highlightBadge}
-              className="max-w-full truncate whitespace-nowrap rounded-md bg-emerald-400 px-1.5 py-0.5 text-[10px] font-bold text-[#0B0E14] shadow-md shadow-emerald-400/30"
+              className="max-w-full truncate whitespace-nowrap rounded-md bg-emerald-400 px-1.5 py-0.5 text-[10px] font-bold text-[#08090C] shadow-md shadow-emerald-400/30"
             >
               {highlightBadge}
             </span>
@@ -110,7 +110,7 @@ export function MediaCardView({
         {/* Rating or Context Menu button */}
         <div className="absolute right-2 top-2 flex items-center gap-1">
           {rating != null && rating > 0 && (
-            <span className="flex items-center gap-0.5 rounded-md bg-[#0B0E14]/80 px-1.5 py-0.5 text-[10px] font-semibold text-amber-400 backdrop-blur-sm">
+            <span className="flex items-center gap-0.5 rounded-md border border-white/[0.08] bg-[#08090C]/85 px-1.5 py-0.5 text-[10px] font-semibold text-amber-400 backdrop-blur-sm">
               <Star className="h-2.5 w-2.5 fill-amber-400" />
               {rating.toFixed(1)}
             </span>
@@ -121,7 +121,7 @@ export function MediaCardView({
                 e.stopPropagation();
                 setMenuOpen((v) => !v);
               }}
-              className="flex h-7 w-7 items-center justify-center rounded-md bg-[#0B0E14]/90 text-[#F8FAFC] opacity-100 backdrop-blur-sm transition-opacity hover:bg-[#38BDF8] hover:text-[#0B0E14] sm:h-6 sm:w-6 sm:opacity-80 sm:group-hover:opacity-100"
+              className="flex h-7 w-7 items-center justify-center rounded-md border border-white/[0.10] bg-[#08090C]/90 text-[#F8FAFC] opacity-100 backdrop-blur-sm transition-colors hover:bg-[#F8FAFC] hover:text-[#090B10] sm:h-6 sm:w-6 sm:opacity-80 sm:group-hover:opacity-100"
             >
               <MoreVertical className="h-3.5 w-3.5" />
             </button>
@@ -130,7 +130,7 @@ export function MediaCardView({
 
         {/* Progress Bar */}
         {progressRatio != null && progressRatio > 0 && (
-          <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-[#0B0E14]/80">
+          <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-[#08090C]/85">
             <div
               className="h-full bg-[#38BDF8] transition-all"
               style={{ width: `${Math.min(100, Math.max(2, progressRatio * 100))}%` }}
@@ -145,7 +145,7 @@ export function MediaCardView({
           {title}
         </p>
         {(year || subtitle) && (
-          <p className="truncate text-xs text-[#94A3B8]">
+          <p className="truncate text-xs text-[#8B95A7]">
             {subtitle ?? year}
           </p>
         )}
@@ -156,7 +156,7 @@ export function MediaCardView({
         <div
           ref={menuRef}
           onClick={(e) => e.stopPropagation()}
-          className="absolute right-2 top-10 z-30 w-48 overflow-hidden rounded-xl border border-[#283347] bg-[#141923] p-1 shadow-2xl"
+          className="absolute right-2 top-10 z-30 w-48 overflow-hidden rounded-xl border border-white/[0.10] bg-[#111318]/95 p-1 shadow-2xl backdrop-blur-xl"
         >
           {contextActions.onMarkWatched && (
             <button
@@ -164,7 +164,7 @@ export function MediaCardView({
                 setMenuOpen(false);
                 contextActions.onMarkWatched?.();
               }}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[#F8FAFC] transition-colors hover:bg-[#1C2331] hover:text-[#38BDF8]"
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[#F8FAFC] transition-colors hover:bg-[#171A21] hover:text-[#38BDF8]"
             >
               <CheckCircle2 className="h-3.5 w-3.5 text-[#38BDF8]" />
               <span>{contextActions.markWatchedLabel}</span>

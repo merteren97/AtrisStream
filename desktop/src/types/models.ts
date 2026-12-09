@@ -46,6 +46,29 @@ export interface Season {
   episodes: Episode[];
 }
 
+export interface BrowsePreset {
+  id: string;
+  label: string;
+  labelKey?: string | null;
+  mediaTypes: MediaType[];
+  isDefault?: boolean;
+}
+
+export interface BrowseFilter {
+  presetId?: string | null;
+  genre?: string | null;
+  year?: number | null;
+  status?: string | null;
+}
+
+export interface ExternalIds {
+  anilistId?: number | null;
+  malId?: number | null;
+  tmdbId?: number | null;
+  imdbId?: string | null;
+  livechartId?: number | null;
+}
+
 export interface MediaDetails {
   id: string;
   sourceId: string;
@@ -61,6 +84,8 @@ export interface MediaDetails {
   runtimeMinutes?: number | null;
   seasons: Season[];
   browserPlaybackUrl?: string | null;
+  externalIds?: ExternalIds | null;
+  altTitles?: string[];
 }
 
 export interface StreamSource {
@@ -171,6 +196,7 @@ export interface WatchProgress {
   durationMs: number;
   updatedAt: number;
   isCompleted: boolean;
+  canonicalId?: string | null;
 }
 
 export interface WatchlistItem {
@@ -191,6 +217,83 @@ export interface WatchlistItem {
   unwatchedAheadCount?: number;
   hasNewEpisode?: boolean;
   lastCheckedAt?: number;
+  canonicalId?: string | null;
+  externalIds?: ExternalIds | null;
+  nextAiringAt?: number | null;
+  nextAiringEpisode?: number | null;
+}
+
+export interface MediaSourceLink {
+  sourceId: string;
+  mediaId: string;
+  canonicalId: string;
+  mediaType: MediaType;
+  sourceTitle?: string | null;
+  matchKind: string;
+  episodeOffset: number;
+  linkedAt: number;
+}
+
+export interface SourceSwitchCandidate {
+  card: MediaCard;
+  sourceName: string;
+  matchScore: number;
+  isExactIdMatch: boolean;
+}
+
+export interface SourceSwitchResult {
+  canonicalId: string;
+  newSourceId: string;
+  newMediaId: string;
+  migratedProgressCount: number;
+  watchlistUpdated: boolean;
+}
+
+export type AnimeSeason = "WINTER" | "SPRING" | "SUMMER" | "FALL";
+
+export interface AnimeScheduleItem {
+  id: string;
+  title: string;
+  englishTitle?: string | null;
+  romajiTitle?: string | null;
+  nativeTitle?: string | null;
+  altTitles: string[];
+  posterUrl?: string | null;
+  bannerUrl?: string | null;
+  format?: string | null;
+  season?: AnimeSeason | null;
+  seasonYear?: number | null;
+  episodes?: number | null;
+  nextAiringEpisode?: number | null;
+  nextAiringAt?: number | null;
+  rating?: number | null;
+  popularity?: number | null;
+  studios: string[];
+  genres: string[];
+  description?: string | null;
+  externalIds: ExternalIds;
+  providerSource: string;
+  isInWatchlist: boolean;
+  linkedSourceId?: string | null;
+  linkedMediaId?: string | null;
+}
+
+export interface AnimeScheduleResponse {
+  items: AnimeScheduleItem[];
+  season?: AnimeSeason | null;
+  seasonYear?: number | null;
+  providerUsed: string;
+  cachedAt: number;
+}
+
+export interface AddScheduleAnimeResult {
+  status: "MATCHED" | "NEEDS_SELECTION" | "SAVED_PENDING";
+  canonicalId?: string | null;
+  matchedSourceId?: string | null;
+  matchedMediaId?: string | null;
+  matchedSourceName?: string | null;
+  matchedTitle?: string | null;
+  candidates: SourceSwitchCandidate[];
 }
 
 export interface SubtitleAppearance {

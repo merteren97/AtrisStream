@@ -724,7 +724,7 @@ pub async fn download_and_install_update(
         "installing",
         asset.size,
         Some(asset.size),
-        format!("Launching installer for v{target_version}..."),
+        format!("Installing v{target_version} automatically..."),
     );
 
     let launched = launch_installer(&dest_path)?;
@@ -735,13 +735,13 @@ pub async fn download_and_install_update(
         "done",
         asset.size,
         Some(asset.size),
-        "Installer launched",
+        "Silent update scheduled, restarting...",
     );
 
     if launched {
         let handle = app_handle.clone();
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(600)).await;
+            tokio::time::sleep(Duration::from_millis(450)).await;
             if let Some(state) = handle.try_state::<crate::state::AppState>() {
                 let _ = state.mpv.stop();
             }
@@ -754,11 +754,68 @@ pub async fn download_and_install_update(
         file_path: dest_path.to_string_lossy().to_string(),
         sha256_verified,
         message: if launched {
-            "Installer launched, closing application...".to_string()
+            "Update is installing automatically in the background and AtrisStream will relaunch when ready.".to_string()
         } else {
             "Update downloaded; open the installer to complete.".to_string()
         },
     })
+}
+
+#[cfg(target_os = "windows")]
+fn ps_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+#[cfg(target_os = "windows")]
+fn build_windows_silent_updater_script(
+    pid: u32,
+    installer_path: &Path,
+    app_exe_path: Option<&Path>,
+    is_msi: bool,
+) -> String {
+    let installer_q = ps_single_quote(&installer_path.to_string_lossy());
+    let app_exe_q = app_exe_path
+        .map(|p| ps_single_quote(&p.to_string_lossy()))
+        .unwrap_or_else(|| "''".to_string());
+
+    let install_block = if is_msi {
+        format!(
+            "$proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', {installer_q}, '/passive', '/norestart', 'REINSTALLMODE=amus') -Wait -PassThru\n\
+             if (-not $proc -or $proc.ExitCode -ne 0) {{\n\
+               Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', {installer_q}) -Wait\n\
+             }}"
+        )
+    } else {
+        format!(
+            "$installed = $false\n\
+             try {{\n\
+               $proc = Start-Process -FilePath {installer_q} -ArgumentList '/S' -Wait -PassThru -ErrorAction Stop\n\
+               if ($proc -and $proc.ExitCode -eq 0) {{ $installed = $true }}\n\
+             }} catch {{\n\
+               try {{\n\
+                 $proc = Start-Process -FilePath {installer_q} -ArgumentList '/S' -Verb RunAs -Wait -PassThru -ErrorAction Stop\n\
+                 if ($proc -and $proc.ExitCode -eq 0) {{ $installed = $true }}\n\
+               }} catch {{}}\n\
+             }}\n\
+             if (-not $installed) {{\n\
+               Start-Process -FilePath {installer_q} -Wait\n\
+             }}"
+        )
+    };
+
+    format!(
+        "$ErrorActionPreference = 'SilentlyContinue'\n\
+         $targetPid = {pid}\n\
+         try {{ Wait-Process -Id $targetPid -Timeout 30 -ErrorAction SilentlyContinue }} catch {{}}\n\
+         Start-Sleep -Milliseconds 450\n\
+         {install_block}\n\
+         $appExe = {app_exe_q}\n\
+         if ($appExe -and (Test-Path -LiteralPath $appExe)) {{\n\
+           Start-Sleep -Milliseconds 350\n\
+           Start-Process -FilePath $appExe\n\
+         }}\n\
+         Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\n"
+    )
 }
 
 fn launch_installer(path: &Path) -> Result<bool, String> {
@@ -770,32 +827,70 @@ fn launch_installer(path: &Path) -> Result<bool, String> {
 
     #[cfg(target_os = "windows")]
     {
-        if lower.ends_with(".msi") {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+        let is_msi = lower.ends_with(".msi");
+        let pid = std::process::id();
+        let current_exe = std::env::current_exe().ok();
+        let script_dir = path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(std::env::temp_dir);
+        let script_path = script_dir.join(format!("atris-apply-update-{pid}.ps1"));
+        let script_body =
+            build_windows_silent_updater_script(pid, path, current_exe.as_deref(), is_msi);
+
+        if std::fs::write(&script_path, script_body).is_ok() {
+            let spawned = std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(&script_path)
+                .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+                .spawn();
+
+            if spawned.is_ok() {
+                return Ok(true);
+            }
+            let _ = std::fs::remove_file(&script_path);
+        }
+
+        // Fallback if PowerShell helper cannot be spawned: run silent installer directly.
+        if is_msi {
             std::process::Command::new("msiexec")
-                .arg("/i")
+                .args(["/i"])
                 .arg(path)
+                .args(["/passive", "/norestart", "REINSTALLMODE=amus"])
                 .spawn()
                 .map_err(|e| format!("Failed to launch MSI installer: {e}"))?;
         } else {
-            match std::process::Command::new(path).spawn() {
+            match std::process::Command::new(path).arg("/S").spawn() {
                 Ok(_) => {}
                 Err(err) if err.raw_os_error() == Some(740) => {
-                    // ERROR_ELEVATION_REQUIRED: delegate to ShellExecuteW so Windows prompts UAC cleanly.
                     use std::ffi::OsStr;
                     use std::os::windows::ffi::OsStrExt;
                     use windows_sys::Win32::UI::Shell::ShellExecuteW;
-                    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+                    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
-                    let op: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+                    let op: Vec<u16> = OsStr::new("runas").encode_wide().chain(Some(0)).collect();
                     let target: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+                    let params: Vec<u16> = OsStr::new("/S").encode_wide().chain(Some(0)).collect();
                     let res = unsafe {
                         ShellExecuteW(
                             std::ptr::null_mut(),
                             op.as_ptr(),
                             target.as_ptr(),
+                            params.as_ptr(),
                             std::ptr::null(),
-                            std::ptr::null(),
-                            SW_SHOWNORMAL,
+                            SW_HIDE,
                         )
                     };
                     if (res as isize) <= 32 {
@@ -830,6 +925,27 @@ fn launch_installer(path: &Path) -> Result<bool, String> {
                 perms.set_mode(0o755);
                 let _ = std::fs::set_permissions(path, perms);
             }
+            // If currently running from an AppImage, replace it atomically in place and relaunch!
+            if let Ok(current_appimage) = std::env::var("APPIMAGE") {
+                let target_path = PathBuf::from(&current_appimage);
+                if let Some(parent) = target_path.parent() {
+                    let staging = parent.join(".atrisstream-update.AppImage.tmp");
+                    if std::fs::copy(path, &staging).is_ok() {
+                        if let Ok(meta) = std::fs::metadata(&staging) {
+                            let mut perms = meta.permissions();
+                            perms.set_mode(0o755);
+                            let _ = std::fs::set_permissions(&staging, perms);
+                        }
+                        if std::fs::rename(&staging, &target_path).is_ok() {
+                            std::process::Command::new(&target_path)
+                                .spawn()
+                                .map_err(|e| format!("Failed to relaunch updated AppImage: {e}"))?;
+                            return Ok(true);
+                        }
+                        let _ = std::fs::remove_file(&staging);
+                    }
+                }
+            }
             std::process::Command::new(path)
                 .spawn()
                 .map_err(|e| format!("Failed to launch AppImage: {e}"))?;
@@ -845,7 +961,7 @@ fn launch_installer(path: &Path) -> Result<bool, String> {
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = (path, lower);
-        Err("Unsupported operating system for automatic installer launch".to_string())
+        Err("Use the direct APK / AltStore download link to update on mobile devices.".to_string())
     }
 }
 
