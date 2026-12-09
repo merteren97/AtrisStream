@@ -34,6 +34,7 @@ class LanNsdAdvertiser(private val context: Context) {
                     runCatching {
                         setAttribute("packageId", pkg)
                         setAttribute("version", BuildConfig.VERSION_NAME)
+                        setAttribute("platform", "android_tv")
                     }
                 }
                 val listener = object : NsdManager.RegistrationListener {

@@ -274,6 +274,9 @@ const tr = {
     importingBackup: "İçe aktarılıyor...",
     backupImported: "Yedek birleştirildi",
     backupCopied: "Yedek JSON panoya kopyalandı",
+    deviceTypeTv: "TV",
+    deviceTypeMobile: "Mobil",
+    deviceTypeDesktop: "Masaüstü",
   },
   settings: {
     title: "Ayarlar",
@@ -369,11 +372,14 @@ const tr = {
     noPairedTvs: "Eşleşmiş TV cihazı yok. Kaynaklar sayfasından TV eşleştirebilirsiniz.",
     mobileAndroidDownloadBtn: "APK İndir & Güncelle",
     mobileAndroidNote: "İmzalı APK güncellemesi mevcut kaynaklarınızı, listenizi ve izleme geçmişinizi korur.",
-    mobileIosAltStoreBtn: "AltStore ile Güncelle",
     mobileIosSideStoreBtn: "SideStore ile Güncelle",
-    mobileIosCopySourceBtn: "AltStore Kaynak URL'sini Kopyala",
-    mobileIosSourceCopied: "AltStore kaynak URL'si kopyalandı",
-    mobileIosSourceNote: "AltStore/SideStore kaynağını bir kez ekleyerek gelecek güncellemeleri otomatik alabilirsiniz.",
+    mobileIosLiveContainerBtn: "LiveContainer ile Kur",
+    mobileIosLiveContainerHint:
+      "LiveContainer: IPA dosyasını indirip Paylaş → LiveContainer veya LiveContainer '+' ile kurun.",
+    mobileIosCopySourceBtn: "SideStore Kaynak URL'sini Kopyala",
+    mobileIosSourceCopied: "SideStore kaynak URL'si kopyalandı",
+    mobileIosSourceNote:
+      "SideStore kaynağını bir kez ekleyerek gelecek güncellemeleri otomatik alabilir veya LiveContainer ile doğrudan kurabilirsiniz.",
     mobileIosDownloadIpaBtn: "IPA İndir",
     stages: {
       downloading: "İndiriliyor...",
@@ -660,6 +666,9 @@ const en: typeof tr = {
     importingBackup: "Importing...",
     backupImported: "Backup merged",
     backupCopied: "Backup JSON copied to clipboard",
+    deviceTypeTv: "TV",
+    deviceTypeMobile: "Mobile",
+    deviceTypeDesktop: "Desktop",
   },
   settings: {
     title: "Settings",
@@ -755,11 +764,14 @@ const en: typeof tr = {
     noPairedTvs: "No paired TV devices. Pair a TV from the Resources page.",
     mobileAndroidDownloadBtn: "Download APK & Update",
     mobileAndroidNote: "Signed APK updates preserve all your existing sources, watchlist, and watch history.",
-    mobileIosAltStoreBtn: "Update with AltStore",
     mobileIosSideStoreBtn: "Update with SideStore",
-    mobileIosCopySourceBtn: "Copy AltStore Source URL",
-    mobileIosSourceCopied: "AltStore source URL copied",
-    mobileIosSourceNote: "Add this AltStore/SideStore source once to receive future updates automatically.",
+    mobileIosLiveContainerBtn: "Install with LiveContainer",
+    mobileIosLiveContainerHint:
+      "LiveContainer: Download the IPA and import via Share → LiveContainer or '+' inside LiveContainer.",
+    mobileIosCopySourceBtn: "Copy SideStore Source URL",
+    mobileIosSourceCopied: "SideStore source URL copied",
+    mobileIosSourceNote:
+      "Add the SideStore source once for automatic updates, or install the IPA directly with LiveContainer.",
     mobileIosDownloadIpaBtn: "Download IPA",
     stages: {
       downloading: "Downloading...",

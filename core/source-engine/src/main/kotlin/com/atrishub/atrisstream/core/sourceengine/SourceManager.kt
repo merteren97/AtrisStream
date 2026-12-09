@@ -317,6 +317,38 @@ class SourceManager(
         preferredSourceId: String? = null
     ): AddScheduleAnimeResult {
         val nowMs = System.currentTimeMillis()
+        val existingWatchlist = repository.getAllWatchlistItems().filter { it.type == MediaType.ANIME }
+        val existingPending = existingWatchlist.firstOrNull {
+            it.sourceId == PENDING_SCHEDULE_SOURCE_ID && it.mediaId == item.id
+        }
+        val existingLinked = existingWatchlist.firstOrNull {
+            it.sourceId != PENDING_SCHEDULE_SOURCE_ID && matchesScheduleItem(it, item)
+        }
+
+        if (existingLinked != null) {
+            val updated = existingLinked.copy(
+                externalIds = item.externalIds ?: existingLinked.externalIds,
+                nextAiringAt = item.nextAiringAt ?: existingLinked.nextAiringAt,
+                nextAiringEpisode = item.nextEpisode ?: existingLinked.nextAiringEpisode,
+                posterUrl = existingLinked.posterUrl ?: item.posterUrl,
+                year = existingLinked.year ?: item.year,
+                rating = existingLinked.rating ?: item.rating
+            )
+            if (existingPending != null) {
+                repository.removeFromWatchlist(PENDING_SCHEDULE_SOURCE_ID, item.id)
+            }
+            repository.upsertWatchlistItem(updated)
+            return AddScheduleAnimeResult(
+                added = true,
+                watchlistItem = updated,
+                linkedSourceId = updated.sourceId,
+                linkedMediaId = updated.mediaId,
+                isPending = false,
+                candidates = emptyList(),
+                status = AddScheduleAnimeResult.STATUS_MATCHED
+            )
+        }
+
         val candidates = searchSourceSwitchCandidates(
             currentSourceId = PENDING_SCHEDULE_SOURCE_ID,
             currentMediaId = item.id,
@@ -345,19 +377,54 @@ class SourceManager(
 
         val bestExact = candidates.firstOrNull { it.isExactMatch }
         if (bestExact != null) {
-            val saved = WatchlistItem(
-                mediaId = bestExact.mediaId,
-                sourceId = bestExact.sourceId,
-                type = MediaType.ANIME,
-                title = item.title,
-                posterUrl = item.posterUrl ?: bestExact.posterUrl,
-                year = item.year ?: bestExact.year,
-                rating = item.rating ?: bestExact.rating,
-                addedAt = nowMs,
-                externalIds = item.externalIds,
-                nextAiringAt = item.nextAiringAt,
-                nextAiringEpisode = item.nextEpisode
-            )
+            val saved = if (existingPending != null) {
+                val switchResult = repository.switchMediaSource(
+                    oldSourceId = PENDING_SCHEDULE_SOURCE_ID,
+                    oldMediaId = item.id,
+                    newSourceId = bestExact.sourceId,
+                    newMediaId = bestExact.mediaId,
+                    mediaType = MediaType.ANIME,
+                    title = item.title,
+                    altTitles = item.altTitles,
+                    posterUrl = item.posterUrl ?: bestExact.posterUrl,
+                    year = item.year ?: bestExact.year,
+                    externalIds = item.externalIds
+                )
+                val migrated = repository.getWatchlistItem(bestExact.sourceId, bestExact.mediaId)
+                (migrated ?: WatchlistItem(
+                    mediaId = bestExact.mediaId,
+                    sourceId = bestExact.sourceId,
+                    type = MediaType.ANIME,
+                    title = item.title,
+                    posterUrl = item.posterUrl ?: bestExact.posterUrl,
+                    year = item.year ?: bestExact.year,
+                    rating = item.rating ?: bestExact.rating,
+                    addedAt = existingPending.addedAt.takeIf { it > 0L } ?: nowMs,
+                    canonicalId = switchResult.canonicalId,
+                    externalIds = item.externalIds
+                )).copy(
+                    canonicalId = switchResult.canonicalId,
+                    nextAiringAt = item.nextAiringAt,
+                    nextAiringEpisode = item.nextEpisode,
+                    externalIds = item.externalIds ?: migrated?.externalIds
+                )
+            } else {
+                val canonicalId = repository.findCanonicalId(bestExact.sourceId, bestExact.mediaId)
+                WatchlistItem(
+                    mediaId = bestExact.mediaId,
+                    sourceId = bestExact.sourceId,
+                    type = MediaType.ANIME,
+                    title = item.title,
+                    posterUrl = item.posterUrl ?: bestExact.posterUrl,
+                    year = item.year ?: bestExact.year,
+                    rating = item.rating ?: bestExact.rating,
+                    addedAt = nowMs,
+                    canonicalId = canonicalId,
+                    externalIds = item.externalIds,
+                    nextAiringAt = item.nextAiringAt,
+                    nextAiringEpisode = item.nextEpisode
+                )
+            }
             repository.upsertWatchlistItem(saved)
             return AddScheduleAnimeResult(
                 added = true,
@@ -365,11 +432,12 @@ class SourceManager(
                 linkedSourceId = bestExact.sourceId,
                 linkedMediaId = bestExact.mediaId,
                 isPending = false,
-                candidates = candidates
+                candidates = candidates,
+                status = AddScheduleAnimeResult.STATUS_MATCHED
             )
         }
 
-        val pendingItem = WatchlistItem(
+        val pendingItem = (existingPending ?: WatchlistItem(
             mediaId = item.id,
             sourceId = PENDING_SCHEDULE_SOURCE_ID,
             type = MediaType.ANIME,
@@ -381,13 +449,27 @@ class SourceManager(
             externalIds = item.externalIds,
             nextAiringAt = item.nextAiringAt,
             nextAiringEpisode = item.nextEpisode
+        )).copy(
+            title = item.title,
+            posterUrl = item.posterUrl ?: existingPending?.posterUrl,
+            year = item.year ?: existingPending?.year,
+            rating = item.rating ?: existingPending?.rating,
+            externalIds = item.externalIds ?: existingPending?.externalIds,
+            nextAiringAt = item.nextAiringAt ?: existingPending?.nextAiringAt,
+            nextAiringEpisode = item.nextEpisode ?: existingPending?.nextAiringEpisode
         )
         repository.upsertWatchlistItem(pendingItem)
+        val status = if (candidates.isNotEmpty()) {
+            AddScheduleAnimeResult.STATUS_NEEDS_SELECTION
+        } else {
+            AddScheduleAnimeResult.STATUS_SAVED_PENDING
+        }
         return AddScheduleAnimeResult(
             added = true,
             watchlistItem = pendingItem,
             isPending = true,
-            candidates = candidates
+            candidates = candidates,
+            status = status
         )
     }
 
@@ -395,9 +477,19 @@ class SourceManager(
         scheduleItem: AnimeScheduleItem,
         candidate: SourceSwitchCandidate
     ): SourceSwitchResult {
+        val allWatchlist = repository.getAllWatchlistItems()
+        val pendingRow = allWatchlist.firstOrNull {
+            it.sourceId == PENDING_SCHEDULE_SOURCE_ID && it.mediaId == scheduleItem.id
+        }
+        val matchingRow = pendingRow ?: allWatchlist.firstOrNull {
+            it.type == MediaType.ANIME && matchesScheduleItem(it, scheduleItem)
+        }
+        val oldSourceId = matchingRow?.sourceId ?: PENDING_SCHEDULE_SOURCE_ID
+        val oldMediaId = matchingRow?.mediaId ?: scheduleItem.id
+
         val result = repository.switchMediaSource(
-            oldSourceId = PENDING_SCHEDULE_SOURCE_ID,
-            oldMediaId = scheduleItem.id,
+            oldSourceId = oldSourceId,
+            oldMediaId = oldMediaId,
             newSourceId = candidate.sourceId,
             newMediaId = candidate.mediaId,
             mediaType = MediaType.ANIME,
@@ -407,13 +499,34 @@ class SourceManager(
             year = scheduleItem.year ?: candidate.year,
             externalIds = scheduleItem.externalIds
         )
+        if (pendingRow != null && (oldSourceId != PENDING_SCHEDULE_SOURCE_ID || oldMediaId != scheduleItem.id)) {
+            repository.removeFromWatchlist(PENDING_SCHEDULE_SOURCE_ID, scheduleItem.id)
+        }
         val existing = repository.getWatchlistItem(candidate.sourceId, candidate.mediaId)
         if (existing != null) {
             repository.upsertWatchlistItem(
                 existing.copy(
+                    canonicalId = result.canonicalId,
                     nextAiringAt = scheduleItem.nextAiringAt ?: existing.nextAiringAt,
                     nextAiringEpisode = scheduleItem.nextEpisode ?: existing.nextAiringEpisode,
                     externalIds = scheduleItem.externalIds ?: existing.externalIds
+                )
+            )
+        } else {
+            repository.upsertWatchlistItem(
+                WatchlistItem(
+                    mediaId = candidate.mediaId,
+                    sourceId = candidate.sourceId,
+                    type = MediaType.ANIME,
+                    title = scheduleItem.title,
+                    posterUrl = scheduleItem.posterUrl ?: candidate.posterUrl,
+                    year = scheduleItem.year ?: candidate.year,
+                    rating = scheduleItem.rating ?: candidate.rating,
+                    addedAt = matchingRow?.addedAt?.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                    canonicalId = result.canonicalId,
+                    externalIds = scheduleItem.externalIds,
+                    nextAiringAt = scheduleItem.nextAiringAt,
+                    nextAiringEpisode = scheduleItem.nextEpisode
                 )
             )
         }

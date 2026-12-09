@@ -66,7 +66,8 @@ data class LanInfoResponse(
     val protocol: Int,
     val versionCode: Int = 1,
     val packageId: String = "com.atrishub.atrisstream",
-    val signingCertSha256: String? = null
+    val signingCertSha256: String? = null,
+    val platform: String = "android_tv"
 )
 
 @Serializable
@@ -85,7 +86,8 @@ data class PairRequest(
 @Serializable
 data class PairResponse(
     val token: String,
-    val deviceName: String
+    val deviceName: String,
+    val platform: String = "android_tv"
 )
 
 @Serializable
@@ -219,29 +221,89 @@ object LanSyncMerger {
         )
     }
 
+    private fun isPreferredWatchlistItem(candidate: WatchlistItem, existing: WatchlistItem): Boolean {
+        val candidatePending = candidate.sourceId == SourceManager.PENDING_SCHEDULE_SOURCE_ID
+        val existingPending = existing.sourceId == SourceManager.PENDING_SCHEDULE_SOURCE_ID
+        if (candidatePending != existingPending) {
+            return !candidatePending
+        }
+        if (candidate.lastCheckedAt != existing.lastCheckedAt) {
+            return candidate.lastCheckedAt > existing.lastCheckedAt
+        }
+        return candidate.addedAt > existing.addedAt
+    }
+
     fun mergeWatchlist(
         local: List<WatchlistItem>,
         incoming: List<WatchlistItem>
     ): MergeOutcome<WatchlistItem> {
         val byKey = LinkedHashMap<WatchlistKey, WatchlistItem>()
-        for (item in local) {
-            byKey[WatchlistKey(item.sourceId, item.mediaId)] = item
+        val keyByCanonical = HashMap<String, WatchlistKey>()
+
+        fun putItem(item: WatchlistItem) {
+            val key = WatchlistKey(item.sourceId, item.mediaId)
+            val canon = item.canonicalId?.trim()?.takeIf { it.isNotEmpty() }
+            byKey[key] = item
+            if (canon != null) {
+                keyByCanonical[canon] = key
+            }
         }
-        val toUpsert = mutableListOf<WatchlistItem>()
+
+        fun findExistingKey(item: WatchlistItem): WatchlistKey? {
+            val directKey = WatchlistKey(item.sourceId, item.mediaId)
+            if (byKey.containsKey(directKey)) return directKey
+            val canon = item.canonicalId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return keyByCanonical[canon]
+        }
+
+        for (item in local) {
+            val existingKey = findExistingKey(item)
+            val existing = existingKey?.let { byKey[it] }
+            if (existing == null || isPreferredWatchlistItem(item, existing)) {
+                val newKey = WatchlistKey(item.sourceId, item.mediaId)
+                if (existingKey != null && existingKey != newKey) {
+                    byKey.remove(existingKey)
+                }
+                putItem(item)
+            }
+        }
+
+        val toUpsertByKey = LinkedHashMap<WatchlistKey, WatchlistItem>()
         for (rawCandidate in incoming) {
             val candidate = sanitizeWatchlistCandidate(rawCandidate)
-            val key = WatchlistKey(candidate.sourceId, candidate.mediaId)
-            val existing = byKey[key]
-            val shouldTakeIncoming = existing == null ||
-                candidate.addedAt > existing.addedAt ||
-                (candidate.addedAt == existing.addedAt && candidate.lastCheckedAt > existing.lastCheckedAt)
+            val newKey = WatchlistKey(candidate.sourceId, candidate.mediaId)
+            val existingKey = findExistingKey(candidate)
+            val existing = existingKey?.let { byKey[it] }
+            val shouldTakeIncoming = existing == null || isPreferredWatchlistItem(candidate, existing)
             if (shouldTakeIncoming) {
-                byKey[key] = candidate
-                toUpsert += candidate
+                if (existingKey != null && existingKey != newKey) {
+                    byKey.remove(existingKey)
+                    toUpsertByKey.remove(existingKey)
+                }
+                val mergedCandidate = if (existing != null && existingKey != newKey) {
+                    val existingCanon = existing.canonicalId?.trim()?.takeIf { it.isNotEmpty() }
+                    val mergedAddedAt = when {
+                        existing.addedAt > 0L && candidate.addedAt > 0L -> minOf(existing.addedAt, candidate.addedAt)
+                        existing.addedAt > 0L -> existing.addedAt
+                        else -> candidate.addedAt
+                    }
+                    candidate.copy(
+                        addedAt = mergedAddedAt,
+                        canonicalId = candidate.canonicalId?.takeIf { it.isNotBlank() } ?: existingCanon,
+                        lastWatchedSeason = candidate.lastWatchedSeason ?: existing.lastWatchedSeason,
+                        lastWatchedEpisode = candidate.lastWatchedEpisode ?: existing.lastWatchedEpisode,
+                        knownEpisodeCount = maxOf(candidate.knownEpisodeCount, existing.knownEpisodeCount),
+                        externalIds = candidate.externalIds ?: existing.externalIds
+                    )
+                } else {
+                    candidate
+                }
+                putItem(mergedCandidate)
+                toUpsertByKey[newKey] = mergedCandidate
             }
         }
         return MergeOutcome(
-            toUpsert = toUpsert,
+            toUpsert = toUpsertByKey.values.toList(),
             merged = byKey.values.toList()
         )
     }
@@ -357,8 +419,10 @@ class LanPasteServer(
         prefs?.getStringSet(KEY_AUTHORIZED_TOKENS, emptySet())?.let { addAll(it) }
     }
     private val secureRandom = SecureRandom()
-    private val json = Json {
+    internal val json = Json {
         ignoreUnknownKeys = true
+        coerceInputValues = true
+        isLenient = true
         encodeDefaults = true
     }
 
@@ -501,7 +565,8 @@ class LanPasteServer(
                             packageId = appContext?.packageName ?: "com.atrishub.atrisstream",
                             signingCertSha256 = appContext?.let {
                                 ApkPackageInspector.getInstalledSigningCertSha256(it)
-                            }
+                            },
+                            platform = "android_tv"
                         )
                         writeJsonResponse(client, 200, "OK", json.encodeToString(info))
                     }
@@ -587,7 +652,8 @@ class LanPasteServer(
 
         val response = PairResponse(
             token = token,
-            deviceName = getDeviceName()
+            deviceName = getDeviceName(),
+            platform = "android_tv"
         )
         writeJsonResponse(client, 200, "OK", json.encodeToString(response))
     }
@@ -608,13 +674,22 @@ class LanPasteServer(
             return
         }
 
-        val incoming = runCatching { json.decodeFromString<SyncPayload>(body) }.getOrNull()
+        val incomingResult = runCatching { json.decodeFromString<SyncPayload>(body) }
+        val incoming = incomingResult.getOrNull()
         if (incoming == null) {
+            val err = incomingResult.exceptionOrNull()
+            val detail = err?.message?.replace('\n', ' ')?.trim()?.take(120)
+            val errorMessage = if (detail.isNullOrBlank()) {
+                "Invalid sync payload"
+            } else {
+                "Invalid sync payload: $detail"
+            }
+            _lastStatusMessage.value = errorMessage
             writeJsonResponse(
                 client,
                 400,
                 "Bad Request",
-                json.encodeToString(LanErrorResponse("Invalid sync payload"))
+                json.encodeToString(LanErrorResponse(errorMessage))
             )
             return
         }

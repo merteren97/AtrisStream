@@ -22,7 +22,7 @@ export function Sidebar() {
   const collapsed = useAppStore((s) => s.sidebarCollapsed);
   const navigate = useAppStore((s) => s.navigate);
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
-  const [appVersion, setAppVersion] = useState("0.2.2");
+  const [appVersion, setAppVersion] = useState("0.2.3");
 
   useEffect(() => {
     getVersion()

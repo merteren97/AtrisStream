@@ -20,7 +20,7 @@ export function TitleBar({
   const [appVersion, setAppVersion] = useState<string>(
     () =>
       (import.meta as unknown as { env?: { VITE_APP_VERSION?: string } }).env
-        ?.VITE_APP_VERSION ?? "0.2.2"
+        ?.VITE_APP_VERSION ?? "0.2.3"
   );
   const [isMaximized, setIsMaximized] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(

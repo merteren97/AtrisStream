@@ -79,6 +79,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
 
   // Toast & Match Sheet state
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [pendingItemId, setPendingItemId] = useState<string | null>(null);
   const [matchSheet, setMatchSheet] = useState<{
     item: AnimeScheduleItem;
     result: AddScheduleAnimeResult;
@@ -129,12 +130,16 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
         prefs.primaryAnimeSourceId ?? null,
         vars.forcePending ?? false
       ),
+    onMutate: (vars) => {
+      setPendingItemId(vars.item.id);
+    },
     onSuccess: (res, vars) => {
       queryClient.invalidateQueries({ queryKey: ["watchlist"] });
       queryClient.invalidateQueries({ queryKey: ["animeSeasonal"] });
       queryClient.invalidateQueries({ queryKey: ["animeWeekly"] });
 
-      if (res.status === "MATCHED" && res.matchedSourceId && res.matchedMediaId) {
+      const st = (res.status || "").toUpperCase();
+      if ((st === "MATCHED" || st === "LINKED") && res.matchedSourceId && res.matchedMediaId) {
         setMatchSheet(null);
         const msg = t.schedule.matchedToast
           .replace("{title}", res.matchedTitle || vars.item.title)
@@ -149,7 +154,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
             externalIds: vars.item.externalIds,
           },
         });
-      } else if (vars.forcePending) {
+      } else if (st === "SAVED_PENDING" || vars.forcePending) {
         setMatchSheet(null);
         setToast({
           message: t.schedule.pendingToast.replace("{title}", vars.item.title),
@@ -157,6 +162,9 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
       } else {
         setMatchSheet({ item: vars.item, result: res });
       }
+    },
+    onSettled: () => {
+      setPendingItemId(null);
     },
   });
 
@@ -272,6 +280,9 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
           mediaType: "ANIME",
         });
       }
+      return;
+    }
+    if (addMutation.isPending || linkCandidateMutation.isPending) {
       return;
     }
     addMutation.mutate({ item });
@@ -511,7 +522,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                 nowMs
               );
               const isAddingThis =
-                addMutation.isPending && addMutation.variables?.item.id === item.id;
+                addMutation.isPending && pendingItemId === item.id;
 
               return (
                 <div
@@ -582,7 +593,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                   <div className="mt-auto border-t border-white/[0.07] bg-[#0B0C10]/60 px-3 py-2">
                     <button
                       type="button"
-                      disabled={isAddingThis}
+                      disabled={addMutation.isPending || linkCandidateMutation.isPending}
                       onClick={(e) => {
                         e.stopPropagation();
                         handleCardAction(item);
@@ -699,7 +710,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                 {/* Right compact action */}
                 <button
                   type="button"
-                  disabled={isAddingThis}
+                  disabled={addMutation.isPending || linkCandidateMutation.isPending}
                   onClick={(e) => {
                     e.stopPropagation();
                     handleCardAction(item);

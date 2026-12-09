@@ -92,12 +92,18 @@ fn discover_tv_devices_blocking(timeout_ms: u64) -> Vec<DiscoveredDevice> {
                         .get_property_val_str("version")
                         .unwrap_or("0.1.0")
                         .to_string();
+                    let platform = info
+                        .get_property_val_str("platform")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
 
                     devices.push(DiscoveredDevice {
                         name,
                         host,
                         port,
                         version,
+                        platform,
                     });
                 }
             }
@@ -127,6 +133,56 @@ struct PairResponse {
     token: String,
     #[serde(default)]
     device_name: Option<String>,
+    #[serde(default)]
+    platform: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RemoteInfoProbe {
+    #[serde(default)]
+    platform: Option<String>,
+    #[serde(default)]
+    version_code: u64,
+    #[serde(default)]
+    package_id: Option<String>,
+}
+
+fn infer_platform_from_probe(probe: &RemoteInfoProbe) -> Option<String> {
+    if let Some(p) = probe
+        .platform
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(p.to_string());
+    }
+    if let Some(pkg) = probe
+        .package_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let lower = pkg.to_ascii_lowercase();
+        if lower.contains(".mobile") {
+            return Some("android".to_string());
+        }
+        if lower.contains("atrisstream") {
+            return Some("android_tv".to_string());
+        }
+    }
+    if probe.version_code > 0 {
+        return Some("android_tv".to_string());
+    }
+    None
+}
+
+fn fallback_device_name(host: &str, platform: Option<&str>) -> String {
+    match platform.map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("android" | "mobile" | "ios") => format!("Mobile ({host})"),
+        Some("windows" | "macos" | "linux" | "desktop") => format!("Desktop ({host})"),
+        _ => format!("Android TV ({host})"),
+    }
 }
 
 #[derive(Deserialize)]
@@ -168,18 +224,37 @@ pub async fn pair_tv_device(
     let parsed: PairResponse = resp
         .json()
         .await
-        .map_err(|e| format!("Invalid pairing response from TV: {e}"))?;
+        .map_err(|e| format!("Invalid pairing response from device: {e}"))?;
+
+    let mut platform = parsed
+        .platform
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if platform.is_none() {
+        let info_url = format!("http://{host}:{port}/api/v1/info");
+        if let Ok(info_resp) = client.get(&info_url).send().await {
+            if info_resp.status().is_success() {
+                if let Ok(probe) = info_resp.json::<RemoteInfoProbe>().await {
+                    platform = infer_platform_from_probe(&probe);
+                }
+            }
+        }
+    }
+
+    let name = parsed
+        .device_name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| fallback_device_name(host, platform.as_deref()));
 
     Ok(PairedDevice {
         id: Uuid::new_v4().to_string(),
-        name: parsed
-            .device_name
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| format!("Android TV ({host})")),
+        name,
         host: host.to_string(),
         port,
         token: parsed.token,
         last_synced_at: None,
+        platform,
     })
 }
 
@@ -204,19 +279,28 @@ pub async fn sync_with_device(
 
     let status = resp.status();
     if !status.is_success() {
-        let msg = resp
-            .json::<ApiErrorResponse>()
-            .await
+        let body = resp.text().await.unwrap_or_default();
+        let trimmed = body.trim();
+        let remote_msg = serde_json::from_str::<ApiErrorResponse>(trimmed)
             .ok()
             .and_then(|e| e.error)
-            .unwrap_or_else(|| format!("Sync failed with HTTP {status}"));
-        return Err(msg);
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| (!trimmed.is_empty()).then(|| trimmed.to_string()));
+        return Err(match remote_msg {
+            Some(msg) => format!(
+                "Sync failed ({} - HTTP {}): {}",
+                device.name,
+                status.as_u16(),
+                msg
+            ),
+            None => format!("Sync failed ({} - HTTP {})", device.name, status.as_u16()),
+        });
     }
 
     let remote_payload: SyncPayload = resp
         .json()
         .await
-        .map_err(|e| format!("Invalid sync payload from TV: {e}"))?;
+        .map_err(|e| format!("Invalid sync payload from {}: {e}", device.name))?;
 
     let summary = storage
         .merge_sync_payload(&remote_payload)

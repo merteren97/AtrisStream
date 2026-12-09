@@ -478,21 +478,27 @@ impl SourceManager {
                 {
                     if let Some(wl_item) = wl_by_canonical.get(&cm.canonical_id) {
                         item.is_in_watchlist = true;
-                        item.linked_source_id = Some(wl_item.source_id.clone());
-                        item.linked_media_id = Some(wl_item.media_id.clone());
+                        if wl_item.source_id != "schedule_pending" {
+                            item.linked_source_id = Some(wl_item.source_id.clone());
+                            item.linked_media_id = Some(wl_item.media_id.clone());
+                        }
                         continue;
                     }
                     if let (Some(ps), Some(pm)) = (cm.preferred_source_id, cm.preferred_media_id) {
-                        item.linked_source_id = Some(ps);
-                        item.linked_media_id = Some(pm);
+                        if ps != "schedule_pending" {
+                            item.linked_source_id = Some(ps);
+                            item.linked_media_id = Some(pm);
+                        }
                     }
                 }
             }
             if let Some(aid) = item.external_ids.anilist_id {
                 if let Some(wl_item) = wl_by_anilist.get(&aid) {
                     item.is_in_watchlist = true;
-                    item.linked_source_id = Some(wl_item.source_id.clone());
-                    item.linked_media_id = Some(wl_item.media_id.clone());
+                    if wl_item.source_id != "schedule_pending" {
+                        item.linked_source_id = Some(wl_item.source_id.clone());
+                        item.linked_media_id = Some(wl_item.media_id.clone());
+                    }
                 }
             }
         }
@@ -502,22 +508,29 @@ impl SourceManager {
         &self,
         item: AnimeScheduleItem,
         preferred_source_id: Option<String>,
+        force_pending: Option<bool>,
     ) -> Result<AddScheduleAnimeResult, SourceError> {
+        if force_pending == Some(true) {
+            return self.save_schedule_anime_pending(item);
+        }
+
         let prefs = self.storage.get_preferences().unwrap_or_default();
         let target_pref = preferred_source_id
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| prefs.primary_anime_source_id.clone());
 
-        // 1. Check if already linked to a canonical media entry with a preferred source
+        // 1. Check if already linked to a canonical media entry with a real preferred source
         if !item.external_ids.is_empty() {
             if let Ok(Some(cm)) = self
                 .storage
                 .get_canonical_media_by_external_ids(&item.external_ids, MediaType::ANIME)
             {
                 if let (Some(sid), Some(mid)) = (cm.preferred_source_id, cm.preferred_media_id) {
-                    return self
-                        .link_schedule_anime_candidate(item, sid, mid, Some(cm.primary_title))
-                        .await;
+                    if sid != "schedule_pending" {
+                        return self
+                            .link_schedule_anime_candidate(item, sid, mid, Some(cm.primary_title))
+                            .await;
+                    }
                 }
             }
         }
@@ -678,25 +691,141 @@ impl SourceManager {
             return Ok(res);
         }
 
-        if !candidates.is_empty() {
-            return Ok(AddScheduleAnimeResult {
-                status: "needs_selection".to_string(),
-                canonical_id: None,
-                matched_source_id: None,
-                matched_media_id: None,
-                matched_source_name: None,
-                matched_title: None,
-                candidates,
-            });
-        }
-
         Ok(AddScheduleAnimeResult {
-            status: "no_match".to_string(),
+            status: "NEEDS_SELECTION".to_string(),
             canonical_id: None,
             matched_source_id: None,
             matched_media_id: None,
             matched_source_name: None,
             matched_title: None,
+            candidates,
+        })
+    }
+
+    fn save_schedule_anime_pending(
+        &self,
+        item: AnimeScheduleItem,
+    ) -> Result<AddScheduleAnimeResult, SourceError> {
+        let mut all_alts = item.alt_titles.clone();
+        for t in [
+            item.english_title.as_deref(),
+            item.romaji_title.as_deref(),
+            item.native_title.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !all_alts.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                all_alts.push(t.to_string());
+            }
+        }
+
+        let ext = if item.external_ids.is_empty() {
+            None
+        } else {
+            Some(&item.external_ids)
+        };
+
+        // If a canonical watchlist entry already exists, never duplicate or downgrade it
+        if let Some(ext_ids) = ext {
+            if let Ok(Some(cm)) = self
+                .storage
+                .get_canonical_media_by_external_ids(ext_ids, MediaType::ANIME)
+            {
+                if let Ok(Some(existing_wl)) = self
+                    .storage
+                    .get_watchlist_item_by_canonical_id(&cm.canonical_id)
+                {
+                    let source_name = self
+                        .storage
+                        .get_source_by_id(&existing_wl.source_id)?
+                        .map(|s| s.name);
+                    return Ok(AddScheduleAnimeResult {
+                        status: "SAVED_PENDING".to_string(),
+                        canonical_id: Some(cm.canonical_id),
+                        matched_source_id: Some(existing_wl.source_id),
+                        matched_media_id: Some(existing_wl.media_id),
+                        matched_source_name: source_name,
+                        matched_title: Some(existing_wl.title),
+                        candidates: Vec::new(),
+                    });
+                }
+            }
+        }
+
+        let pending_media_id = item
+            .external_ids
+            .anilist_id
+            .map(|id| format!("anilist:{id}"))
+            .unwrap_or_else(|| item.id.clone());
+
+        let cm = self.storage.ensure_canonical_link(
+            "schedule_pending",
+            &pending_media_id,
+            MediaType::ANIME,
+            &item.title,
+            item.poster_url.as_deref(),
+            item.season_year,
+            ext,
+            &all_alts,
+            "schedule_pending",
+        )?;
+
+        if let Ok(Some(existing_wl)) = self
+            .storage
+            .get_watchlist_item_by_canonical_id(&cm.canonical_id)
+        {
+            let source_name = self
+                .storage
+                .get_source_by_id(&existing_wl.source_id)?
+                .map(|s| s.name);
+            return Ok(AddScheduleAnimeResult {
+                status: "SAVED_PENDING".to_string(),
+                canonical_id: Some(cm.canonical_id),
+                matched_source_id: Some(existing_wl.source_id),
+                matched_media_id: Some(existing_wl.media_id),
+                matched_source_name: source_name,
+                matched_title: Some(existing_wl.title),
+                candidates: Vec::new(),
+            });
+        }
+
+        let wl_item = WatchlistItem {
+            media_id: pending_media_id.clone(),
+            source_id: "schedule_pending".to_string(),
+            r#type: MediaType::ANIME,
+            title: item.title.clone(),
+            poster_url: item.poster_url.clone(),
+            year: item.season_year,
+            rating: item.rating,
+            added_at: now_ms(),
+            last_watched_season: None,
+            last_watched_episode: None,
+            known_episode_count: 0,
+            latest_available_season: None,
+            latest_available_episode: None,
+            latest_episode_count: 0,
+            has_new_episode: false,
+            unwatched_ahead_count: 0,
+            last_checked_at: 0,
+            canonical_id: Some(cm.canonical_id.clone()),
+            external_ids: if item.external_ids.is_empty() {
+                None
+            } else {
+                Some(item.external_ids.clone())
+            },
+            next_airing_at: item.next_airing_at,
+            next_airing_episode: item.next_airing_episode,
+        };
+        self.storage.upsert_watchlist_item(&wl_item)?;
+
+        Ok(AddScheduleAnimeResult {
+            status: "SAVED_PENDING".to_string(),
+            canonical_id: Some(cm.canonical_id),
+            matched_source_id: Some("schedule_pending".to_string()),
+            matched_media_id: Some(pending_media_id),
+            matched_source_name: None,
+            matched_title: Some(item.title),
             candidates: Vec::new(),
         })
     }
@@ -744,9 +873,28 @@ impl SourceManager {
         )?;
 
         let now = now_ms();
-        let existing = self.storage.get_watchlist_item(&source_id, &media_id)?;
+        let existing = match self.storage.get_watchlist_item(&source_id, &media_id)? {
+            Some(ex) => Some(ex),
+            None => self
+                .storage
+                .get_watchlist_item_by_canonical_id(&cm.canonical_id)?,
+        };
         let wl_item = match existing {
             Some(mut ex) => {
+                ex.source_id = source_id.clone();
+                ex.media_id = media_id.clone();
+                if !title_for_link.trim().is_empty() {
+                    ex.title = title_for_link.clone();
+                }
+                if ex.poster_url.is_none() {
+                    ex.poster_url = item.poster_url.clone();
+                }
+                if ex.year.is_none() {
+                    ex.year = item.season_year;
+                }
+                if ex.rating.is_none() {
+                    ex.rating = item.rating;
+                }
                 ex.canonical_id = Some(cm.canonical_id.clone());
                 if ex.external_ids.is_none() && !item.external_ids.is_empty() {
                     ex.external_ids = Some(item.external_ids.clone());
@@ -793,7 +941,7 @@ impl SourceManager {
             .map(|s| s.name);
 
         Ok(AddScheduleAnimeResult {
-            status: "linked".to_string(),
+            status: "MATCHED".to_string(),
             canonical_id: Some(cm.canonical_id),
             matched_source_id: Some(source_id),
             matched_media_id: Some(media_id),

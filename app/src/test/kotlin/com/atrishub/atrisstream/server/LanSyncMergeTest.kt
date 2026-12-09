@@ -350,4 +350,102 @@ class LanSyncMergeTest {
         assertEquals(1, outcome.toUpsert.size)
         assertEquals("New Name", outcome.merged.first().name)
     }
+
+    @Test
+    fun mergeWatchlist_deduplicatesByCanonicalIdAndPrefersNonPending() {
+        val local = listOf(
+            WatchlistItem(
+                mediaId = "anilist_12345",
+                sourceId = "schedule_pending",
+                type = MediaType.ANIME,
+                title = "Frieren",
+                addedAt = 1_000L,
+                canonicalId = "canon_frieren",
+                lastCheckedAt = 50_000L
+            )
+        )
+        val incoming = listOf(
+            WatchlistItem(
+                mediaId = "frieren-slug",
+                sourceId = "builtin_reanime",
+                type = MediaType.ANIME,
+                title = "Frieren",
+                addedAt = 5_000L,
+                canonicalId = "canon_frieren",
+                lastCheckedAt = 2_000L
+            )
+        )
+
+        val outcome = LanSyncMerger.mergeWatchlist(local, incoming)
+
+        assertEquals(1, outcome.merged.size)
+        assertEquals(1, outcome.toUpsert.size)
+        val winner = outcome.merged.single()
+        assertEquals("builtin_reanime", winner.sourceId)
+        assertEquals("frieren-slug", winner.mediaId)
+        assertEquals(1_000L, winner.addedAt)
+        assertEquals("canon_frieren", winner.canonicalId)
+    }
+
+    @Test
+    fun mergeWatchlist_deduplicatesByCanonicalIdAndRejectsIncomingPendingOverLocalLinked() {
+        val local = listOf(
+            WatchlistItem(
+                mediaId = "frieren-slug",
+                sourceId = "builtin_reanime",
+                type = MediaType.ANIME,
+                title = "Frieren",
+                addedAt = 1_000L,
+                canonicalId = "canon_frieren",
+                lastCheckedAt = 2_000L
+            )
+        )
+        val incoming = listOf(
+            WatchlistItem(
+                mediaId = "anilist_12345",
+                sourceId = "schedule_pending",
+                type = MediaType.ANIME,
+                title = "Frieren",
+                addedAt = 99_000L,
+                canonicalId = "canon_frieren",
+                lastCheckedAt = 99_000L
+            )
+        )
+
+        val outcome = LanSyncMerger.mergeWatchlist(local, incoming)
+
+        assertTrue(outcome.toUpsert.isEmpty())
+        assertEquals(1, outcome.merged.size)
+        assertEquals("builtin_reanime", outcome.merged.single().sourceId)
+    }
+
+    @Test
+    fun lanPasteServerJson_coercesNullsAndIgnoresUnknownKeys() {
+        val server = LanPasteServer()
+        val rawPayload = """
+            {
+              "unknownFutureField": 123,
+              "watchlist": [
+                {
+                  "mediaId": "m1",
+                  "sourceId": "builtin_reanime",
+                  "type": "ANIME",
+                  "title": "Dandadan",
+                  "addedAt": null,
+                  "knownEpisodeCount": null,
+                  "extraWireFlag": true
+                }
+              ],
+              "sources": [],
+              "watchProgress": []
+            }
+        """.trimIndent()
+
+        val decoded = server.json.decodeFromString<SyncPayload>(rawPayload)
+        assertEquals(1, decoded.watchlist.size)
+        assertEquals("m1", decoded.watchlist.first().mediaId)
+        assertEquals(0L, decoded.watchlist.first().addedAt)
+        assertEquals("android_tv", PairResponse(token = "t", deviceName = "TV").platform)
+        assertEquals("android_tv", LanInfoResponse("AtrisStream", "0.2.3", "TV", 1).platform)
+    }
 }

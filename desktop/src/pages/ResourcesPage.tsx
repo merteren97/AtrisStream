@@ -15,6 +15,7 @@ import {
   HardDriveDownload,
   Layers,
   Loader2,
+  Monitor,
   Plus,
   Radio,
   RefreshCw,
@@ -29,6 +30,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { usePreferences } from "../hooks/usePreferences";
+import { getDevicePlatformInfo } from "../lib/devicePlatform";
 import { api } from "../lib/tauri";
 import { useAppStore } from "../store/appStore";
 import type {
@@ -156,8 +158,15 @@ export function ResourcesPage() {
   const [host, setHost] = useState("");
   const [port, setPort] = useState("8787");
   const [pin, setPin] = useState("");
-  const [tvStatus, setTvStatus] = useState<string | null>(null);
+  const [tvStatus, setTvStatus] = useState<{
+    kind: "info" | "success" | "error";
+    message: string;
+  } | null>(null);
   const [syncSummary, setSyncSummary] = useState<SyncSummary | null>(null);
+  const [syncingDeviceId, setSyncingDeviceId] = useState<string | null>(null);
+  const [deviceOutcomes, setDeviceOutcomes] = useState<
+    Record<string, { ok: boolean; summary?: SyncSummary | null; error?: string | null }>
+  >({});
   const [sendUrl, setSendUrl] = useState("");
   const [pinCopied, setPinCopied] = useState(false);
   const [backupInput, setBackupInput] = useState("");
@@ -402,13 +411,15 @@ export function ResourcesPage() {
         setHost(devices[0].host);
         setPort(String(devices[0].port));
       }
-      setTvStatus(
-        devices.length > 0
-          ? `${devices.length} cihaz bulundu`
-          : "Ağda TV bulunamadı"
-      );
+      setTvStatus({
+        kind: devices.length > 0 ? "success" : "info",
+        message:
+          devices.length > 0
+            ? `${devices.length} cihaz bulundu`
+            : "Ağda cihaz bulunamadı",
+      });
     },
-    onError: (err) => setTvStatus(String(err)),
+    onError: (err) => setTvStatus({ kind: "error", message: String(err) }),
   });
 
   const pairMutation = useMutation({
@@ -416,27 +427,54 @@ export function ResourcesPage() {
       api.pairTvDevice(host.trim(), Number(port) || 8787, pin.trim()),
     onSuccess: (dev) => {
       setPin("");
-      setTvStatus(`${dev.name} eşleştirildi!`);
+      setTvStatus({ kind: "success", message: `${dev.name} eşleştirildi!` });
       queryClient.invalidateQueries({ queryKey: ["pairedDevices"] });
     },
-    onError: (err) => setTvStatus(String(err)),
+    onError: (err) => setTvStatus({ kind: "error", message: String(err) }),
   });
 
   const syncMutation = useMutation({
     mutationFn: (deviceId: string) => api.syncWithTv(deviceId),
-    onSuccess: (summary) => {
+    onMutate: (deviceId) => {
+      setSyncingDeviceId(deviceId);
+    },
+    onSuccess: (summary, deviceId) => {
       setSyncSummary(summary);
+      setTvStatus(null);
+      setDeviceOutcomes((prev) => ({
+        ...prev,
+        [deviceId]: { ok: true, summary },
+      }));
       queryClient.invalidateQueries({ queryKey: ["pairedDevices"] });
       queryClient.invalidateQueries({ queryKey: ["sources"] });
       queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
       queryClient.invalidateQueries({ queryKey: ["watchlist"] });
     },
-    onError: (err) => setTvStatus(String(err)),
+    onError: (err, deviceId) => {
+      setDeviceOutcomes((prev) => ({
+        ...prev,
+        [deviceId]: { ok: false, error: String(err) },
+      }));
+    },
+    onSettled: () => {
+      setSyncingDeviceId(null);
+    },
   });
 
   const syncAllMutation = useMutation({
     mutationFn: api.syncAllPairedDevices,
     onSuccess: (outcomes) => {
+      setDeviceOutcomes((prev) => {
+        const next = { ...prev };
+        for (const o of outcomes) {
+          next[o.deviceId] = {
+            ok: o.ok,
+            summary: o.summary,
+            error: o.error,
+          };
+        }
+        return next;
+      });
       const okOutcomes = outcomes.filter((o) => o.ok && o.summary);
       if (okOutcomes.length > 0) {
         const total = okOutcomes.reduce<SyncSummary>(
@@ -455,16 +493,9 @@ export function ResourcesPage() {
         queryClient.invalidateQueries({ queryKey: ["watchlist"] });
         queryClient.invalidateQueries({ queryKey: ["sourceRepositories"] });
       }
-      const failed = outcomes.filter((o) => !o.ok);
-      if (failed.length > 0) {
-        setTvStatus(
-          failed.map((f) => `${f.deviceName}: ${f.error ?? "error"}`).join(" · ")
-        );
-      } else {
-        setTvStatus(null);
-      }
+      setTvStatus(null);
     },
-    onError: (err) => setTvStatus(String(err)),
+    onError: (err) => setTvStatus({ kind: "error", message: String(err) }),
   });
 
   const regeneratePinMutation = useMutation({
@@ -472,7 +503,7 @@ export function ResourcesPage() {
     onSuccess: (info) => {
       queryClient.setQueryData(["syncServerInfo"], info);
     },
-    onError: (err) => setTvStatus(String(err)),
+    onError: (err) => setTvStatus({ kind: "error", message: String(err) }),
   });
 
   const importBackupMutation = useMutation({
@@ -532,10 +563,37 @@ export function ResourcesPage() {
       ),
     onSuccess: (msg) => {
       setSendUrl("");
-      setTvStatus(msg || "URL TV'ye gönderildi!");
+      setTvStatus({
+        kind: "success",
+        message: msg || "URL hedef cihaza gönderildi!",
+      });
     },
-    onError: (err) => setTvStatus(String(err)),
+    onError: (err) => setTvStatus({ kind: "error", message: String(err) }),
   });
+
+  const devicePlatformLabels = useMemo(
+    () => ({
+      tv: t.resources.deviceTypeTv,
+      mobile: t.resources.deviceTypeMobile,
+      desktop: t.resources.deviceTypeDesktop,
+    }),
+    [t.resources.deviceTypeTv, t.resources.deviceTypeMobile, t.resources.deviceTypeDesktop]
+  );
+
+  const sendUrlTargetLabel = useMemo(() => {
+    const trimmedHost = host.trim();
+    if (trimmedHost) {
+      const matched =
+        pairedDevices.find((d) => d.host === trimmedHost) ||
+        discovered.find((d) => d.host === trimmedHost);
+      const targetPort = Number(port) || matched?.port || 8787;
+      return matched ? `${matched.name} (${trimmedHost}:${targetPort})` : `${trimmedHost}:${targetPort}`;
+    }
+    if (pairedDevices[0]) {
+      return `${pairedDevices[0].name} (${pairedDevices[0].host}:${pairedDevices[0].port})`;
+    }
+    return null;
+  }, [host, port, pairedDevices, discovered]);
 
   const filteredInstalledSources = useMemo(
     () =>
@@ -1560,25 +1618,42 @@ export function ResourcesPage() {
               </button>
             </div>
 
-          {/* Discovered TVs */}
+          {/* Discovered Devices */}
           {discovered.length > 0 && (
             <div className="flex flex-wrap gap-2">
-              {discovered.map((dev) => (
-                <button
-                  key={`${dev.host}:${dev.port}`}
-                  type="button"
-                  onClick={() => {
-                    setHost(dev.host);
-                    setPort(String(dev.port));
-                  }}
-                  className="btn-obsidian-glass flex items-center gap-2 px-3 py-2 text-xs"
-                >
-                  <Tv className="h-3.5 w-3.5 text-[#38BDF8]" />
-                  <span>
-                    {dev.name} ({dev.host}:{dev.port})
-                  </span>
-                </button>
-              ))}
+              {discovered.map((dev) => {
+                const platformInfo = getDevicePlatformInfo(
+                  dev.platform,
+                  dev.name,
+                  devicePlatformLabels
+                );
+                const DeviceIcon =
+                  platformInfo.kind === "tv"
+                    ? Tv
+                    : platformInfo.kind === "mobile"
+                      ? Smartphone
+                      : Monitor;
+                return (
+                  <button
+                    key={`${dev.host}:${dev.port}`}
+                    type="button"
+                    onClick={() => {
+                      setHost(dev.host);
+                      setPort(String(dev.port));
+                    }}
+                    className="btn-obsidian-glass flex items-center gap-2 px-3 py-2 text-xs"
+                  >
+                    <DeviceIcon className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" />
+                    <span className="font-medium text-[#F8FAFC]">{dev.name}</span>
+                    <span className="rounded-md border border-white/[0.11] bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-semibold text-[#CBD5E1]">
+                      {platformInfo.badge}
+                    </span>
+                    <span className="text-[#8B95A7]">
+                      ({dev.host}:{dev.port})
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           )}
 
@@ -1660,59 +1735,115 @@ export function ResourcesPage() {
               </p>
             ) : (
               <div className="space-y-2">
-                {pairedDevices.map((dev) => (
-                  <div
-                    key={dev.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#171A21] p-3.5"
-                  >
-                    <div>
-                      <p className="text-sm font-semibold text-[#F8FAFC]">
-                        {dev.name}
-                      </p>
-                      <p className="text-xs text-[#8B95A7]">
-                        {dev.host}:{dev.port} · {t.resources.lastSynced}{" "}
-                        {dev.lastSyncedAt
-                          ? formatTimestamp(dev.lastSyncedAt)
-                          : t.resources.never}
-                      </p>
+                {pairedDevices.map((dev) => {
+                  const platformInfo = getDevicePlatformInfo(
+                    dev.platform,
+                    dev.name,
+                    devicePlatformLabels
+                  );
+                  const DeviceIcon =
+                    platformInfo.kind === "tv"
+                      ? Tv
+                      : platformInfo.kind === "mobile"
+                        ? Smartphone
+                        : Monitor;
+                  const outcome = deviceOutcomes[dev.id];
+                  const isThisSyncing =
+                    syncAllMutation.isPending ||
+                    (syncMutation.isPending && syncingDeviceId === dev.id);
+                  return (
+                    <div
+                      key={dev.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#171A21] p-3.5"
+                    >
+                      <div className="flex min-w-0 flex-1 items-start gap-3">
+                        <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/[0.09] bg-[#111318] text-[#38BDF8]">
+                          <DeviceIcon className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-semibold text-[#F8FAFC]">
+                              {dev.name}
+                            </p>
+                            <span className="inline-flex items-center rounded-md border border-white/[0.11] bg-white/[0.055] px-2 py-0.5 text-[10px] font-semibold text-[#CBD5E1]">
+                              {platformInfo.badge}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#8B95A7]">
+                            {dev.host}:{dev.port} · {t.resources.lastSynced}{" "}
+                            {dev.lastSyncedAt
+                              ? formatTimestamp(dev.lastSyncedAt)
+                              : t.resources.never}
+                          </p>
+                          {outcome && (
+                            <div className="pt-0.5">
+                              {outcome.ok ? (
+                                <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/[0.28] bg-emerald-400/[0.12] px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                                  <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-400" />
+                                  <span>
+                                    {t.resources.syncResult}
+                                    {outcome.summary
+                                      ? ` · ↑${outcome.summary.pushedSources} ↓${outcome.summary.pulledSources} · ⏱${outcome.summary.mergedProgress} · ★${outcome.summary.mergedWatchlist}`
+                                      : ""}
+                                  </span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/12 px-2.5 py-0.5 text-[11px] font-medium text-rose-300">
+                                  <XCircle className="h-3 w-3 shrink-0 text-rose-400" />
+                                  <span className="break-all">
+                                    {outcome.error || t.common.error}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => syncMutation.mutate(dev.id)}
+                          disabled={syncMutation.isPending || syncAllMutation.isPending}
+                          className="btn-obsidian-primary flex items-center gap-1.5 px-3.5 py-2 text-xs"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${
+                              isThisSyncing ? "animate-spin" : ""
+                            }`}
+                          />
+                          <span>
+                            {isThisSyncing
+                              ? t.resources.syncing
+                              : t.resources.syncNow}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeDeviceMutation.mutate(dev.id)}
+                          className="rounded-[10px] border border-white/[0.08] bg-[#111318] p-2 text-rose-400 hover:bg-rose-500/15"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => syncMutation.mutate(dev.id)}
-                        disabled={syncMutation.isPending}
-                        className="btn-obsidian-primary flex items-center gap-1.5 px-3.5 py-2 text-xs"
-                      >
-                        <RefreshCw
-                          className={`h-3.5 w-3.5 ${
-                            syncMutation.isPending ? "animate-spin" : ""
-                          }`}
-                        />
-                        <span>
-                          {syncMutation.isPending
-                            ? t.resources.syncing
-                            : t.resources.syncNow}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => removeDeviceMutation.mutate(dev.id)}
-                        className="rounded-[10px] border border-white/[0.08] bg-[#111318] p-2 text-rose-400 hover:bg-rose-500/15"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
 
-          {/* Send Source URL to TV */}
+          {/* Send Source URL to TV / Device */}
           <div className="space-y-2 border-t border-white/[0.08] pt-4">
-            <p className="text-xs font-medium text-[#8B95A7]">
-              {t.resources.sendUrlTitle}
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-medium text-[#8B95A7]">
+                {t.resources.sendUrlTitle}
+              </p>
+              {sendUrlTargetLabel && (
+                <span className="rounded-md border border-white/[0.08] bg-[#0B0C10] px-2 py-0.5 text-[11px] font-medium text-[#CBD5E1]">
+                  {sendUrlTargetLabel}
+                </span>
+              )}
+            </div>
             <div className="flex gap-2">
               <input
                 type="url"
@@ -1739,7 +1870,24 @@ export function ResourcesPage() {
 
           {/* Status / SyncSummary Feedback */}
           {tvStatus && (
-            <p className="text-xs font-medium text-[#38BDF8]">{tvStatus}</p>
+            <div
+              className={`flex items-start gap-2 rounded-xl border p-3 text-xs font-medium ${
+                tvStatus.kind === "error"
+                  ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                  : tvStatus.kind === "success"
+                    ? "border-emerald-400/[0.28] bg-emerald-400/[0.12] text-emerald-300"
+                    : "border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.10] text-[#E0F2FE]"
+              }`}
+            >
+              {tvStatus.kind === "error" ? (
+                <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+              ) : tvStatus.kind === "success" ? (
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+              ) : (
+                <Radio className="mt-0.5 h-4 w-4 shrink-0 text-[#38BDF8]" />
+              )}
+              <span>{tvStatus.message}</span>
+            </div>
           )}
           {syncSummary && (
             <div className="rounded-xl border border-emerald-400/[0.28] bg-emerald-400/[0.12] p-3 text-xs text-emerald-300">

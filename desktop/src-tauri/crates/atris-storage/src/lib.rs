@@ -133,7 +133,14 @@ impl AtrisStorage {
                 host TEXT NOT NULL,
                 port INTEGER NOT NULL,
                 token TEXT NOT NULL,
-                last_synced_at INTEGER
+                last_synced_at INTEGER,
+                platform TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_server_tokens (
+                token TEXT PRIMARY KEY,
+                peer_name TEXT,
+                created_at INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS source_repositories (
@@ -193,6 +200,19 @@ impl AtrisStorage {
                 fetched_at INTEGER NOT NULL
             );",
         )?;
+
+        // Safely migrate existing paired_devices tables missing platform.
+        let mut existing_pd_cols = HashSet::new();
+        {
+            let mut stmt = conn.prepare("PRAGMA table_info(paired_devices)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            for col in rows {
+                existing_pd_cols.insert(col?);
+            }
+        }
+        if !existing_pd_cols.contains("platform") {
+            conn.execute("ALTER TABLE paired_devices ADD COLUMN platform TEXT", [])?;
+        }
 
         // Safely migrate existing watch_progress tables missing canonical_id.
         let mut existing_wp_cols = HashSet::new();
@@ -318,6 +338,9 @@ impl AtrisStorage {
                 [],
             )?;
         }
+
+        // Idempotent cleanup: deduplicate any existing watchlist rows sharing the same canonical_id.
+        deduplicate_watchlist_by_canonical_id_conn(&conn)?;
 
         Ok(())
     }
@@ -870,67 +893,66 @@ impl AtrisStorage {
             Some(cid) => Some(cid.to_string()),
             None => self.resolve_canonical_id(&item.source_id, &item.media_id)?,
         };
-        let external_ids_json = match item.external_ids.as_ref() {
-            Some(ext) if !ext.is_empty() => Some(serde_json::to_string(ext)?),
-            _ => None,
-        };
         let conn = self.lock()?;
         let key_id = format!("{}:{}", item.source_id, item.media_id);
-        conn.execute(
-            "INSERT INTO watchlist
-             (key_id, media_id, source_id, type, title, poster_url, year, rating, added_at,
-              last_watched_season, last_watched_episode, known_episode_count,
-              latest_available_season, latest_available_episode, latest_episode_count,
-              has_new_episode, unwatched_ahead_count, last_checked_at,
-              canonical_id, external_ids_json, next_airing_at, next_airing_episode)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
-             ON CONFLICT(key_id) DO UPDATE SET
-              media_id = excluded.media_id,
-              source_id = excluded.source_id,
-              type = excluded.type,
-              title = excluded.title,
-              poster_url = excluded.poster_url,
-              year = excluded.year,
-              rating = excluded.rating,
-              added_at = excluded.added_at,
-              last_watched_season = excluded.last_watched_season,
-              last_watched_episode = excluded.last_watched_episode,
-              known_episode_count = excluded.known_episode_count,
-              latest_available_season = excluded.latest_available_season,
-              latest_available_episode = excluded.latest_available_episode,
-              latest_episode_count = excluded.latest_episode_count,
-              has_new_episode = excluded.has_new_episode,
-              unwatched_ahead_count = excluded.unwatched_ahead_count,
-              last_checked_at = excluded.last_checked_at,
-              canonical_id = COALESCE(excluded.canonical_id, watchlist.canonical_id),
-              external_ids_json = COALESCE(excluded.external_ids_json, watchlist.external_ids_json),
-              next_airing_at = COALESCE(excluded.next_airing_at, watchlist.next_airing_at),
-              next_airing_episode = COALESCE(excluded.next_airing_episode, watchlist.next_airing_episode)",
-            params![
-                key_id,
-                item.media_id,
-                item.source_id,
-                media_type_to_str(item.r#type),
-                item.title,
-                item.poster_url,
-                item.year,
-                item.rating,
-                item.added_at,
-                item.last_watched_season,
-                item.last_watched_episode,
-                item.known_episode_count,
-                item.latest_available_season,
-                item.latest_available_episode,
-                item.latest_episode_count,
-                if item.has_new_episode { 1 } else { 0 },
-                item.unwatched_ahead_count,
-                item.last_checked_at,
-                resolved_canonical_id,
-                external_ids_json,
-                item.next_airing_at,
-                item.next_airing_episode,
-            ],
-        )?;
+        let mut merged = item.clone();
+        merged.canonical_id = resolved_canonical_id.clone();
+
+        if let Some(ref cid) = resolved_canonical_id {
+            let mut stmt = conn.prepare(
+                "SELECT media_id, source_id, type, title, poster_url, year, rating, added_at,
+                        last_watched_season, last_watched_episode, known_episode_count,
+                        latest_available_season, latest_available_episode, latest_episode_count,
+                        has_new_episode, unwatched_ahead_count, last_checked_at,
+                        canonical_id, external_ids_json, next_airing_at, next_airing_episode
+                 FROM watchlist
+                 WHERE canonical_id = ?1 AND key_id != ?2
+                 ORDER BY CASE WHEN source_id = 'schedule_pending' THEN 1 ELSE 0 END ASC,
+                          last_checked_at DESC,
+                          added_at DESC",
+            )?;
+            let others: Vec<WatchlistItem> = stmt
+                .query_map(params![cid, key_id], map_watchlist_row)?
+                .filter_map(Result::ok)
+                .collect();
+            drop(stmt);
+
+            if !others.is_empty() {
+                // Never downgrade a real linked watchlist item to schedule_pending
+                if merged.source_id == "schedule_pending" {
+                    if let Some(real_existing) =
+                        others.iter().find(|o| o.source_id != "schedule_pending")
+                    {
+                        let mut updated_real = real_existing.clone();
+                        if updated_real.external_ids.is_none() && merged.external_ids.is_some() {
+                            updated_real.external_ids = merged.external_ids.clone();
+                        }
+                        if updated_real.next_airing_at.is_none() && merged.next_airing_at.is_some() {
+                            updated_real.next_airing_at = merged.next_airing_at;
+                            updated_real.next_airing_episode = merged.next_airing_episode;
+                        }
+                        let real_key =
+                            format!("{}:{}", updated_real.source_id, updated_real.media_id);
+                        conn.execute(
+                            "DELETE FROM watchlist WHERE canonical_id = ?1 AND key_id != ?2",
+                            params![cid, real_key],
+                        )?;
+                        upsert_watchlist_row_conn(&conn, &updated_real)?;
+                        return Ok(());
+                    }
+                }
+
+                for old in &others {
+                    merge_watchlist_metadata_into(&mut merged, old);
+                }
+                conn.execute(
+                    "DELETE FROM watchlist WHERE canonical_id = ?1 AND key_id != ?2",
+                    params![cid, key_id],
+                )?;
+            }
+        }
+
+        upsert_watchlist_row_conn(&conn, &merged)?;
         Ok(())
     }
 
@@ -1011,13 +1033,40 @@ impl AtrisStorage {
     }
 
     // -------------------------------------------------------------------------
-    // Paired Devices
+    // Paired Devices & Sync Server Tokens
     // -------------------------------------------------------------------------
+
+    pub fn add_sync_server_token(
+        &self,
+        token: &str,
+        peer_name: Option<&str>,
+    ) -> Result<(), StorageError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT OR REPLACE INTO sync_server_tokens (token, peer_name, created_at)
+             VALUES (?1, ?2, ?3)",
+            params![token, peer_name, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_sync_server_tokens(&self) -> Result<Vec<String>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT token FROM sync_server_tokens ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
 
     pub fn get_paired_devices(&self) -> Result<Vec<PairedDevice>, StorageError> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
-            "SELECT id, name, host, port, token, last_synced_at
+            "SELECT id, name, host, port, token, last_synced_at, platform
              FROM paired_devices
              ORDER BY name ASC",
         )?;
@@ -1031,9 +1080,14 @@ impl AtrisStorage {
 
     pub fn upsert_paired_device(&self, dev: &PairedDevice) -> Result<(), StorageError> {
         let conn = self.lock()?;
+        // Deduplicate by (host, port) so re-pairing the same phone/TV never leaves stale duplicate rows.
         conn.execute(
-            "INSERT OR REPLACE INTO paired_devices (id, name, host, port, token, last_synced_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "DELETE FROM paired_devices WHERE host = ?1 AND port = ?2 AND id != ?3",
+            params![dev.host, dev.port as i64, dev.id],
+        )?;
+        conn.execute(
+            "INSERT OR REPLACE INTO paired_devices (id, name, host, port, token, last_synced_at, platform)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 dev.id,
                 dev.name,
@@ -1041,6 +1095,7 @@ impl AtrisStorage {
                 dev.port as i64,
                 dev.token,
                 dev.last_synced_at,
+                dev.platform,
             ],
         )?;
         Ok(())
@@ -1055,7 +1110,7 @@ impl AtrisStorage {
     pub fn get_paired_device(&self, id: &str) -> Result<Option<PairedDevice>, StorageError> {
         let conn = self.lock()?;
         conn.query_row(
-            "SELECT id, name, host, port, token, last_synced_at
+            "SELECT id, name, host, port, token, last_synced_at, platform
              FROM paired_devices WHERE id = ?1 LIMIT 1",
             params![id],
             map_paired_device_row,
@@ -1644,6 +1699,12 @@ impl AtrisStorage {
                 self.upsert_watchlist_item(&incoming)?;
                 summary.merged_watchlist += 1;
             }
+        }
+
+        // Idempotent cleanup pass in case sync brought in canonical duplicates
+        {
+            let conn = self.lock()?;
+            deduplicate_watchlist_by_canonical_id_conn(&conn)?;
         }
 
         Ok(summary)
@@ -2274,7 +2335,10 @@ fn ensure_canonical_link_conn(
         merge_external_ids_into_canonical(&mut base, ext);
     }
     merge_alt_titles(&mut base.alt_titles, alt_titles);
-    if base.preferred_source_id.is_none() {
+    if base.preferred_source_id.is_none()
+        || (base.preferred_source_id.as_deref() == Some("schedule_pending")
+            && source_id != "schedule_pending")
+    {
         base.preferred_source_id = Some(source_id.to_string());
         base.preferred_media_id = Some(media_id.to_string());
     }
@@ -2319,6 +2383,170 @@ fn ensure_canonical_link_conn(
     Ok(get_canonical_media_by_id_conn(conn, &target_cid)?.unwrap_or(base))
 }
 
+fn merge_watchlist_metadata_into(target: &mut WatchlistItem, other: &WatchlistItem) {
+    if other.added_at > 0 && (target.added_at <= 0 || other.added_at < target.added_at) {
+        target.added_at = other.added_at;
+    }
+    let other_ep = other
+        .last_watched_episode
+        .map(|e| (other.last_watched_season.unwrap_or(1), e));
+    let target_ep = target
+        .last_watched_episode
+        .map(|e| (target.last_watched_season.unwrap_or(1), e));
+    if other_ep.is_some() && other_ep > target_ep {
+        target.last_watched_season = other.last_watched_season;
+        target.last_watched_episode = other.last_watched_episode;
+    }
+    if target.known_episode_count == 0 && other.known_episode_count > 0 {
+        target.known_episode_count = other.known_episode_count;
+    }
+    if target.latest_available_episode.is_none() && other.latest_available_episode.is_some() {
+        target.latest_available_season = other.latest_available_season;
+        target.latest_available_episode = other.latest_available_episode;
+        target.latest_episode_count = other.latest_episode_count;
+        target.has_new_episode = other.has_new_episode;
+        target.unwatched_ahead_count = other.unwatched_ahead_count;
+    }
+    if target.poster_url.is_none() {
+        target.poster_url = other.poster_url.clone();
+    }
+    if target.year.is_none() {
+        target.year = other.year;
+    }
+    if target.rating.is_none() {
+        target.rating = other.rating;
+    }
+    if target.external_ids.is_none() {
+        target.external_ids = other.external_ids.clone();
+    }
+    if target.next_airing_at.is_none() && other.next_airing_at.is_some() {
+        target.next_airing_at = other.next_airing_at;
+        target.next_airing_episode = other.next_airing_episode;
+    }
+}
+
+fn upsert_watchlist_row_conn(conn: &Connection, item: &WatchlistItem) -> Result<(), StorageError> {
+    let external_ids_json = match item.external_ids.as_ref() {
+        Some(ext) if !ext.is_empty() => Some(serde_json::to_string(ext)?),
+        _ => None,
+    };
+    let key_id = format!("{}:{}", item.source_id, item.media_id);
+    conn.execute(
+        "INSERT INTO watchlist
+         (key_id, media_id, source_id, type, title, poster_url, year, rating, added_at,
+          last_watched_season, last_watched_episode, known_episode_count,
+          latest_available_season, latest_available_episode, latest_episode_count,
+          has_new_episode, unwatched_ahead_count, last_checked_at,
+          canonical_id, external_ids_json, next_airing_at, next_airing_episode)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+         ON CONFLICT(key_id) DO UPDATE SET
+          media_id = excluded.media_id,
+          source_id = excluded.source_id,
+          type = excluded.type,
+          title = excluded.title,
+          poster_url = excluded.poster_url,
+          year = excluded.year,
+          rating = excluded.rating,
+          added_at = excluded.added_at,
+          last_watched_season = excluded.last_watched_season,
+          last_watched_episode = excluded.last_watched_episode,
+          known_episode_count = excluded.known_episode_count,
+          latest_available_season = excluded.latest_available_season,
+          latest_available_episode = excluded.latest_available_episode,
+          latest_episode_count = excluded.latest_episode_count,
+          has_new_episode = excluded.has_new_episode,
+          unwatched_ahead_count = excluded.unwatched_ahead_count,
+          last_checked_at = excluded.last_checked_at,
+          canonical_id = COALESCE(excluded.canonical_id, watchlist.canonical_id),
+          external_ids_json = COALESCE(excluded.external_ids_json, watchlist.external_ids_json),
+          next_airing_at = COALESCE(excluded.next_airing_at, watchlist.next_airing_at),
+          next_airing_episode = COALESCE(excluded.next_airing_episode, watchlist.next_airing_episode)",
+        params![
+            key_id,
+            item.media_id,
+            item.source_id,
+            media_type_to_str(item.r#type),
+            item.title,
+            item.poster_url,
+            item.year,
+            item.rating,
+            item.added_at,
+            item.last_watched_season,
+            item.last_watched_episode,
+            item.known_episode_count,
+            item.latest_available_season,
+            item.latest_available_episode,
+            item.latest_episode_count,
+            if item.has_new_episode { 1 } else { 0 },
+            item.unwatched_ahead_count,
+            item.last_checked_at,
+            item.canonical_id,
+            external_ids_json,
+            item.next_airing_at,
+            item.next_airing_episode,
+        ],
+    )?;
+    Ok(())
+}
+
+fn deduplicate_watchlist_by_canonical_id_conn(conn: &Connection) -> Result<usize, StorageError> {
+    let dup_cids: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT canonical_id
+             FROM watchlist
+             WHERE canonical_id IS NOT NULL AND TRIM(canonical_id) != ''
+             GROUP BY canonical_id
+             HAVING COUNT(1) > 1",
+        )?;
+        let collected = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .filter_map(Result::ok)
+            .collect();
+        collected
+    };
+
+    let mut removed = 0usize;
+    for cid in dup_cids {
+        let rows: Vec<WatchlistItem> = {
+            let mut stmt = conn.prepare(
+                "SELECT media_id, source_id, type, title, poster_url, year, rating, added_at,
+                        last_watched_season, last_watched_episode, known_episode_count,
+                        latest_available_season, latest_available_episode, latest_episode_count,
+                        has_new_episode, unwatched_ahead_count, last_checked_at,
+                        canonical_id, external_ids_json, next_airing_at, next_airing_episode
+                 FROM watchlist
+                 WHERE canonical_id = ?1
+                 ORDER BY CASE WHEN source_id = 'schedule_pending' THEN 1 ELSE 0 END ASC,
+                          last_checked_at DESC,
+                          added_at DESC",
+            )?;
+            let collected = stmt
+                .query_map(params![cid], map_watchlist_row)?
+                .filter_map(Result::ok)
+                .collect();
+            collected
+        };
+
+        if rows.len() <= 1 {
+            continue;
+        }
+
+        let mut winner = rows[0].clone();
+        for loser in rows.iter().skip(1) {
+            merge_watchlist_metadata_into(&mut winner, loser);
+        }
+        let winner_key = format!("{}:{}", winner.source_id, winner.media_id);
+        let deleted = conn.execute(
+            "DELETE FROM watchlist WHERE canonical_id = ?1 AND key_id != ?2",
+            params![cid, winner_key],
+        )?;
+        removed += deleted;
+        upsert_watchlist_row_conn(conn, &winner)?;
+    }
+
+    Ok(removed)
+}
+
 fn map_paired_device_row(row: &Row<'_>) -> rusqlite::Result<PairedDevice> {
     let port_i64: i64 = row.get(3)?;
     Ok(PairedDevice {
@@ -2328,6 +2556,7 @@ fn map_paired_device_row(row: &Row<'_>) -> rusqlite::Result<PairedDevice> {
         port: port_i64 as u16,
         token: row.get(4)?,
         last_synced_at: row.get(5)?,
+        platform: row.get(6)?,
     })
 }
 
@@ -3339,5 +3568,135 @@ mod tests {
             .get_schedule_cache("seasonal:OLD:2020", 1000)
             .unwrap();
         assert!(expired.is_none());
+    }
+
+    #[test]
+    fn paired_devices_deduplicates_by_host_port_and_persists_platform() {
+        let storage = AtrisStorage::open_in_memory().unwrap();
+        let dev1 = PairedDevice {
+            id: "old-id".into(),
+            name: "Pixel Phone".into(),
+            host: "192.168.1.42".into(),
+            port: 8787,
+            token: "old-token".into(),
+            last_synced_at: None,
+            platform: Some("android".into()),
+        };
+        storage.upsert_paired_device(&dev1).unwrap();
+
+        let dev2 = PairedDevice {
+            id: "new-id".into(),
+            name: "Pixel 9 Pro".into(),
+            host: "192.168.1.42".into(),
+            port: 8787,
+            token: "new-token".into(),
+            last_synced_at: Some(12345),
+            platform: Some("android".into()),
+        };
+        storage.upsert_paired_device(&dev2).unwrap();
+
+        let devices = storage.get_paired_devices().unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].id, "new-id");
+        assert_eq!(devices[0].token, "new-token");
+        assert_eq!(devices[0].platform.as_deref(), Some("android"));
+    }
+
+    #[test]
+    fn sync_server_tokens_persist_in_storage() {
+        let db_path = std::env::temp_dir().join(format!(
+            "atris_storage_tokens_test_{}.db",
+            Uuid::new_v4()
+        ));
+        {
+            let storage = AtrisStorage::open(&db_path).unwrap();
+            storage
+                .add_sync_server_token("tok-1", Some("Living Room TV"))
+                .unwrap();
+            storage
+                .add_sync_server_token("tok-2", Some("Pixel Phone"))
+                .unwrap();
+        }
+        {
+            let reopened = AtrisStorage::open(&db_path).unwrap();
+            let tokens = reopened.get_sync_server_tokens().unwrap();
+            assert_eq!(tokens.len(), 2);
+            assert!(tokens.contains(&"tok-1".to_string()));
+            assert!(tokens.contains(&"tok-2".to_string()));
+        }
+        let _ = std::fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn watchlist_deduplicates_by_canonical_id_on_upsert_and_cleanup() {
+        let storage = AtrisStorage::open_in_memory().unwrap();
+        let pending = WatchlistItem {
+            media_id: "anilist:154587".into(),
+            source_id: "schedule_pending".into(),
+            r#type: MediaType::ANIME,
+            title: "Frieren".into(),
+            poster_url: Some("https://example.com/frieren.jpg".into()),
+            year: Some(2023),
+            rating: Some(9.1),
+            added_at: 1000,
+            last_watched_season: Some(1),
+            last_watched_episode: Some(4),
+            known_episode_count: 12,
+            latest_available_season: None,
+            latest_available_episode: None,
+            latest_episode_count: 0,
+            has_new_episode: false,
+            unwatched_ahead_count: 0,
+            last_checked_at: 0,
+            canonical_id: Some("anilist:154587".into()),
+            external_ids: Some(ExternalIds {
+                anilist_id: Some(154587),
+                ..Default::default()
+            }),
+            next_airing_at: Some(9_999_999),
+            next_airing_episode: Some(13),
+        };
+        storage.upsert_watchlist_item(&pending).unwrap();
+
+        // Linking a real anime source with the same canonical_id replaces schedule_pending without creating a 2nd row
+        let linked = WatchlistItem {
+            media_id: "frieren-slug".into(),
+            source_id: "builtin_reanime".into(),
+            r#type: MediaType::ANIME,
+            title: "Sousou no Frieren".into(),
+            poster_url: None,
+            year: None,
+            rating: None,
+            added_at: 2000,
+            last_watched_season: None,
+            last_watched_episode: None,
+            known_episode_count: 0,
+            latest_available_season: None,
+            latest_available_episode: None,
+            latest_episode_count: 0,
+            has_new_episode: false,
+            unwatched_ahead_count: 0,
+            last_checked_at: 3000,
+            canonical_id: Some("anilist:154587".into()),
+            external_ids: None,
+            next_airing_at: None,
+            next_airing_episode: None,
+        };
+        storage.upsert_watchlist_item(&linked).unwrap();
+
+        let wl = storage.get_watchlist().unwrap();
+        assert_eq!(wl.len(), 1);
+        assert_eq!(wl[0].source_id, "builtin_reanime");
+        assert_eq!(wl[0].media_id, "frieren-slug");
+        assert_eq!(wl[0].added_at, 1000);
+        assert_eq!(wl[0].last_watched_season, Some(1));
+        assert_eq!(wl[0].last_watched_episode, Some(4));
+        assert_eq!(wl[0].next_airing_at, Some(9_999_999));
+
+        // Attempting to upsert schedule_pending again does NOT downgrade or duplicate the linked row
+        storage.upsert_watchlist_item(&pending).unwrap();
+        let wl2 = storage.get_watchlist().unwrap();
+        assert_eq!(wl2.len(), 1);
+        assert_eq!(wl2[0].source_id, "builtin_reanime");
     }
 }

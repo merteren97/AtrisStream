@@ -90,6 +90,7 @@ struct PairRequest {
 struct PairResponse {
     token: String,
     device_name: String,
+    platform: String,
 }
 
 #[derive(Deserialize)]
@@ -236,6 +237,12 @@ impl LocalSyncServer {
             None
         };
 
+        let persisted_tokens: HashSet<String> = storage
+            .get_sync_server_tokens()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+
         let state = SyncServerState {
             storage,
             device_name,
@@ -243,7 +250,7 @@ impl LocalSyncServer {
             platform,
             port,
             pin: Arc::new(RwLock::new(pin)),
-            allowed_tokens: Arc::new(RwLock::new(HashSet::new())),
+            allowed_tokens: Arc::new(RwLock::new(persisted_tokens)),
             on_add_source,
         };
 
@@ -360,7 +367,7 @@ async fn handle_pair(
         return json_error(StatusCode::UNAUTHORIZED, "Invalid PIN");
     }
 
-    let _peer_name = req.device_name;
+    let peer_name = req.device_name;
     let token = Uuid::new_v4().to_string();
     match state.allowed_tokens.write() {
         Ok(mut tokens) => {
@@ -373,12 +380,19 @@ async fn handle_pair(
             )
         }
     }
+    if let Err(err) = state
+        .storage
+        .add_sync_server_token(&token, peer_name.as_deref())
+    {
+        eprintln!("Failed to persist sync server token: {err}");
+    }
 
     (
         StatusCode::OK,
         Json(PairResponse {
             token,
             device_name: state.device_name,
+            platform: state.platform,
         }),
     )
         .into_response()
@@ -627,5 +641,73 @@ mod tests {
         server.shutdown();
         let _ = std::fs::remove_file(server_db_path);
         let _ = std::fs::remove_file(client_db_path);
+    }
+
+    #[tokio::test]
+    async fn persisted_sync_server_tokens_survive_restart() {
+        let db_path = std::env::temp_dir().join(format!(
+            "atris_sync_restart_test_{}.db",
+            Uuid::new_v4()
+        ));
+        let client = reqwest::Client::new();
+
+        // 1. Start server #1 and pair a peer
+        let token = {
+            let storage = Arc::new(AtrisStorage::open(&db_path).expect("open db #1"));
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind #1");
+            let server = LocalSyncServer::start_with_listener(
+                listener,
+                storage,
+                "Desktop #1".to_string(),
+                "0.2.3".to_string(),
+                None,
+                false,
+            )
+            .await
+            .expect("start server #1");
+
+            let base = format!("http://127.0.0.1:{}", server.port());
+            let pair_resp = client
+                .post(format!("{base}/api/v1/pair"))
+                .json(&serde_json::json!({ "pin": server.pin(), "deviceName": "Pixel Phone" }))
+                .send()
+                .await
+                .expect("pair request");
+            assert_eq!(pair_resp.status(), StatusCode::OK);
+            let pair_json: serde_json::Value = pair_resp.json().await.expect("pair json");
+            assert_eq!(pair_json["platform"], std::env::consts::OS);
+            let tok = pair_json["token"].as_str().expect("token").to_string();
+            server.shutdown();
+            tok
+        };
+
+        // 2. Restart server #2 with the same DB — previously issued token must still be authorized
+        {
+            let storage = Arc::new(AtrisStorage::open(&db_path).expect("open db #2"));
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind #2");
+            let server = LocalSyncServer::start_with_listener(
+                listener,
+                storage,
+                "Desktop #1".to_string(),
+                "0.2.3".to_string(),
+                None,
+                false,
+            )
+            .await
+            .expect("start server #2");
+
+            let base = format!("http://127.0.0.1:{}", server.port());
+            let sync_resp = client
+                .post(format!("{base}/api/v1/sync"))
+                .header("X-Atris-Token", &token)
+                .json(&SyncPayload::default())
+                .send()
+                .await
+                .expect("sync after restart");
+            assert_eq!(sync_resp.status(), StatusCode::OK);
+            server.shutdown();
+        }
+
+        let _ = std::fs::remove_file(db_path);
     }
 }

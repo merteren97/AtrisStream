@@ -287,7 +287,7 @@ export interface AnimeScheduleResponse {
 }
 
 export interface AddScheduleAnimeResult {
-  status: "MATCHED" | "NEEDS_SELECTION" | "SAVED_PENDING";
+  status: "MATCHED" | "LINKED" | "NEEDS_SELECTION" | "SAVED_PENDING";
   canonicalId?: string | null;
   matchedSourceId?: string | null;
   matchedMediaId?: string | null;
@@ -349,6 +349,7 @@ export interface DiscoveredDevice {
   host: string;
   port: number;
   version: string;
+  platform?: string | null;
 }
 
 export interface PairedDevice {
@@ -358,6 +359,7 @@ export interface PairedDevice {
   port: number;
   token: string;
   lastSyncedAt?: number | null;
+  platform?: string | null;
 }
 
 export interface SyncSummary {
@@ -419,6 +421,7 @@ export interface UpdateCheckResult {
   desktopAsset?: UpdateAsset | null;
   androidTvAsset?: UpdateAsset | null;
   mobileAsset?: UpdateAsset | null;
+  iosUnsignedIpa?: UpdateAsset | null;
   altstoreSourceUrl?: string | null;
   source: string;
 }

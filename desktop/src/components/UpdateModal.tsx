@@ -56,11 +56,16 @@ export function UpdateModal() {
       status === "installing");
 
   const asset = mobileOS ? updateInfo.mobileAsset : updateInfo.desktopAsset;
-  const altStoreSourceUrl =
+  const sideStoreSourceUrl =
     updateInfo.altstoreSourceUrl ||
     `https://github.com/merteren97/AtrisStream/releases/download/${updateInfo.tag}/altstore-source.json`;
-  const mobileDownloadUrl =
-    updateInfo.mobileAsset?.url || updateInfo.releaseUrl;
+  const iosIpaDownloadUrl =
+    updateInfo.iosUnsignedIpa?.url ||
+    updateInfo.mobileAsset?.url ||
+    updateInfo.releaseUrl;
+  const mobileDownloadUrl = iosRuntime
+    ? iosIpaDownloadUrl
+    : updateInfo.mobileAsset?.url || updateInfo.releaseUrl;
   const isShaVerified =
     Boolean(asset?.sha256) &&
     ((status === "installed" && Boolean(installOutcome?.sha256Verified)) ||
@@ -196,54 +201,58 @@ export function UpdateModal() {
           )}
 
           {mobileOS && iosRuntime && (
-            <div className="space-y-2.5 rounded-xl border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.10] p-3.5 text-xs text-slate-200">
+            <div className="space-y-3 rounded-xl border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.10] p-3.5 text-xs text-slate-200">
               <p>{t.updates.mobileIosSourceNote}</p>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() =>
                     void api.openExternalUrl(
-                      `altstore://source?url=${encodeURIComponent(altStoreSourceUrl)}`
+                      `sidestore://source?url=${encodeURIComponent(sideStoreSourceUrl)}`
                     )
                   }
                   className="btn-obsidian-primary inline-flex min-h-[40px] items-center gap-1.5 px-3.5 py-2 text-xs"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  <span>{t.updates.mobileIosAltStoreBtn}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void api.openExternalUrl(
-                      `sidestore://source?url=${encodeURIComponent(altStoreSourceUrl)}`
-                    )
-                  }
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[10px] border border-[#818CF8]/40 bg-[#818CF8]/20 px-3.5 py-2 text-xs font-semibold text-[#E0E7FF]"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
                   <span>{t.updates.mobileIosSideStoreBtn}</span>
                 </button>
                 <button
                   type="button"
+                  onClick={() => void api.openExternalUrl(iosIpaDownloadUrl)}
+                  className="btn-obsidian-ice inline-flex min-h-[40px] items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
+                >
+                  <Download className="h-3.5 w-3.5 text-[#38BDF8]" />
+                  <span>{t.updates.mobileIosLiveContainerBtn}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={async () => {
-                    await navigator.clipboard.writeText(altStoreSourceUrl);
+                    await navigator.clipboard.writeText(sideStoreSourceUrl);
                     setSourceCopied(true);
                     window.setTimeout(() => setSourceCopied(false), 2000);
                   }}
-                  className="btn-obsidian-glass inline-flex min-h-[40px] items-center gap-1.5 px-3 py-2 text-xs font-medium"
+                  title={
+                    sourceCopied
+                      ? t.updates.mobileIosSourceCopied
+                      : t.updates.mobileIosCopySourceBtn
+                  }
+                  aria-label={
+                    sourceCopied
+                      ? t.updates.mobileIosSourceCopied
+                      : t.updates.mobileIosCopySourceBtn
+                  }
+                  className="btn-obsidian-glass inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center"
                 >
                   {sourceCopied ? (
                     <Check className="h-3.5 w-3.5 text-emerald-400" />
                   ) : (
                     <Copy className="h-3.5 w-3.5" />
                   )}
-                  <span>
-                    {sourceCopied
-                      ? t.updates.mobileIosSourceCopied
-                      : t.updates.mobileIosCopySourceBtn}
-                  </span>
                 </button>
               </div>
+              <p className="text-[11px] leading-relaxed text-[#CBD5E1]">
+                {t.updates.mobileIosLiveContainerHint}
+              </p>
             </div>
           )}
         </div>

@@ -10,8 +10,10 @@ import {
   Info,
   Layers,
   Loader2,
+  Monitor,
   RefreshCw,
   Send,
+  Smartphone,
   Sparkles,
   Subtitles,
   Tv,
@@ -19,6 +21,7 @@ import {
 } from "lucide-react";
 import { usePreferences } from "../hooks/usePreferences";
 import { useUpdaterStore } from "../hooks/useUpdater";
+import { getDevicePlatformInfo } from "../lib/devicePlatform";
 import { isMobileOS } from "../lib/platform";
 import { api } from "../lib/tauri";
 import type { AppPreferences, MediaType, PlayerEngine } from "../types/models";
@@ -27,7 +30,7 @@ export function SettingsPage() {
   const { prefs, t, savePreferences } = usePreferences();
   const mobileOS = isMobileOS();
   const [savedToast, setSavedToast] = useState(false);
-  const [appVersion, setAppVersion] = useState<string>("0.1.0");
+  const [appVersion, setAppVersion] = useState<string>("0.2.3");
 
   const {
     status: updateStatus,
@@ -562,31 +565,52 @@ export function SettingsPage() {
               {pairedDevices.map((dev) => {
                 const push = tvPushStatus[dev.id];
                 const isPushing = push?.state === "pushing";
+                const platformInfo = getDevicePlatformInfo(dev.platform, dev.name, {
+                  tv: t.resources.deviceTypeTv,
+                  mobile: t.resources.deviceTypeMobile,
+                  desktop: t.resources.deviceTypeDesktop,
+                });
+                const DeviceIcon =
+                  platformInfo.kind === "tv"
+                    ? Tv
+                    : platformInfo.kind === "mobile"
+                      ? Smartphone
+                      : Monitor;
                 return (
                   <div
                     key={dev.id}
                     className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2.5"
                   >
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-[#F8FAFC]">
-                        {dev.name}
-                      </p>
-                      <p className="text-xs text-[#8B95A7]">
-                        {dev.host}:{dev.port}
-                      </p>
-                      {push?.state === "success" && (
-                        <p className="mt-0.5 whitespace-pre-line text-xs text-emerald-400">
-                          {push.message || t.updates.tvPushSuccess}
+                    <div className="flex min-w-0 items-start gap-3">
+                      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#171A21] text-[#38BDF8]">
+                        <DeviceIcon className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-medium text-[#F8FAFC]">
+                            {dev.name}
+                          </p>
+                          <span className="inline-flex items-center rounded-md border border-white/[0.11] bg-white/[0.055] px-2 py-0.5 text-[10px] font-semibold text-[#CBD5E1]">
+                            {platformInfo.badge}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#8B95A7]">
+                          {dev.host}:{dev.port}
                         </p>
-                      )}
-                      {push?.state === "error" && (
-                        <p className="mt-0.5 whitespace-pre-line text-xs text-rose-400">
-                          {push.message}
-                        </p>
-                      )}
+                        {push?.state === "success" && (
+                          <p className="mt-0.5 whitespace-pre-line text-xs text-emerald-400">
+                            {push.message || t.updates.tvPushSuccess}
+                          </p>
+                        )}
+                        {push?.state === "error" && (
+                          <p className="mt-0.5 whitespace-pre-line text-xs text-rose-400">
+                            {push.message}
+                          </p>
+                        )}
+                      </div>
                     </div>
 
-                    {updateInfo?.androidTvAsset && (
+                    {platformInfo.isTv && updateInfo?.androidTvAsset && (
                       <button
                         onClick={() => void pushToTv(dev.id)}
                         disabled={isPushing}

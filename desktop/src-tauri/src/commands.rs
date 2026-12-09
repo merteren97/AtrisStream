@@ -226,10 +226,11 @@ pub async fn add_schedule_anime_to_watchlist(
     state: State<'_, AppState>,
     item: AnimeScheduleItem,
     preferred_source_id: Option<String>,
+    force_pending: Option<bool>,
 ) -> Result<AddScheduleAnimeResult, String> {
     state
         .sources
-        .add_schedule_anime_to_watchlist(item, preferred_source_id)
+        .add_schedule_anime_to_watchlist(item, preferred_source_id, force_pending)
         .await
         .map_err(|e| e.to_string())
 }
@@ -241,10 +242,12 @@ pub async fn link_schedule_anime_candidate(
     source_id: String,
     media_id: String,
     matched_title: Option<String>,
+    title: Option<String>,
 ) -> Result<AddScheduleAnimeResult, String> {
+    let resolved_title = matched_title.or(title);
     state
         .sources
-        .link_schedule_anime_candidate(item, source_id, media_id, matched_title)
+        .link_schedule_anime_candidate(item, source_id, media_id, resolved_title)
         .await
         .map_err(|e| e.to_string())
 }

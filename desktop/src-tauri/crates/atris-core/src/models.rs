@@ -456,7 +456,7 @@ pub struct WatchProgress {
     pub updated_at: i64,
     #[serde(default)]
     pub is_completed: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical_id: Option<String>,
 }
 
@@ -492,13 +492,13 @@ pub struct WatchlistItem {
     pub unwatched_ahead_count: i32,
     #[serde(default)]
     pub last_checked_at: i64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_ids: Option<ExternalIds>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_airing_at: Option<i64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_airing_episode: Option<i32>,
 }
 
@@ -510,23 +510,23 @@ pub struct CanonicalMedia {
     pub primary_title: String,
     #[serde(default)]
     pub alt_titles: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anilist_id: Option<i64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mal_id: Option<i64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tmdb_id: Option<i64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imdb_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub livechart_id: Option<i64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poster_url: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<i32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_source_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_media_id: Option<String>,
     pub updated_at: i64,
 }
@@ -709,6 +709,8 @@ pub struct DiscoveredDevice {
     pub host: String,
     pub port: u16,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -721,6 +723,8 @@ pub struct PairedDevice {
     pub token: String,
     #[serde(default)]
     pub last_synced_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -734,9 +738,9 @@ pub struct SyncPayload {
     pub watchlist: Vec<WatchlistItem>,
     #[serde(default)]
     pub repositories: Vec<SourceRepository>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub canonical_media: Vec<CanonicalMedia>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub media_source_links: Vec<MediaSourceLink>,
 }
 
@@ -909,5 +913,84 @@ mod tests {
         assert!(json.contains("\"isDefault\":true"));
         let decoded: BrowsePreset = serde_json::from_str(&json).unwrap();
         assert_eq!(preset, decoded);
+    }
+
+    #[test]
+    fn sync_payload_skips_empty_and_none_new_fields_on_wire() {
+        let payload = SyncPayload {
+            sources: Vec::new(),
+            watch_progress: vec![WatchProgress {
+                media_id: "550".into(),
+                source_id: "builtin_movy_sx".into(),
+                r#type: MediaType::MOVIE,
+                title: "Fight Club".into(),
+                poster_url: None,
+                season_number: None,
+                episode_number: None,
+                position_ms: 42_000,
+                duration_ms: 120_000,
+                updated_at: 1_700_000_000_000,
+                is_completed: false,
+                canonical_id: None,
+            }],
+            watchlist: vec![WatchlistItem {
+                media_id: "1396".into(),
+                source_id: "builtin_movy_sx".into(),
+                r#type: MediaType::TV,
+                title: "Breaking Bad".into(),
+                poster_url: None,
+                year: Some(2008),
+                rating: Some(9.5),
+                added_at: 1_700_000_000_000,
+                last_watched_season: None,
+                last_watched_episode: None,
+                known_episode_count: 0,
+                latest_available_season: None,
+                latest_available_episode: None,
+                latest_episode_count: 0,
+                has_new_episode: false,
+                unwatched_ahead_count: 0,
+                last_checked_at: 0,
+                canonical_id: None,
+                external_ids: None,
+                next_airing_at: None,
+                next_airing_episode: None,
+            }],
+            repositories: Vec::new(),
+            canonical_media: Vec::new(),
+            media_source_links: Vec::new(),
+        };
+
+        let json = serde_json::to_string(&payload).unwrap();
+        assert!(!json.contains("canonicalMedia"), "empty canonicalMedia should be omitted: {json}");
+        assert!(!json.contains("mediaSourceLinks"), "empty mediaSourceLinks should be omitted: {json}");
+        assert!(!json.contains("canonicalId"), "None canonicalId should be omitted: {json}");
+        assert!(!json.contains("externalIds"), "None externalIds should be omitted: {json}");
+        assert!(!json.contains("nextAiringAt"), "None nextAiringAt should be omitted: {json}");
+        assert!(!json.contains("nextAiringEpisode"), "None nextAiringEpisode should be omitted: {json}");
+
+        let decoded: SyncPayload = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, payload);
+
+        let dev = PairedDevice {
+            id: "dev-1".into(),
+            name: "Living Room TV".into(),
+            host: "192.168.1.50".into(),
+            port: 8787,
+            token: "tok".into(),
+            last_synced_at: None,
+            platform: None,
+        };
+        let dev_json = serde_json::to_string(&dev).unwrap();
+        assert!(!dev_json.contains("platform"));
+
+        let dev_with_platform = PairedDevice {
+            platform: Some("android_tv".into()),
+            ..dev
+        };
+        let dev_plat_json = serde_json::to_string(&dev_with_platform).unwrap();
+        assert!(dev_plat_json.contains("\"platform\":\"android_tv\""));
+        let decoded_dev: PairedDevice = serde_json::from_str(&dev_plat_json).unwrap();
+        assert_eq!(decoded_dev, dev_with_platform);
     }
 }

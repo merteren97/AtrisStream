@@ -310,8 +310,88 @@ class AtrisRepository(
         watchlistDao.getAll().map { it.toModel() }
 
     suspend fun upsertWatchlistItem(item: WatchlistItem) {
-        val existing = watchlistDao.getByKey(item.sourceId, item.mediaId)
-        watchlistDao.upsert(item.toEntity(existing?.cachedReleasedEpisodesJson))
+        database.withTransaction {
+            val targetKey = WatchlistEntity.buildKeyId(item.sourceId, item.mediaId)
+            val existingDirect = watchlistDao.getByKey(targetKey)
+            val resolvedCanonicalId = item.canonicalId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: existingDirect?.canonicalId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: canonicalMediaDao.getLink(item.sourceId, item.mediaId)?.canonicalId?.trim()?.takeIf { it.isNotEmpty() }
+
+            val otherCanonicalRows = if (resolvedCanonicalId != null) {
+                watchlistDao.getAllByCanonicalId(resolvedCanonicalId).filter { it.keyId != targetKey }
+            } else {
+                emptyList()
+            }
+
+            if (item.sourceId == PENDING_SCHEDULE_SOURCE_ID) {
+                val existingReal = otherCanonicalRows.firstOrNull { it.sourceId != PENDING_SCHEDULE_SOURCE_ID }
+                if (existingReal != null) {
+                    val realModel = existingReal.toModel()
+                    val enriched = realModel.copy(
+                        canonicalId = resolvedCanonicalId ?: realModel.canonicalId,
+                        externalIds = mergeExternalIds(realModel.externalIds, item.externalIds),
+                        nextAiringAt = item.nextAiringAt ?: realModel.nextAiringAt,
+                        nextAiringEpisode = item.nextAiringEpisode ?: realModel.nextAiringEpisode
+                    )
+                    for (dup in otherCanonicalRows) {
+                        if (dup.keyId != existingReal.keyId) {
+                            watchlistDao.deleteByKey(dup.keyId)
+                        }
+                    }
+                    if (existingDirect != null) {
+                        watchlistDao.deleteByKey(existingDirect.keyId)
+                    }
+                    watchlistDao.upsert(enriched.toEntity(existingReal.cachedReleasedEpisodesJson))
+                    return@withTransaction
+                }
+            }
+
+            val donorEntity = existingDirect
+                ?: otherCanonicalRows.firstOrNull { it.sourceId != PENDING_SCHEDULE_SOURCE_ID }
+                ?: otherCanonicalRows.firstOrNull()
+            val donor = donorEntity?.toModel()
+
+            val allPositiveAddedAt = buildList {
+                if (item.addedAt > 0L) add(item.addedAt)
+                existingDirect?.addedAt?.takeIf { it > 0L }?.let { add(it) }
+                otherCanonicalRows.forEach { row ->
+                    if (row.addedAt > 0L) add(row.addedAt)
+                }
+            }
+            val mergedAddedAt = allPositiveAddedAt.minOrNull() ?: item.addedAt
+
+            val mergedItem = if (donor != null && otherCanonicalRows.isNotEmpty()) {
+                val preserveTrackingFromDonor = item.lastWatchedEpisode == null && donor.lastWatchedEpisode != null
+                item.copy(
+                    addedAt = mergedAddedAt,
+                    canonicalId = resolvedCanonicalId ?: donor.canonicalId,
+                    externalIds = mergeExternalIds(donor.externalIds, item.externalIds),
+                    posterUrl = item.posterUrl ?: donor.posterUrl,
+                    year = item.year ?: donor.year,
+                    rating = item.rating ?: donor.rating,
+                    lastWatchedSeason = if (preserveTrackingFromDonor) donor.lastWatchedSeason else (item.lastWatchedSeason ?: donor.lastWatchedSeason),
+                    lastWatchedEpisode = if (preserveTrackingFromDonor) donor.lastWatchedEpisode else (item.lastWatchedEpisode ?: donor.lastWatchedEpisode),
+                    knownEpisodeCount = maxOf(item.knownEpisodeCount, donor.knownEpisodeCount),
+                    latestAvailableSeason = item.latestAvailableSeason ?: donor.latestAvailableSeason,
+                    latestAvailableEpisode = item.latestAvailableEpisode ?: donor.latestAvailableEpisode,
+                    latestEpisodeCount = maxOf(item.latestEpisodeCount, donor.latestEpisodeCount),
+                    hasNewEpisode = item.hasNewEpisode || (preserveTrackingFromDonor && donor.hasNewEpisode),
+                    unwatchedAheadCount = if (preserveTrackingFromDonor) maxOf(item.unwatchedAheadCount, donor.unwatchedAheadCount) else item.unwatchedAheadCount,
+                    lastCheckedAt = maxOf(item.lastCheckedAt, donor.lastCheckedAt),
+                    nextAiringAt = item.nextAiringAt ?: donor.nextAiringAt,
+                    nextAiringEpisode = item.nextAiringEpisode ?: donor.nextAiringEpisode
+                )
+            } else if (resolvedCanonicalId != null && item.canonicalId != resolvedCanonicalId) {
+                item.copy(canonicalId = resolvedCanonicalId)
+            } else {
+                item
+            }
+
+            for (dup in otherCanonicalRows) {
+                watchlistDao.deleteByKey(dup.keyId)
+            }
+            watchlistDao.upsert(mergedItem.toEntity(existingDirect?.cachedReleasedEpisodesJson))
+        }
     }
 
     suspend fun saveWatchlistCachedEpisodes(sourceId: String, mediaId: String, pairs: List<Pair<Int, Int>>) {
@@ -502,5 +582,9 @@ class AtrisRepository(
                 expiresAt = expiresAt
             )
         )
+    }
+
+    companion object {
+        private const val PENDING_SCHEDULE_SOURCE_ID = "schedule_pending"
     }
 }

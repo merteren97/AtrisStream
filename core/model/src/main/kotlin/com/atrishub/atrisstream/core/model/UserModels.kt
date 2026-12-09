@@ -557,5 +557,16 @@ data class AddScheduleAnimeResult(
     val linkedSourceId: String? = null,
     val linkedMediaId: String? = null,
     val isPending: Boolean = false,
-    val candidates: List<SourceSwitchCandidate> = emptyList()
-)
+    val candidates: List<SourceSwitchCandidate> = emptyList(),
+    val status: String = when {
+        !added -> STATUS_NEEDS_SELECTION
+        isPending -> STATUS_SAVED_PENDING
+        else -> STATUS_MATCHED
+    }
+) {
+    companion object {
+        const val STATUS_MATCHED = "MATCHED"
+        const val STATUS_NEEDS_SELECTION = "NEEDS_SELECTION"
+        const val STATUS_SAVED_PENDING = "SAVED_PENDING"
+    }
+}
