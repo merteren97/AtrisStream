@@ -81,15 +81,23 @@ function patchMainActivity(genAndroidDir) {
   }
 
   let kt = fs.readFileSync(mainActivityPath, "utf8");
-  if (kt.includes("AtrisOrientationBridge") && kt.includes("__atrisOrientation")) {
+  if (
+    kt.includes("AtrisOrientationBridge") &&
+    kt.includes("__atrisOrientation") &&
+    kt.includes("AtrisAndroidBridge") &&
+    kt.includes("__atrisAndroid")
+  ) {
     console.log(`MainActivity.kt already up to date (${mainActivityPath}).`);
     return;
   }
 
   const requiredImports = [
+    "import android.content.Intent",
     "import android.content.pm.ActivityInfo",
+    "import android.net.Uri",
     "import android.webkit.JavascriptInterface",
     "import android.webkit.WebView",
+    "import androidx.activity.OnBackPressedCallback",
     "import androidx.core.view.WindowCompat",
     "import androidx.core.view.WindowInsetsCompat",
     "import androidx.core.view.WindowInsetsControllerCompat",
@@ -106,9 +114,66 @@ function patchMainActivity(genAndroidDir) {
   }
 
   const bridgeInjection = `
+    private var atrisWebView: WebView? = null
+    private var atrisBackCallbackRegistered = false
+
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
+        atrisWebView = webView
         webView.addJavascriptInterface(AtrisOrientationBridge(this), "__atrisOrientation")
+        webView.addJavascriptInterface(AtrisAndroidBridge(this), "__atrisAndroid")
+        webView.setDownloadListener { url, _, _, _, _ ->
+            if (!url.isNullOrBlank()) {
+                openExternalUrlInSystemBrowser(url)
+            }
+        }
+        if (!atrisBackCallbackRegistered) {
+            atrisBackCallbackRegistered = true
+            onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    val wv = atrisWebView
+                    if (wv != null) {
+                        wv.evaluateJavascript(
+                            "(function(){try{return window.__atrisHandleAndroidBack ? String(window.__atrisHandleAndroidBack()) : 'exit';}catch(e){return 'exit';}})()"
+                        ) { result ->
+                            if (result == null || result.contains("exit")) {
+                                moveTaskToBack(true)
+                            }
+                        }
+                    } else {
+                        moveTaskToBack(true)
+                    }
+                }
+            })
+        }
+    }
+
+    internal fun openExternalUrlInSystemBrowser(url: String) {
+        runOnUiThread {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+            } catch (_: Exception) {
+                // Ignore if no browser/handler is available
+            }
+        }
+    }
+
+    private class AtrisAndroidBridge(private val activity: MainActivity) {
+        @JavascriptInterface
+        fun openExternalUrl(url: String) {
+            if (url.isNotBlank()) {
+                activity.openExternalUrlInSystemBrowser(url)
+            }
+        }
+
+        @JavascriptInterface
+        fun moveTaskToBack() {
+            activity.runOnUiThread {
+                activity.moveTaskToBack(true)
+            }
+        }
     }
 
     private class AtrisOrientationBridge(private val activity: MainActivity) {

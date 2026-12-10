@@ -122,6 +122,19 @@ export const api = {
     }
     if (isMobileOS()) {
       const lower = trimmed.toLowerCase();
+      const androidBridge = (
+        window as unknown as {
+          __atrisAndroid?: { openExternalUrl?: (url: string) => void };
+        }
+      ).__atrisAndroid;
+      if (
+        androidBridge &&
+        typeof androidBridge.openExternalUrl === "function" &&
+        (lower.startsWith("https://") || lower.startsWith("http://"))
+      ) {
+        androidBridge.openExternalUrl(trimmed);
+        return;
+      }
       if (lower.startsWith("altstore://") || lower.startsWith("sidestore://")) {
         window.location.href = trimmed;
         return;

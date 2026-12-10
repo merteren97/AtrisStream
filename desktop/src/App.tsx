@@ -107,14 +107,51 @@ export default function App() {
     };
   }, [mobileOS]);
 
-  // Android hardware back / browser popstate navigation
+  // Android hardware back / gesture back & browser popstate navigation
   const handlingPopRef = useRef(false);
   const prevDepthRef = useRef(0);
   const stateRef = useRef({ route, hasPlayer: Boolean(playerSession) });
   stateRef.current = { route, hasPlayer: Boolean(playerSession) };
 
   useEffect(() => {
-    const depth = (playerSession ? 1 : 0) + (route !== "home" ? 1 : 0);
+    const win = window as unknown as {
+      __atrisHandleAndroidBack?: () => "handled" | "exit";
+    };
+    win.__atrisHandleAndroidBack = () => {
+      const updater = useUpdaterStore.getState();
+      if (updater.modalOpen) {
+        updater.closeModal();
+        return "handled";
+      }
+      const { route: curRoute, hasPlayer } = stateRef.current;
+      if (hasPlayer) {
+        window.dispatchEvent(new CustomEvent("atris-player-back"));
+        return "handled";
+      }
+      const openDialog = document.querySelector('[role="dialog"][aria-modal="true"]');
+      if (openDialog) {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+        return "handled";
+      }
+      if (curRoute === "details") {
+        goBackFromDetails();
+        return "handled";
+      }
+      if (curRoute !== "home") {
+        navigate("home");
+        return "handled";
+      }
+      return "exit";
+    };
+    return () => {
+      delete win.__atrisHandleAndroidBack;
+    };
+  }, [goBackFromDetails, navigate]);
+
+  useEffect(() => {
+    const depth =
+      (playerSession ? 2 : 0) +
+      (route === "details" ? 2 : route !== "home" ? 1 : 0);
     if (!handlingPopRef.current && depth > prevDepthRef.current) {
       try {
         window.history.pushState({ atrisNav: depth }, "");
@@ -128,6 +165,12 @@ export default function App() {
 
   useEffect(() => {
     const onPopState = () => {
+      const updater = useUpdaterStore.getState();
+      if (updater.modalOpen) {
+        handlingPopRef.current = true;
+        updater.closeModal();
+        return;
+      }
       const { route: curRoute, hasPlayer } = stateRef.current;
       if (hasPlayer) {
         handlingPopRef.current = true;
