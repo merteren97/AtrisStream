@@ -7,6 +7,7 @@ use axum::{
     routing::get,
     Router,
 };
+use futures_util::{stream, StreamExt};
 use serde::Deserialize;
 use std::{
     collections::{HashMap, VecDeque},
@@ -22,6 +23,7 @@ use url::Url;
 use uuid::Uuid;
 
 const MAX_REGISTRY_ENTRIES: usize = 64;
+const MAX_SNIFFED_HLS_BYTES: usize = 2 * 1024 * 1024;
 const INTERNAL_PLAYLIST_XOR_KEY_HEADER: &str = "x-atris-playlist-xor-key";
 
 #[derive(Clone)]
@@ -400,6 +402,7 @@ async fn proxy_media_url(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
+    let content_length = resp.content_length();
 
     if status.is_success() && is_hls_response(&final_url, content_type.as_deref()) {
         let playlist_text = match resp.text().await {
@@ -410,21 +413,14 @@ async fn proxy_media_url(
             }
         };
 
-        let decrypted_text = maybe_decrypt_hls_playlist(&playlist_text, custom_headers);
-        let rewritten = rewrite_m3u8_playlist(
-            &decrypted_text,
+        return build_rewritten_hls_response(
+            &playlist_text,
+            custom_headers,
             &final_url,
             state.port.load(Ordering::Acquire),
             ref_id,
             &state.auth_token,
         );
-
-        let builder = cors_headers(Response::builder().status(StatusCode::OK))
-            .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl; charset=utf-8")
-            .header(header::CACHE_CONTROL, "no-store");
-        return builder
-            .body(Body::from(rewritten))
-            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
 
     let mut builder = cors_headers(Response::builder().status(status));
@@ -444,10 +440,129 @@ async fn proxy_media_url(
         }
     }
 
+    // Some providers (e.g. TRAnimeİzle `/w/<token>` and `/w/<token>/v0`) serve HLS
+    // playlists with `Content-Type: application/octet-stream` and no `.m3u8` suffix.
+    // Peek the first chunk and rewrite as HLS when it starts with `#EXTM3U`, while
+    // passing real binary video segments straight through without buffering.
+    let should_sniff_hls = status.is_success()
+        && should_sniff_hls_payload(content_type.as_deref(), content_length);
+
+    if should_sniff_hls {
+        let mut upstream = resp.bytes_stream();
+        match upstream.next().await {
+            Some(Ok(first_chunk)) if looks_like_hls_magic(&first_chunk) => {
+                let mut buf = Vec::with_capacity(
+                    content_length
+                        .map(|n| (n as usize).min(MAX_SNIFFED_HLS_BYTES))
+                        .unwrap_or_else(|| first_chunk.len().max(4096)),
+                );
+                buf.extend_from_slice(&first_chunk);
+                let mut exceeded = buf.len() > MAX_SNIFFED_HLS_BYTES;
+                while !exceeded {
+                    match upstream.next().await {
+                        Some(Ok(chunk)) => {
+                            if buf.len().saturating_add(chunk.len()) > MAX_SNIFFED_HLS_BYTES {
+                                exceeded = true;
+                                break;
+                            }
+                            buf.extend_from_slice(&chunk);
+                        }
+                        Some(Err(e)) => {
+                            return (StatusCode::BAD_GATEWAY, format!("Failed to read M3U8: {e}"))
+                                .into_response();
+                        }
+                        None => break,
+                    }
+                }
+                if !exceeded {
+                    if let Ok(playlist_text) = String::from_utf8(buf) {
+                        return build_rewritten_hls_response(
+                            &playlist_text,
+                            custom_headers,
+                            &final_url,
+                            state.port.load(Ordering::Acquire),
+                            ref_id,
+                            &state.auth_token,
+                        );
+                    }
+                }
+                return (StatusCode::BAD_GATEWAY, "Invalid disguised HLS playlist").into_response();
+            }
+            Some(Ok(first_chunk)) => {
+                let chained = stream::once(async move { Ok::<_, reqwest::Error>(first_chunk) })
+                    .chain(upstream);
+                return builder
+                    .body(Body::from_stream(chained))
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            }
+            Some(Err(e)) => {
+                return (StatusCode::BAD_GATEWAY, format!("Upstream stream error: {e}"))
+                    .into_response();
+            }
+            None => {
+                return builder
+                    .body(Body::empty())
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            }
+        }
+    }
+
     let body = Body::from_stream(resp.bytes_stream());
     builder
         .body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn build_rewritten_hls_response(
+    playlist_text: &str,
+    custom_headers: &HashMap<String, String>,
+    final_url: &str,
+    proxy_port: u16,
+    ref_id: &str,
+    auth_token: &str,
+) -> Response {
+    let decrypted_text = maybe_decrypt_hls_playlist(playlist_text, custom_headers);
+    let rewritten = rewrite_m3u8_playlist(
+        &decrypted_text,
+        final_url,
+        proxy_port,
+        ref_id,
+        auth_token,
+    );
+
+    let builder = cors_headers(Response::builder().status(StatusCode::OK))
+        .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store");
+    builder
+        .body(Body::from(rewritten))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn should_sniff_hls_payload(content_type: Option<&str>, content_length: Option<u64>) -> bool {
+    if let Some(len) = content_length {
+        if len as usize > MAX_SNIFFED_HLS_BYTES {
+            return false;
+        }
+    }
+    match content_type {
+        None => true,
+        Some(ct) => {
+            let lower = ct.to_ascii_lowercase();
+            !(lower.starts_with("video/")
+                || lower.starts_with("audio/")
+                || lower.starts_with("image/"))
+        }
+    }
+}
+
+fn looks_like_hls_magic(bytes: &[u8]) -> bool {
+    let slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let trimmed = slice
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .map(|idx| &slice[idx..])
+        .unwrap_or(&[]);
+    trimmed.starts_with(b"#EXTM3U")
 }
 
 async fn handle_subtitle(
@@ -1063,5 +1178,17 @@ mod tests {
             upstream.get("referer").and_then(|v| v.to_str().ok()),
             Some("https://example.com/")
         );
+    }
+
+    #[test]
+    fn sniffs_disguised_octet_stream_hls_playlists() {
+        assert!(should_sniff_hls_payload(Some("application/octet-stream"), Some(1024)));
+        assert!(should_sniff_hls_payload(None, None));
+        assert!(!should_sniff_hls_payload(Some("video/mp2t"), Some(1024)));
+        assert!(!should_sniff_hls_payload(Some("application/octet-stream"), Some(5 * 1024 * 1024)));
+
+        assert!(looks_like_hls_magic(b"#EXTM3U\n#EXT-X-VERSION:6\n/w/tok/v0\n"));
+        assert!(looks_like_hls_magic(b"\xEF\xBB\xBF  #EXTM3U\n"));
+        assert!(!looks_like_hls_magic(&[0x47, 0x40, 0x11, 0x10]));
     }
 }

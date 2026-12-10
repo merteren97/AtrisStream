@@ -31,6 +31,7 @@ export function DetailsPage() {
   const openPlayer = useAppStore((s) => s.openPlayer);
 
   const [selectedSeason, setSelectedSeason] = useState<number>(1);
+  const [descExpanded, setDescExpanded] = useState(false);
   const initializedSeasonKeyRef = useRef<string | null>(null);
   const [browserError, setBrowserError] = useState<string | null>(null);
   const [openingBrowser, setOpeningBrowser] = useState(false);
@@ -117,14 +118,33 @@ export function DetailsPage() {
   }, [allProgress]);
 
   useEffect(() => {
-    if (!target || !details?.seasons?.length || isLoadingProgress) return;
+    setDescExpanded(false);
+  }, [target?.sourceId, target?.mediaId]);
+
+  const effectiveSeasons = useMemo(() => {
+    if (!details) return [];
+    if (details.seasons.length > 0) return details.seasons;
+    if (details.type === "ANIME" || details.type === "TV") {
+      return [
+        {
+          seasonNumber: 1,
+          name: prefs.language === "en" ? "Season 1" : "1. Sezon",
+          episodes: [],
+        },
+      ];
+    }
+    return [];
+  }, [details, prefs.language]);
+
+  useEffect(() => {
+    if (!target || !effectiveSeasons.length || isLoadingProgress) return;
     const targetKey = `${target.sourceId}:${target.mediaId}`;
     if (initializedSeasonKeyRef.current === targetKey) return;
     initializedSeasonKeyRef.current = targetKey;
 
     const firstNonZeroSeason =
-      details.seasons.find((s) => s.seasonNumber > 0)?.seasonNumber ??
-      details.seasons[0].seasonNumber;
+      effectiveSeasons.find((s) => s.seasonNumber > 0)?.seasonNumber ??
+      effectiveSeasons[0].seasonNumber;
     const preferredSeason =
       (activeResume?.seasonNumber && activeResume.seasonNumber > 0
         ? activeResume.seasonNumber
@@ -134,9 +154,9 @@ export function DetailsPage() {
         : null) ??
       firstNonZeroSeason;
     setSelectedSeason(preferredSeason);
-  }, [target, details, isLoadingProgress, activeResume, highestCompleted]);
+  }, [target, effectiveSeasons, isLoadingProgress, activeResume, highestCompleted]);
 
-  const currentSeasonObj = details?.seasons.find(
+  const currentSeasonObj = effectiveSeasons.find(
     (s) => s.seasonNumber === selectedSeason
   );
 
@@ -147,7 +167,7 @@ export function DetailsPage() {
     enabled:
       Boolean(target) &&
       Boolean(details) &&
-      (details?.seasons.length ?? 0) > 0 &&
+      effectiveSeasons.length > 0 &&
       (currentSeasonObj?.episodes.length ?? 0) === 0,
   });
 
@@ -160,15 +180,15 @@ export function DetailsPage() {
 
   const allLoadedEpisodes = useMemo(() => {
     if (!details) return [];
-    return details.seasons.flatMap((s) =>
+    return effectiveSeasons.flatMap((s) =>
       s.seasonNumber === selectedSeason ? episodes : s.episodes
     );
-  }, [details, selectedSeason, episodes]);
+  }, [details, effectiveSeasons, selectedSeason, episodes]);
 
   const anchorSeason = highestCompleted ? (highestCompleted.seasonNumber ?? 1) : null;
   const anchorSeasonObj =
     anchorSeason != null
-      ? details?.seasons.find((s) => s.seasonNumber === anchorSeason)
+      ? effectiveSeasons.find((s) => s.seasonNumber === anchorSeason)
       : undefined;
 
   const { data: fetchedAnchorEpisodes = [] } = useQuery({
@@ -313,7 +333,7 @@ export function DetailsPage() {
   // Smart Primary CTA computation
   const smartCta = useMemo(() => {
     if (!details) return null;
-    const isEpisodic = details.seasons.length > 0;
+    const isEpisodic = effectiveSeasons.length > 0;
 
     if (!isEpisodic) {
       if (activeResume) {
@@ -384,7 +404,7 @@ export function DetailsPage() {
     }
 
     const firstSeasonObj =
-      details.seasons.find((s) => s.seasonNumber > 0) ?? details.seasons[0];
+      effectiveSeasons.find((s) => s.seasonNumber > 0) ?? effectiveSeasons[0];
     const firstSeasonPool =
       (firstSeasonObj?.episodes.length ?? 0) > 0
         ? firstSeasonObj!.episodes
@@ -408,6 +428,7 @@ export function DetailsPage() {
     };
   }, [
     details,
+    effectiveSeasons,
     activeResume,
     highestCompleted,
     anchorEpisodes,
@@ -539,9 +560,38 @@ export function DetailsPage() {
               </div>
             )}
 
-            <p className="max-w-3xl text-sm leading-relaxed text-[#8B95A7]">
-              {details.description || t.details.noDescription}
-            </p>
+            {(() => {
+              const descText = details.description || t.details.noDescription;
+              const isLongDesc =
+                Boolean(details.description) &&
+                (descText.length > 220 || descText.split("\n").length > 4);
+              return (
+                <div className="max-w-3xl space-y-1.5">
+                  <p
+                    className={`whitespace-pre-line text-sm leading-relaxed text-[#8B95A7] ${
+                      !descExpanded && isLongDesc ? "line-clamp-4" : ""
+                    }`}
+                  >
+                    {descText}
+                  </p>
+                  {isLongDesc && (
+                    <button
+                      type="button"
+                      onClick={() => setDescExpanded((prev) => !prev)}
+                      className="text-xs font-semibold text-[#38BDF8] transition-colors hover:text-[#7DD3FC]"
+                    >
+                      {descExpanded
+                        ? prefs.language === "en"
+                          ? "Show less"
+                          : "Daha az göster"
+                        : prefs.language === "en"
+                          ? "Show more"
+                          : "Daha fazla göster"}
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Primary Actions */}
             <div className="flex flex-col gap-2.5 pt-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
@@ -647,10 +697,10 @@ export function DetailsPage() {
       </div>
 
       {/* Seasons & Episodes */}
-      {details.seasons.length > 0 && (
+      {effectiveSeasons.length > 0 && (
         <div className="space-y-4">
           <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1">
-            {details.seasons.map((season) => (
+            {effectiveSeasons.map((season) => (
               <button
                 key={season.seasonNumber}
                 onClick={() => setSelectedSeason(season.seasonNumber)}
@@ -691,7 +741,7 @@ export function DetailsPage() {
                   // Replaying a completed episode starts from 0ms
                   resumePositionMs: isCompleted ? 0 : (prog?.positionMs ?? 0),
                   episodes: mergedEpisodesForPlayer,
-                  seasons: details.seasons,
+                  seasons: effectiveSeasons,
                 });
               };
 
