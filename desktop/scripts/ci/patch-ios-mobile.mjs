@@ -205,6 +205,7 @@ const ORIENTATION_BRIDGE_MM = `#import <UIKit/UIKit.h>
 
 static UIInterfaceOrientationMask gAtrisOrientationMask = UIInterfaceOrientationMaskPortrait;
 static BOOL gAtrisStatusBarHidden = NO;
+static BOOL gAtrisInPlayer = NO;
 
 static UIViewController *atris_find_root_view_controller(void) {
     UIApplication *app = UIApplication.sharedApplication;
@@ -234,6 +235,27 @@ static UIWindowScene *atris_find_window_scene(void) {
     return nil;
 }
 
+static BOOL atris_is_landscape_now(void) {
+    UIWindowScene *windowScene = atris_find_window_scene();
+    if (windowScene != nil) {
+        UIInterfaceOrientation orientation = windowScene.interfaceOrientation;
+        return UIInterfaceOrientationIsLandscape(orientation);
+    }
+    return NO;
+}
+
+static BOOL atris_should_hide_system_chrome(void) {
+    return gAtrisStatusBarHidden || (gAtrisInPlayer && atris_is_landscape_now());
+}
+
+static void atris_refresh_system_chrome(UIViewController *rootVC) {
+    if (rootVC == nil) {
+        return;
+    }
+    [rootVC setNeedsStatusBarAppearanceUpdate];
+    [rootVC setNeedsUpdateOfHomeIndicatorAutoHidden];
+}
+
 static UIInterfaceOrientationMask atris_supportedInterfaceOrientationsForWindow(
     id self,
     SEL _cmd,
@@ -244,7 +266,15 @@ static UIInterfaceOrientationMask atris_supportedInterfaceOrientationsForWindow(
 }
 
 static BOOL atris_prefersStatusBarHidden(id self, SEL _cmd) {
-    return gAtrisStatusBarHidden;
+    return atris_should_hide_system_chrome();
+}
+
+static BOOL atris_prefersHomeIndicatorAutoHidden(id self, SEL _cmd) {
+    return atris_should_hide_system_chrome();
+}
+
+static UIViewController *atris_nilChildViewController(id self, SEL _cmd) {
+    return nil;
 }
 
 static void atris_swizzle_delegate_if_needed(void) {
@@ -275,15 +305,25 @@ static void atris_swizzle_root_vc_if_needed(void) {
     }
     dispatch_once(&onceToken, ^{
         Class vcClass = [rootVC class];
-        SEL sel = @selector(prefersStatusBarHidden);
-        Method existing = class_getInstanceMethod(vcClass, sel);
-        const char *types = existing != NULL ? method_getTypeEncoding(existing) : "B@:";
-        class_replaceMethod(
-            vcClass,
-            sel,
-            (IMP)atris_prefersStatusBarHidden,
-            types
-        );
+        SEL statusSel = @selector(prefersStatusBarHidden);
+        Method existingStatus = class_getInstanceMethod(vcClass, statusSel);
+        const char *statusTypes = existingStatus != NULL ? method_getTypeEncoding(existingStatus) : "B@:";
+        class_replaceMethod(vcClass, statusSel, (IMP)atris_prefersStatusBarHidden, statusTypes);
+
+        SEL homeSel = @selector(prefersHomeIndicatorAutoHidden);
+        Method existingHome = class_getInstanceMethod(vcClass, homeSel);
+        const char *homeTypes = existingHome != NULL ? method_getTypeEncoding(existingHome) : "B@:";
+        class_replaceMethod(vcClass, homeSel, (IMP)atris_prefersHomeIndicatorAutoHidden, homeTypes);
+
+        SEL childStatusSel = @selector(childViewControllerForStatusBarHidden);
+        Method existingChildStatus = class_getInstanceMethod(vcClass, childStatusSel);
+        const char *childStatusTypes = existingChildStatus != NULL ? method_getTypeEncoding(existingChildStatus) : "@@:";
+        class_replaceMethod(vcClass, childStatusSel, (IMP)atris_nilChildViewController, childStatusTypes);
+
+        SEL childHomeSel = @selector(childViewControllerForHomeIndicatorAutoHidden);
+        Method existingChildHome = class_getInstanceMethod(vcClass, childHomeSel);
+        const char *childHomeTypes = existingChildHome != NULL ? method_getTypeEncoding(existingChildHome) : "@@:";
+        class_replaceMethod(vcClass, childHomeSel, (IMP)atris_nilChildViewController, childHomeTypes);
     });
 }
 
@@ -305,6 +345,19 @@ extern "C" void atris_register_orientation_callback(void (*cb)(int32_t));
                     atris_swizzle_delegate_if_needed();
                     atris_swizzle_root_vc_if_needed();
                 }];
+    [[NSNotificationCenter defaultCenter]
+        addObserverForName:UIDeviceOrientationDidChangeNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification * _Nonnull note) {
+                    if (!gAtrisInPlayer) {
+                        return;
+                    }
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        atris_swizzle_root_vc_if_needed();
+                        atris_refresh_system_chrome(atris_find_root_view_controller());
+                    });
+                }];
 }
 
 @end
@@ -318,8 +371,10 @@ extern "C" void atris_set_orientation_mode(int32_t mode) {
         UIWindowScene *windowScene = atris_find_window_scene();
 
         if (mode == 2) {
+            gAtrisInPlayer = YES;
             gAtrisOrientationMask = UIInterfaceOrientationMaskLandscape;
             gAtrisStatusBarHidden = YES;
+            atris_refresh_system_chrome(rootVC);
             if (@available(iOS 16.0, *)) {
                 [rootVC setNeedsUpdateOfSupportedInterfaceOrientations];
                 if (windowScene != nil) {
@@ -331,24 +386,30 @@ extern "C" void atris_set_orientation_mode(int32_t mode) {
                         (void)error;
                     }];
                 }
-                [rootVC setNeedsStatusBarAppearanceUpdate];
             } else {
                 [[UIDevice currentDevice] setValue:@(UIInterfaceOrientationLandscapeRight)
                                             forKey:@"orientation"];
                 [UIViewController attemptRotationToDeviceOrientation];
-                [rootVC setNeedsStatusBarAppearanceUpdate];
             }
+            atris_refresh_system_chrome(rootVC);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                atris_refresh_system_chrome(atris_find_root_view_controller());
+            });
         } else if (mode == 1) {
+            gAtrisInPlayer = YES;
             gAtrisOrientationMask = UIInterfaceOrientationMaskAllButUpsideDown;
             gAtrisStatusBarHidden = NO;
             if (@available(iOS 16.0, *)) {
                 [rootVC setNeedsUpdateOfSupportedInterfaceOrientations];
-                [rootVC setNeedsStatusBarAppearanceUpdate];
             } else {
                 [UIViewController attemptRotationToDeviceOrientation];
-                [rootVC setNeedsStatusBarAppearanceUpdate];
             }
+            atris_refresh_system_chrome(rootVC);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                atris_refresh_system_chrome(atris_find_root_view_controller());
+            });
         } else {
+            gAtrisInPlayer = NO;
             gAtrisOrientationMask = UIInterfaceOrientationMaskPortrait;
             gAtrisStatusBarHidden = NO;
             if (@available(iOS 16.0, *)) {
@@ -362,13 +423,15 @@ extern "C" void atris_set_orientation_mode(int32_t mode) {
                         (void)error;
                     }];
                 }
-                [rootVC setNeedsStatusBarAppearanceUpdate];
             } else {
                 [[UIDevice currentDevice] setValue:@(UIInterfaceOrientationPortrait)
                                             forKey:@"orientation"];
                 [UIViewController attemptRotationToDeviceOrientation];
-                [rootVC setNeedsStatusBarAppearanceUpdate];
             }
+            atris_refresh_system_chrome(rootVC);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                atris_refresh_system_chrome(atris_find_root_view_controller());
+            });
         }
     });
 }

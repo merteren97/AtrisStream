@@ -128,24 +128,26 @@ pub async fn browse_media(
 #[tauri::command]
 pub async fn search_source_switch_candidates(
     state: State<'_, AppState>,
-    current_source_id: String,
-    media_id: String,
+    current_source_id: Option<String>,
+    media_id: Option<String>,
     media_type: MediaType,
     title: String,
     alt_titles: Option<Vec<String>>,
     year: Option<i32>,
     external_ids: Option<ExternalIds>,
+    target_source_id: Option<String>,
 ) -> Result<Vec<SourceSwitchCandidate>, String> {
     state
         .sources
         .search_source_switch_candidates(
-            &current_source_id,
-            &media_id,
+            current_source_id.as_deref().unwrap_or(""),
+            media_id.as_deref().unwrap_or(""),
             media_type,
             &title,
             alt_titles.unwrap_or_default(),
             year,
             external_ids,
+            target_source_id.as_deref(),
         )
         .await
         .map_err(|e| e.to_string())

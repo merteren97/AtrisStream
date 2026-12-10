@@ -200,15 +200,20 @@ export const api = {
     query: string,
     targetSourceId?: string | null,
     excludeSourceId?: string | null,
-    externalIds?: ExternalIds | null
+    externalIds?: ExternalIds | null,
+    mediaId?: string | null,
+    altTitles?: string[] | null
   ) =>
     isTauriRuntime()
       ? invoke<SourceSwitchCandidate[]>("search_source_switch_candidates", {
+          currentSourceId: excludeSourceId ?? "",
+          mediaId: mediaId ?? "",
           mediaType,
-          query,
-          targetSourceId: targetSourceId ?? null,
-          excludeSourceId: excludeSourceId ?? null,
+          title: query,
+          altTitles: altTitles ?? null,
+          year: null,
           externalIds: externalIds ?? null,
+          targetSourceId: targetSourceId ?? null,
         })
       : mockApi.searchSourceSwitchCandidates(
           mediaType,
@@ -229,9 +234,16 @@ export const api = {
   }) =>
     isTauriRuntime()
       ? invoke<SourceSwitchResult>("switch_media_source", {
-          ...params,
-          toPosterUrl: params.toPosterUrl ?? null,
+          oldSourceId: params.fromSourceId,
+          oldMediaId: params.fromMediaId,
+          newSourceId: params.toSourceId,
+          newMediaId: params.toMediaId,
+          mediaType: params.mediaType,
+          title: params.toTitle,
+          posterUrl: params.toPosterUrl ?? null,
+          year: null,
           externalIds: params.externalIds ?? null,
+          altTitles: null,
         })
       : mockApi.switchMediaSource(params),
   getMediaSourceLinks: (sourceId: string, mediaId: string) =>

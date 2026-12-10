@@ -300,20 +300,29 @@ impl SourceManager {
         alt_titles: Vec<String>,
         year: Option<i32>,
         external_ids: Option<ExternalIds>,
+        target_source_id: Option<&str>,
     ) -> Result<Vec<SourceSwitchCandidate>, SourceError> {
         let enabled = self.storage.get_enabled_sources()?;
+        let explicit_target = target_source_id.map(str::trim).filter(|s| !s.is_empty());
         let targets: Vec<InstalledSource> = enabled
             .into_iter()
             .filter(|s| {
-                s.id != current_source_id
-                    && (s.supported_types.is_empty() || s.supported_types.contains(&media_type))
+                if let Some(tid) = explicit_target {
+                    s.id == tid
+                } else {
+                    s.id != current_source_id
+                        && (s.supported_types.is_empty() || s.supported_types.contains(&media_type))
+                }
             })
             .collect();
 
-        let existing_links = self
-            .storage
-            .get_media_source_links(current_source_id, media_id)
-            .unwrap_or_default();
+        let existing_links = if !current_source_id.is_empty() && !media_id.is_empty() {
+            self.storage
+                .get_media_source_links(current_source_id, media_id)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let linked_map: HashMap<String, String> = existing_links
             .into_iter()
             .map(|l| (l.source_id, l.media_id))
@@ -325,6 +334,13 @@ impl SourceManager {
                 query_titles.push(alt);
             }
         }
+        let fallback_query = strip_season_suffix_for_search(title);
+        if let Some(ref fb) = fallback_query {
+            if !query_titles.iter().any(|q| q.eq_ignore_ascii_case(fb)) {
+                query_titles.push(fb.clone());
+            }
+        }
+        let is_single_target = explicit_target.is_some();
 
         let mut join_set = tokio::task::JoinSet::new();
         for src in targets {
@@ -332,50 +348,73 @@ impl SourceManager {
                 continue;
             };
             let q_title = title.to_string();
+            let fb_title = fallback_query.clone();
             let q_titles = query_titles.clone();
             let ext_clone = external_ids.clone();
             let linked_media_id = linked_map.get(&src.id).cloned();
             let src_id = src.id.clone();
             let src_name = src.name.clone();
             join_set.spawn(async move {
-                let res = tokio::time::timeout(
+                let mut paged_items = match tokio::time::timeout(
                     std::time::Duration::from_secs(8),
                     provider.search(&q_title, 1),
                 )
-                .await;
+                .await
+                {
+                    Ok(Ok(paged)) => paged
+                        .items
+                        .into_iter()
+                        .filter(|c| c.r#type == media_type)
+                        .collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                };
+
+                // If searching with full title (e.g. "... Season 3") yielded nothing, retry with base title
+                if paged_items.is_empty() {
+                    if let Some(ref fb) = fb_title {
+                        if let Ok(Ok(paged)) = tokio::time::timeout(
+                            std::time::Duration::from_secs(8),
+                            provider.search(fb, 1),
+                        )
+                        .await
+                        {
+                            paged_items = paged
+                                .items
+                                .into_iter()
+                                .filter(|c| c.r#type == media_type)
+                                .collect();
+                        }
+                    }
+                }
+
                 let mut source_candidates = Vec::new();
-                if let Ok(Ok(paged)) = res {
-                    for card in paged.items {
-                        if card.r#type != media_type {
-                            continue;
+                for card in paged_items {
+                    let is_linked_match =
+                        linked_media_id.as_deref() == Some(card.id.as_str());
+                    let is_exact_ext = match ext_clone.as_ref() {
+                        Some(ext) if src_id == animex::SOURCE_ID => {
+                            ext.anilist_id.is_some()
+                                && card.id.parse::<i64>().ok() == ext.anilist_id
                         }
-                        let is_linked_match =
-                            linked_media_id.as_deref() == Some(card.id.as_str());
-                        let is_exact_ext = match ext_clone.as_ref() {
-                            Some(ext) if src_id == animex::SOURCE_ID => {
-                                ext.anilist_id.is_some()
-                                    && card.id.parse::<i64>().ok() == ext.anilist_id
-                            }
-                            Some(ext) if src_id == movy::SOURCE_ID && media_type != MediaType::ANIME => {
-                                ext.tmdb_id.is_some()
-                                    && card.id.parse::<i64>().ok() == ext.tmdb_id
-                            }
-                            _ => false,
-                        };
-                        let is_exact = is_linked_match || is_exact_ext;
-                        let score = if is_exact {
-                            1.0
-                        } else {
-                            score_title_match(&q_titles, &card.title, card.year, year)
-                        };
-                        if is_exact || score >= 0.35 {
-                            source_candidates.push(SourceSwitchCandidate {
-                                card,
-                                source_name: src_name.clone(),
-                                match_score: score,
-                                is_exact_id_match: is_exact,
-                            });
+                        Some(ext) if src_id == movy::SOURCE_ID && media_type != MediaType::ANIME => {
+                            ext.tmdb_id.is_some()
+                                && card.id.parse::<i64>().ok() == ext.tmdb_id
                         }
+                        _ => false,
+                    };
+                    let is_exact = is_linked_match || is_exact_ext;
+                    let score = if is_exact {
+                        1.0
+                    } else {
+                        score_title_match(&q_titles, &card.title, card.year, year)
+                    };
+                    if is_single_target || is_exact || score >= 0.35 {
+                        source_candidates.push(SourceSwitchCandidate {
+                            card,
+                            source_name: src_name.clone(),
+                            match_score: score,
+                            is_exact_id_match: is_exact,
+                        });
                     }
                 }
                 source_candidates.sort_by(|a, b| {
@@ -387,7 +426,7 @@ impl SourceManager {
                                 .unwrap_or(Ordering::Equal)
                         })
                 });
-                source_candidates.truncate(3);
+                source_candidates.truncate(if is_single_target { 12 } else { 3 });
                 source_candidates
             });
         }
@@ -1889,6 +1928,61 @@ fn detect_source_kind(url: &str, content: &str) -> DetectedSourceKind {
     }
 
     DetectedSourceKind::JsonManifest
+}
+
+/// Strips trailing season/part markers (e.g. "Season 3", "2. Sezon", "2nd Season", "Part 2")
+/// so source searches still find the anime when a source indexes it under its base title.
+fn strip_season_suffix_for_search(title: &str) -> Option<String> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.len() < 3 {
+        return None;
+    }
+    let mut end = words.len();
+    loop {
+        if end < 3 {
+            break;
+        }
+        let last = words[end - 1]
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_ascii_lowercase();
+        let prev = words[end - 2]
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_ascii_lowercase();
+
+        let is_trailing_num = last.chars().all(|c| c.is_ascii_digit())
+            || matches!(last.as_str(), "ii" | "iii" | "iv" | "v");
+        let is_prev_season_kw = matches!(prev.as_str(), "season" | "sezon" | "part" | "cour");
+
+        let is_ordinal_season = matches!(last.as_str(), "season" | "sezon")
+            && (prev.chars().all(|c| c.is_ascii_digit())
+                || prev.ends_with("nd")
+                || prev.ends_with("rd")
+                || prev.ends_with("th")
+                || prev.ends_with("st"));
+
+        if (is_trailing_num && is_prev_season_kw) || is_ordinal_season {
+            end -= 2;
+            continue;
+        }
+        break;
+    }
+    if end == words.len() {
+        return None;
+    }
+    let stripped = words[..end]
+        .join(" ")
+        .trim_end_matches(|c: char| matches!(c, ':' | '-' | '–' | '—' | ','))
+        .trim()
+        .to_string();
+    if stripped.len() >= 3 && !stripped.eq_ignore_ascii_case(trimmed) {
+        Some(stripped)
+    } else {
+        None
+    }
 }
 
 fn parse_media_types(raw: &[String]) -> Vec<MediaType> {

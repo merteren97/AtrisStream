@@ -121,13 +121,18 @@ export function SourceSwitcherSheet({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  const { data: candidates = [], isFetching } = useQuery({
+  const {
+    data: candidates = [],
+    isFetching,
+    error: searchError,
+  } = useQuery({
     queryKey: [
       "sourceSwitchCandidates",
       mediaType,
       debouncedQuery,
       selectedTargetSourceId,
       isPendingLink ? null : currentSourceId,
+      currentMediaId,
       externalIds?.anilistId ?? null,
       externalIds?.tmdbId ?? null,
     ],
@@ -137,7 +142,9 @@ export function SourceSwitcherSheet({
         debouncedQuery,
         selectedTargetSourceId || null,
         isPendingLink ? null : currentSourceId,
-        externalIds ?? null
+        externalIds ?? null,
+        currentMediaId,
+        uniqueAltTitles
       ),
     enabled: open && Boolean(selectedTargetSourceId) && debouncedQuery.length >= 1,
   });
@@ -311,9 +318,9 @@ export function SourceSwitcherSheet({
                 </div>
               )}
 
-              {switchError && (
+              {(switchError || searchError) && (
                 <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-300">
-                  {switchError}
+                  {switchError || String(searchError)}
                 </div>
               )}
 

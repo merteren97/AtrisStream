@@ -270,6 +270,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     const syncOrientation = () => {
       if (Date.now() < manualOrientationLockUntilRef.current) return;
       setIsFullscreen(mql.matches);
+      // Re-notify native bridge so iOS/Android immediately hides/shows status bar & home indicator on physical rotation
+      void setOrientationMode("player_auto");
     };
 
     syncOrientation();

@@ -124,7 +124,15 @@ function patchMainActivity(genAndroidDir) {
                     }
                     "player_auto" -> {
                         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
-                        controller.show(WindowInsetsCompat.Type.systemBars())
+                        val isLandscape = activity.resources.configuration.orientation ==
+                            android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                        if (isLandscape) {
+                            controller.systemBarsBehavior =
+                                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                            controller.hide(WindowInsetsCompat.Type.systemBars())
+                        } else {
+                            controller.show(WindowInsetsCompat.Type.systemBars())
+                        }
                     }
                     "landscape" -> {
                         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
