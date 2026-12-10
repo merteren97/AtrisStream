@@ -931,21 +931,33 @@ pub fn mpv_update_subtitle_appearance(
     state.mpv.update_subtitle_appearance(&appearance)
 }
 
+#[cfg(target_os = "ios")]
+static IOS_ORIENTATION_CB: std::sync::atomic::AtomicPtr<std::ffi::c_void> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub extern "C" fn atris_register_orientation_callback(cb: extern "C" fn(i32)) {
+    IOS_ORIENTATION_CB.store(
+        cb as *mut std::ffi::c_void,
+        std::sync::atomic::Ordering::Release,
+    );
+}
+
 #[tauri::command]
 pub fn set_orientation_mode(mode: String) -> Result<(), String> {
     #[cfg(target_os = "ios")]
     {
-        extern "C" {
-            fn atris_set_orientation_mode(mode: i32);
-        }
         let code = match mode.trim() {
             "portrait" => 0,
             "player_auto" => 1,
             "landscape" => 2,
             other => return Err(format!("Unsupported orientation mode: {other}")),
         };
-        unsafe {
-            atris_set_orientation_mode(code);
+        let ptr = IOS_ORIENTATION_CB.load(std::sync::atomic::Ordering::Acquire);
+        if !ptr.is_null() {
+            let cb: extern "C" fn(i32) = unsafe { std::mem::transmute(ptr) };
+            cb(code);
         }
         return Ok(());
     }

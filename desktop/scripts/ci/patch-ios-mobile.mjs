@@ -287,12 +287,16 @@ static void atris_swizzle_root_vc_if_needed(void) {
     });
 }
 
+extern "C" void atris_set_orientation_mode(int32_t mode);
+extern "C" void atris_register_orientation_callback(void (*cb)(int32_t));
+
 @interface AtrisOrientationBridgeLoader : NSObject
 @end
 
 @implementation AtrisOrientationBridgeLoader
 
 + (void)load {
+    atris_register_orientation_callback(&atris_set_orientation_mode);
     [[NSNotificationCenter defaultCenter]
         addObserverForName:UIApplicationDidFinishLaunchingNotification
                     object:nil
