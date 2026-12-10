@@ -23,6 +23,7 @@ import { usePreferences } from "../hooks/usePreferences";
 import { useUpdaterStore } from "../hooks/useUpdater";
 import { getDevicePlatformInfo } from "../lib/devicePlatform";
 import { isMobileOS } from "../lib/platform";
+import { SUBTITLE_LANGUAGE_OPTIONS } from "../lib/subtitleLanguages";
 import { api } from "../lib/tauri";
 import type { AppPreferences, MediaType, PlayerEngine } from "../types/models";
 
@@ -94,6 +95,24 @@ export function SettingsPage() {
   const textHex = `#${(prefs.subtitleAppearance.textColorArgb & 0xffffff)
     .toString(16)
     .padStart(6, "0")}`;
+
+  const verticalOffsetPct = prefs.subtitleAppearance.verticalOffsetPct ?? 8;
+  const edgeType = prefs.subtitleAppearance.edgeType ?? 1;
+
+  const previewTextShadow =
+    edgeType === 1
+      ? "0 2px 6px rgba(0, 0, 0, 0.9), 0 1px 2px rgba(0, 0, 0, 0.95)"
+      : edgeType === 2
+        ? "-1.5px -1.5px 0 #000, 1.5px -1.5px 0 #000, -1.5px 1.5px 0 #000, 1.5px 1.5px 0 #000, 0 0 4px rgba(0, 0, 0, 0.9)"
+        : "none";
+
+  const SUBTITLE_COLOR_SWATCHES = [
+    { label: "White", hex: "#ffffff", argb: 0xffffffff },
+    { label: "Yellow", hex: "#facc15", argb: 0xfffacc15 },
+    { label: "Cyan", hex: "#38bdf8", argb: 0xff38bdf8 },
+    { label: "Green", hex: "#4ade80", argb: 0xff4ade80 },
+    { label: "Rose", hex: "#fb7185", argb: 0xfffb7185 },
+  ];
 
   return (
     <div className="max-w-3xl space-y-6 pb-12">
@@ -224,35 +243,99 @@ export function SettingsPage() {
         <div className="flex items-center gap-2">
           <Subtitles className="h-5 w-5 text-[#38BDF8]" />
           <h2 className="text-base font-semibold text-[#F8FAFC]">
-            {t.settings.subtitleAppearance}
+            {t.settings.subtitleSettings}
           </h2>
         </div>
 
-        <div className="flex items-center justify-between">
-          <span className="text-sm text-[#F8FAFC]">
-            {t.settings.subtitleLang}
+        {/* Default Subtitle Language */}
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <span className="text-sm font-medium text-[#F8FAFC]">
+            {t.settings.defaultSubtitleLang}
           </span>
           <select
             value={prefs.preferredSubtitleLang}
             onChange={(e) =>
               updatePrefs({ preferredSubtitleLang: e.target.value })
             }
-            className="rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8]/60"
+            className="min-h-[40px] w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8]/60 sm:w-auto sm:min-w-[200px]"
           >
-            <option value="tr">Türkçe (tr)</option>
-            <option value="en">English (en)</option>
             <option value="off">{t.settings.subtitleOff}</option>
+            {SUBTITLE_LANGUAGE_OPTIONS.map((opt) => (
+              <option key={opt.code} value={opt.code}>
+                {prefs.language === "tr" ? opt.labelTr : opt.labelEn} ({opt.code})
+              </option>
+            ))}
           </select>
         </div>
 
-        <div className="flex items-center justify-between">
+        {/* Remember Last Selected Language */}
+        <div className="flex items-center justify-between gap-4 border-t border-white/[0.08] pt-4">
+          <div>
+            <p className="text-sm font-medium text-[#F8FAFC]">
+              {t.settings.rememberLastSubtitleLang}
+            </p>
+            <p className="text-xs text-[#8B95A7]">
+              {t.settings.rememberLastSubtitleLangDesc}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              updatePrefs({
+                rememberLastSubtitleLang: !prefs.rememberLastSubtitleLang,
+              })
+            }
+            className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
+              prefs.rememberLastSubtitleLang
+                ? "bg-[#38BDF8]"
+                : "bg-[#1F242E] ring-1 ring-white/[0.10]"
+            }`}
+          >
+            <span
+              className={`block h-5 w-5 rounded-full bg-white transition-transform ${
+                prefs.rememberLastSubtitleLang ? "translate-x-5" : "translate-x-0"
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* Vertical Offset (Height) */}
+        <div className="flex items-center justify-between gap-4 border-t border-white/[0.08] pt-4">
+          <div className="flex items-center gap-2">
+            <span className="text-sm text-[#F8FAFC]">
+              {t.settings.subtitleVerticalOffset}
+            </span>
+            <span className="rounded-md bg-[#38BDF8]/15 px-2 py-0.5 text-xs font-semibold text-[#38BDF8]">
+              {verticalOffsetPct}%
+            </span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={35}
+            step={1}
+            value={verticalOffsetPct}
+            onChange={(e) =>
+              updatePrefs({
+                subtitleAppearance: {
+                  ...prefs.subtitleAppearance,
+                  verticalOffsetPct: Number(e.target.value),
+                },
+              })
+            }
+            className="w-44 accent-[#38BDF8]"
+          />
+        </div>
+
+        {/* Font Size */}
+        <div className="flex items-center justify-between gap-4">
           <span className="text-sm text-[#F8FAFC]">
             {t.settings.fontSize}: {prefs.subtitleAppearance.fontSizeSp}sp
           </span>
           <input
             type="range"
             min={14}
-            max={34}
+            max={36}
             value={prefs.subtitleAppearance.fontSizeSp}
             onChange={(e) =>
               updatePrefs({
@@ -266,25 +349,53 @@ export function SettingsPage() {
           />
         </div>
 
-        <div className="flex items-center justify-between">
+        {/* Text Color */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="text-sm text-[#F8FAFC]">{t.settings.textColor}</span>
-          <input
-            type="color"
-            value={textHex}
-            onChange={(e) => {
-              const rgb = parseInt(e.target.value.slice(1), 16);
-              updatePrefs({
-                subtitleAppearance: {
-                  ...prefs.subtitleAppearance,
-                  textColorArgb: (0xff000000 | rgb) >>> 0,
-                },
-              });
-            }}
-            className="h-8 w-14 cursor-pointer rounded border border-white/[0.12] bg-transparent"
-          />
+          <div className="flex items-center gap-2">
+            {SUBTITLE_COLOR_SWATCHES.map((swatch) => {
+              const isSelected = textHex.toLowerCase() === swatch.hex;
+              return (
+                <button
+                  key={swatch.hex}
+                  type="button"
+                  title={swatch.label}
+                  onClick={() =>
+                    updatePrefs({
+                      subtitleAppearance: {
+                        ...prefs.subtitleAppearance,
+                        textColorArgb: swatch.argb,
+                      },
+                    })
+                  }
+                  className={`h-6 w-6 rounded-full border transition-transform ${
+                    isSelected
+                      ? "scale-110 border-[#38BDF8] ring-2 ring-[#38BDF8]/40"
+                      : "border-white/20 hover:scale-105"
+                  }`}
+                  style={{ backgroundColor: swatch.hex }}
+                />
+              );
+            })}
+            <input
+              type="color"
+              value={textHex}
+              onChange={(e) => {
+                const rgb = parseInt(e.target.value.slice(1), 16);
+                updatePrefs({
+                  subtitleAppearance: {
+                    ...prefs.subtitleAppearance,
+                    textColorArgb: (0xff000000 | rgb) >>> 0,
+                  },
+                });
+              }}
+              className="ml-1 h-7 w-10 cursor-pointer rounded border border-white/[0.12] bg-transparent"
+            />
+          </div>
         </div>
 
-        <div className="flex items-center justify-between">
+        {/* Background Opacity */}
+        <div className="flex items-center justify-between gap-4">
           <span className="text-sm text-[#F8FAFC]">
             {t.settings.bgOpacity}: {bgOpacity}%
           </span>
@@ -304,6 +415,65 @@ export function SettingsPage() {
             }}
             className="w-44 accent-[#38BDF8]"
           />
+        </div>
+
+        {/* Edge Style */}
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <span className="text-sm text-[#F8FAFC]">
+            {t.settings.subtitleEdgeStyle}
+          </span>
+          <div className="inline-flex rounded-[10px] border border-white/[0.08] bg-[#0B0C10] p-1">
+            {[
+              { value: 0, label: t.settings.edgeNone },
+              { value: 1, label: t.settings.edgeDropShadow },
+              { value: 2, label: t.settings.edgeOutline },
+            ].map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                onClick={() =>
+                  updatePrefs({
+                    subtitleAppearance: {
+                      ...prefs.subtitleAppearance,
+                      edgeType: option.value,
+                    },
+                  })
+                }
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                  edgeType === option.value
+                    ? "bg-[#38BDF8] text-[#0B0C10]"
+                    : "text-[#8B95A7] hover:text-[#F8FAFC]"
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Live 16:9 Preview */}
+        <div className="border-t border-white/[0.08] pt-4">
+          <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-white/[0.08] bg-gradient-to-b from-[#0F172A] via-[#0B0C10] to-[#050608]">
+            <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_35%,rgba(56,189,248,0.12),transparent_65%)]" />
+            <div
+              className="pointer-events-none absolute inset-x-4 flex justify-center transition-all duration-150"
+              style={{ bottom: `${verticalOffsetPct}%` }}
+            >
+              <span
+                className="rounded px-2.5 py-1 text-center font-medium leading-snug"
+                style={{
+                  fontSize: `${Math.round(prefs.subtitleAppearance.fontSizeSp * 0.85)}px`,
+                  color: textHex,
+                  backgroundColor: `rgba(0, 0, 0, ${bgOpacity / 100})`,
+                  textShadow: previewTextShadow,
+                }}
+              >
+                {prefs.language === "tr"
+                  ? "Örnek altyazı önizlemesi — AtrisStream"
+                  : "Sample subtitle preview — AtrisStream"}
+              </span>
+            </div>
+          </div>
         </div>
       </section>
 

@@ -40,6 +40,17 @@ export default function App() {
   useAutoUpdateCheck();
   useEffect(() => installNativeHardening(), []);
 
+  useEffect(() => {
+    if (playerSession) {
+      document.documentElement.classList.add("player-active");
+    } else {
+      document.documentElement.classList.remove("player-active");
+    }
+    return () => {
+      document.documentElement.classList.remove("player-active");
+    };
+  }, [playerSession]);
+
   // Silent cross-device auto-sync on app launch (after 2s delay)
   useEffect(() => {
     const timer = window.setTimeout(() => {

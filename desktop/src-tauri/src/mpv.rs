@@ -405,18 +405,9 @@ impl MpvController {
                 let _ = api.set_option_str(ctx, "start", &start_sec);
             }
 
-            let font_size = (subtitle_appearance.font_size_sp * 2.2).clamp(18.0, 96.0);
-            let _ = api.set_option_str(ctx, "sub-font-size", &format!("{font_size:.0}"));
-            let _ = api.set_option_str(
-                ctx,
-                "sub-color",
-                &argb_to_mpv_hex(subtitle_appearance.text_color_argb),
-            );
-            let _ = api.set_option_str(
-                ctx,
-                "sub-back-color",
-                &argb_to_mpv_hex(subtitle_appearance.background_color_argb),
-            );
+            for (name, val) in subtitle_appearance_properties(&subtitle_appearance) {
+                let _ = api.set_option_str(ctx, name, &val);
+            }
 
             let rc = unsafe { (api.mpv_initialize)(ctx) };
             if rc < 0 {
@@ -667,6 +658,15 @@ impl MpvController {
             .set_property_str(sess.handle.0, "sub-delay", &format!("{clamped:.2}"))
     }
 
+    pub fn update_subtitle_appearance(&self, appearance: &SubtitleAppearance) -> Result<(), String> {
+        let guard = self.session.lock().map_err(|_| "Session lock poisoned")?;
+        let sess = guard.as_ref().ok_or("No active mpv session")?;
+        for (name, val) in subtitle_appearance_properties(appearance) {
+            sess.api.set_property_str(sess.handle.0, name, &val)?;
+        }
+        Ok(())
+    }
+
     pub fn stop(&self) -> Result<(), String> {
         let mut sess_opt = {
             let mut guard = self.session.lock().map_err(|_| "Session lock poisoned")?;
@@ -810,6 +810,38 @@ fn argb_to_mpv_hex(argb: i64) -> String {
     format!("#{val:08X}")
 }
 
+fn subtitle_appearance_properties(appearance: &SubtitleAppearance) -> Vec<(&'static str, String)> {
+    let font_size = if appearance.font_size_sp.is_finite() {
+        (appearance.font_size_sp * 2.2).clamp(18.0, 96.0)
+    } else {
+        44.0
+    };
+    let offset_pct = if appearance.vertical_offset_pct.is_finite() {
+        appearance.vertical_offset_pct.clamp(0.0, 35.0)
+    } else {
+        8.0
+    };
+    let sub_pos = (100.0 - offset_pct).round();
+    let (border_size, shadow_offset) = match appearance.edge_type {
+        0 => ("0", "0"),
+        1 => ("2", "0"),
+        2 => ("0", "2"),
+        _ => ("2", "2"),
+    };
+
+    vec![
+        ("sub-font-size", format!("{font_size:.0}")),
+        ("sub-color", argb_to_mpv_hex(appearance.text_color_argb)),
+        (
+            "sub-back-color",
+            argb_to_mpv_hex(appearance.background_color_argb),
+        ),
+        ("sub-pos", format!("{sub_pos:.0}")),
+        ("sub-border-size", border_size.to_string()),
+        ("sub-shadow-offset", shadow_offset.to_string()),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -851,6 +883,34 @@ mod tests {
     fn argb_to_mpv_hex_formats_correctly() {
         assert_eq!(argb_to_mpv_hex(0xFFFFFFFFu32 as i64), "#FFFFFFFF");
         assert_eq!(argb_to_mpv_hex(0x80000000u32 as i64), "#80000000");
+    }
+
+    #[test]
+    fn subtitle_appearance_properties_maps_all_fields() {
+        let appearance = SubtitleAppearance {
+            font_size_sp: 25.0,
+            text_color_argb: 0xFFFFFFFF,
+            background_color_argb: 0x80000000,
+            edge_type: 2,
+            vertical_offset_pct: 12.0,
+        };
+        let props = subtitle_appearance_properties(&appearance);
+        assert!(props.contains(&("sub-font-size", "55".to_string())));
+        assert!(props.contains(&("sub-color", "#FFFFFFFF".to_string())));
+        assert!(props.contains(&("sub-back-color", "#80000000".to_string())));
+        assert!(props.contains(&("sub-pos", "88".to_string())));
+        assert!(props.contains(&("sub-border-size", "0".to_string())));
+        assert!(props.contains(&("sub-shadow-offset", "2".to_string())));
+
+        let clamped = SubtitleAppearance {
+            vertical_offset_pct: 90.0,
+            edge_type: 0,
+            ..appearance
+        };
+        let clamped_props = subtitle_appearance_properties(&clamped);
+        assert!(clamped_props.contains(&("sub-pos", "65".to_string())));
+        assert!(clamped_props.contains(&("sub-border-size", "0".to_string())));
+        assert!(clamped_props.contains(&("sub-shadow-offset", "0".to_string())));
     }
 
     #[test]

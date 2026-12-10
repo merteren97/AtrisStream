@@ -468,6 +468,10 @@ export const api = {
     isTauriRuntime()
       ? invoke<void>("mpv_set_sub_delay", { delaySecs })
       : mockApi.mpvSetSubDelay(),
+  mpvUpdateSubtitleAppearance: (appearance: SubtitleAppearance) =>
+    isTauriRuntime()
+      ? invoke<void>("mpv_update_subtitle_appearance", { appearance })
+      : Promise.resolve(),
   mpvStop: () =>
     isTauriRuntime() ? invoke<void>("mpv_stop") : mockApi.mpvStop(),
   mpvSetViewport: (topInsetLogical: number) =>

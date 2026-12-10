@@ -8,12 +8,14 @@ const DEFAULT_PREFS: AppPreferences = {
   hardwareDecoding: true,
   preferredQuality: "Auto",
   preferredSubtitleLang: "tr",
+  rememberLastSubtitleLang: true,
   language: "tr",
   subtitleAppearance: {
     fontSizeSp: 20,
     textColorArgb: 0xffffffff,
     backgroundColorArgb: 0x80000000,
     edgeType: 1,
+    verticalOffsetPct: 8,
   },
   primaryMovieSourceId: "builtin_movy_sx",
   primaryTvSourceId: "builtin_movy_sx",
@@ -30,7 +32,14 @@ export function usePreferences() {
   });
 
   const prefs: AppPreferences = query.data
-    ? { ...DEFAULT_PREFS, ...query.data }
+    ? {
+        ...DEFAULT_PREFS,
+        ...query.data,
+        subtitleAppearance: {
+          ...DEFAULT_PREFS.subtitleAppearance,
+          ...(query.data.subtitleAppearance ?? {}),
+        },
+      }
     : DEFAULT_PREFS;
   const t = getTranslations(prefs.language);
 

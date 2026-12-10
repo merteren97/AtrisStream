@@ -248,31 +248,62 @@ fn parse_subtitle_entry(
         "SubLanguageID",
         "display",
     ];
-    let matched_lang = lang_candidates
+    let is_all = matches!(target_lang.trim(), "all" | "*");
+    let first_lang_candidate = lang_candidates
         .iter()
         .filter_map(|key| item.get(*key).and_then(|v| v.as_str()))
-        .any(|candidate| matches_language(candidate, target_lang));
+        .map(str::trim)
+        .find(|s| !s.is_empty());
 
-    if !matched_lang {
-        return None;
+    if !is_all {
+        let matched_lang = lang_candidates
+            .iter()
+            .filter_map(|key| item.get(*key).and_then(|v| v.as_str()))
+            .any(|candidate| matches_language(candidate, target_lang));
+
+        if !matched_lang {
+            return None;
+        }
     }
 
     let release = ["release", "fileName", "filename", "SubFileName", "title", "name"]
         .iter()
         .find_map(|key| item.get(*key).and_then(|v| v.as_str()))
         .map(str::trim)
-        .filter(|s| !s.is_empty() && !matches_language(s, target_lang));
+        .filter(|s| {
+            if s.is_empty() {
+                return false;
+            }
+            if is_all {
+                first_lang_candidate
+                    .map(|lang| !matches_language(s, lang))
+                    .unwrap_or(true)
+            } else {
+                !matches_language(s, target_lang)
+            }
+        });
 
     let explicit_format = ["format", "ext"]
         .iter()
         .find_map(|key| item.get(*key).and_then(|v| v.as_str()));
 
+    let track_lang = if is_all {
+        first_lang_candidate
+            .and_then(|c| canonical_lang_entry(c).map(|e| e.iso1).or(Some(c)))
+            .unwrap_or("und")
+            .to_lowercase()
+    } else {
+        canonical_lang_entry(target_lang)
+            .map(|e| e.iso1.to_string())
+            .unwrap_or_else(|| target_lang.trim().to_lowercase())
+    };
+
     let format = detect_subtitle_format(explicit_format, url, release);
-    let label = build_subtitle_label(target_lang, release, provider_name);
+    let label = build_subtitle_label(&track_lang, release, provider_name);
 
     Some(SubtitleTrack {
         url: url.to_string(),
-        language: target_lang.to_string(),
+        language: track_lang,
         label,
         format,
         headers: HashMap::new(),
@@ -280,21 +311,110 @@ fn parse_subtitle_entry(
     })
 }
 
+struct LangAliasEntry {
+    iso1: &'static str,
+    display: &'static str,
+    aliases: &'static [&'static str],
+}
+
+const LANG_ALIAS_TABLE: &[LangAliasEntry] = &[
+    LangAliasEntry {
+        iso1: "tr",
+        display: "Türkçe",
+        aliases: &["tr", "tur", "turkish", "türkçe", "turkce"],
+    },
+    LangAliasEntry {
+        iso1: "en",
+        display: "English",
+        aliases: &["en", "eng", "english"],
+    },
+    LangAliasEntry {
+        iso1: "de",
+        display: "Deutsch",
+        aliases: &["de", "ger", "deu", "german", "deutsch"],
+    },
+    LangAliasEntry {
+        iso1: "fr",
+        display: "Français",
+        aliases: &["fr", "fre", "fra", "french", "français", "francais"],
+    },
+    LangAliasEntry {
+        iso1: "es",
+        display: "Español",
+        aliases: &["es", "spa", "spanish", "español", "espanol"],
+    },
+    LangAliasEntry {
+        iso1: "ja",
+        display: "Japanese",
+        aliases: &["ja", "jpn", "japanese"],
+    },
+    LangAliasEntry {
+        iso1: "ar",
+        display: "Arabic",
+        aliases: &["ar", "ara", "arabic"],
+    },
+    LangAliasEntry {
+        iso1: "pt",
+        display: "Portuguese",
+        aliases: &["pt", "por", "portuguese"],
+    },
+    LangAliasEntry {
+        iso1: "it",
+        display: "Italian",
+        aliases: &["it", "ita", "italian"],
+    },
+    LangAliasEntry {
+        iso1: "ru",
+        display: "Russian",
+        aliases: &["ru", "rus", "russian"],
+    },
+    LangAliasEntry {
+        iso1: "ko",
+        display: "Korean",
+        aliases: &["ko", "kor", "korean"],
+    },
+    LangAliasEntry {
+        iso1: "zh",
+        display: "Chinese",
+        aliases: &["zh", "chi", "zho", "chinese"],
+    },
+    LangAliasEntry {
+        iso1: "nl",
+        display: "Dutch",
+        aliases: &["nl", "dut", "nld", "dutch"],
+    },
+    LangAliasEntry {
+        iso1: "pl",
+        display: "Polish",
+        aliases: &["pl", "pol", "polish"],
+    },
+];
+
+fn canonical_lang_entry(raw: &str) -> Option<&'static LangAliasEntry> {
+    let norm = raw.trim().to_lowercase();
+    if norm.is_empty() {
+        return None;
+    }
+    let base = norm.split(['-', '_']).next().unwrap_or(&norm);
+    LANG_ALIAS_TABLE
+        .iter()
+        .find(|entry| entry.aliases.iter().any(|&a| a == norm || a == base))
+}
+
 pub(crate) fn matches_language(candidate: &str, target_lang: &str) -> bool {
-    let norm = candidate.trim().to_ascii_lowercase();
+    let norm = candidate.trim().to_lowercase();
     if norm.is_empty() {
         return false;
     }
-    let target = target_lang.trim().to_ascii_lowercase();
-    if target == "tr" || target == "tur" || target == "turkish" {
-        return matches!(norm.as_str(), "tr" | "tur" | "turkish" | "türkçe")
-            || norm.starts_with("tr-")
-            || norm.starts_with("tr_");
+    let target = target_lang.trim().to_lowercase();
+    if target == "all" || target == "*" {
+        return true;
     }
-    if target == "en" || target == "eng" || target == "english" {
-        return matches!(norm.as_str(), "en" | "eng" | "english")
-            || norm.starts_with("en-")
-            || norm.starts_with("en_");
+    if let Some(target_entry) = canonical_lang_entry(&target) {
+        if let Some(cand_entry) = canonical_lang_entry(&norm) {
+            return cand_entry.iso1 == target_entry.iso1;
+        }
+        return false;
     }
     norm == target
         || norm.starts_with(&format!("{target}-"))
@@ -344,11 +464,9 @@ fn build_subtitle_label(
     release: Option<&str>,
     provider_name: &str,
 ) -> String {
-    let lang_prefix = match target_lang {
-        "tr" | "tur" | "turkish" => "Türkçe".to_string(),
-        "en" | "eng" | "english" => "English".to_string(),
-        other => other.to_ascii_uppercase(),
-    };
+    let lang_prefix = canonical_lang_entry(target_lang)
+        .map(|entry| entry.display.to_string())
+        .unwrap_or_else(|| target_lang.trim().to_ascii_uppercase());
     match release {
         Some(rel) => format!("{lang_prefix} · {rel} ({provider_name})"),
         None => format!("{lang_prefix} ({provider_name})"),
@@ -492,5 +610,78 @@ mod tests {
             build_opensubtitles_url("tt1234567", MediaType::ANIME, Some(2), Some(12)),
             "https://opensubtitles-v3.strem.io/subtitles/series/tt1234567:2:12.json"
         );
+    }
+
+    #[test]
+    fn matches_language_supports_iso_aliases_and_wildcards() {
+        assert!(matches_language("türkçe", "tr"));
+        assert!(matches_language("TUR", "turkish"));
+        assert!(matches_language("en-US", "eng"));
+        assert!(matches_language("ger", "de"));
+        assert!(matches_language("deu", "deutsch"));
+        assert!(matches_language("fre", "français"));
+        assert!(matches_language("fra", "french"));
+        assert!(matches_language("spa", "español"));
+        assert!(matches_language("jpn", "ja"));
+        assert!(matches_language("ara", "arabic"));
+        assert!(matches_language("por", "pt-BR"));
+        assert!(matches_language("ita", "it"));
+        assert!(matches_language("rus", "russian"));
+        assert!(matches_language("kor", "ko"));
+        assert!(matches_language("chi", "zh"));
+        assert!(matches_language("zho", "chinese"));
+        assert!(matches_language("dut", "nl"));
+        assert!(matches_language("nld", "dutch"));
+        assert!(matches_language("pol", "polish"));
+        assert!(!matches_language("en", "tr"));
+        assert!(!matches_language("", "all"));
+        assert!(matches_language("ja", "all"));
+        assert!(matches_language("es", "*"));
+    }
+
+    #[test]
+    fn build_subtitle_label_uses_display_names_for_aliases() {
+        assert_eq!(
+            build_subtitle_label("ger", Some("Movie.2024"), "OpenSubtitles"),
+            "Deutsch · Movie.2024 (OpenSubtitles)"
+        );
+        assert_eq!(
+            build_subtitle_label("fre", None, "Vidy"),
+            "Français (Vidy)"
+        );
+        assert_eq!(
+            build_subtitle_label("spa", None, "Vidy"),
+            "Español (Vidy)"
+        );
+        assert_eq!(
+            build_subtitle_label("zho", None, "OpenSubtitles"),
+            "Chinese (OpenSubtitles)"
+        );
+    }
+
+    #[test]
+    fn parses_all_languages_when_target_is_all_or_star() {
+        let json = r#"[
+            {
+                "url": "https://subtitles.vidy.st/sub/1.srt",
+                "lang": "ger",
+                "release": "Movie.2024.DE"
+            },
+            {
+                "url": "https://subtitles.vidy.st/sub/2.srt",
+                "lang": "jpn",
+                "release": "Movie.2024.JA"
+            }
+        ]"#;
+
+        let all_tracks = parse_vidy_subtitles(json, "all");
+        assert_eq!(all_tracks.len(), 2);
+        assert_eq!(all_tracks[0].language, "de");
+        assert_eq!(all_tracks[0].label, "Deutsch · Movie.2024.DE (Vidy)");
+        assert_eq!(all_tracks[1].language, "ja");
+        assert_eq!(all_tracks[1].label, "Japanese · Movie.2024.JA (Vidy)");
+
+        let star_tracks = parse_vidy_subtitles(json, "*");
+        assert_eq!(star_tracks.len(), 2);
     }
 }

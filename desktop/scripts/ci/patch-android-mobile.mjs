@@ -35,12 +35,120 @@ function patchManifest(manifestPath) {
     changed = true;
   }
 
+  // Default to portrait app-wide and handle orientation/size changes without recreating MainActivity.
+  if (!xml.includes("android:screenOrientation")) {
+    xml = xml.replace("<activity", '<activity\n            android:screenOrientation="portrait"');
+    changed = true;
+  }
+
+  if (!xml.includes("android:configChanges")) {
+    xml = xml.replace(
+      "<activity",
+      '<activity\n            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"'
+    );
+    changed = true;
+  }
+
   if (changed) {
     fs.writeFileSync(manifestPath, xml, "utf8");
     console.log(`Patched ${manifestPath}`);
   } else {
     console.log(`AndroidManifest.xml already up to date (${manifestPath}).`);
   }
+}
+
+function findMainActivity(javaRootDir) {
+  if (!fs.existsSync(javaRootDir)) {
+    return null;
+  }
+  for (const entry of fs.readdirSync(javaRootDir, { withFileTypes: true })) {
+    const fullPath = path.join(javaRootDir, entry.name);
+    if (entry.isDirectory()) {
+      const found = findMainActivity(fullPath);
+      if (found) return found;
+    } else if (entry.isFile() && entry.name === "MainActivity.kt") {
+      return fullPath;
+    }
+  }
+  return null;
+}
+
+function patchMainActivity(genAndroidDir) {
+  const javaRootDir = path.join(genAndroidDir, "app", "src", "main", "java");
+  const mainActivityPath = findMainActivity(javaRootDir);
+  if (!mainActivityPath) {
+    throw new Error(`MainActivity.kt not found under ${javaRootDir}`);
+  }
+
+  let kt = fs.readFileSync(mainActivityPath, "utf8");
+  if (kt.includes("AtrisOrientationBridge") && kt.includes("__atrisOrientation")) {
+    console.log(`MainActivity.kt already up to date (${mainActivityPath}).`);
+    return;
+  }
+
+  const requiredImports = [
+    "import android.content.pm.ActivityInfo",
+    "import android.webkit.JavascriptInterface",
+    "import android.webkit.WebView",
+    "import androidx.core.view.WindowCompat",
+    "import androidx.core.view.WindowInsetsCompat",
+    "import androidx.core.view.WindowInsetsControllerCompat",
+  ];
+
+  const missingImports = requiredImports.filter((imp) => !kt.includes(imp));
+  if (missingImports.length > 0) {
+    const packageRe = /^(package\s+[^\r\n]+)$/m;
+    if (packageRe.test(kt)) {
+      kt = kt.replace(packageRe, `$1\n\n${missingImports.join("\n")}`);
+    } else {
+      kt = `${missingImports.join("\n")}\n\n${kt}`;
+    }
+  }
+
+  const bridgeInjection = `
+    override fun onWebViewCreate(webView: WebView) {
+        super.onWebViewCreate(webView)
+        webView.addJavascriptInterface(AtrisOrientationBridge(this), "__atrisOrientation")
+    }
+
+    private class AtrisOrientationBridge(private val activity: MainActivity) {
+        @JavascriptInterface
+        fun setMode(mode: String) {
+            activity.runOnUiThread {
+                val window = activity.window
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                when (mode) {
+                    "portrait" -> {
+                        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        controller.show(WindowInsetsCompat.Type.systemBars())
+                    }
+                    "player_auto" -> {
+                        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+                        controller.show(WindowInsetsCompat.Type.systemBars())
+                    }
+                    "landscape" -> {
+                        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        controller.systemBarsBehavior =
+                            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                        controller.hide(WindowInsetsCompat.Type.systemBars())
+                    }
+                }
+            }
+        }
+    }`;
+
+  const openClassRe = /(class\s+MainActivity\s*:\s*TauriActivity\s*\(\s*\)\s*\{)/;
+  const emptyClassRe = /(class\s+MainActivity\s*:\s*TauriActivity\s*\(\s*\))/;
+  if (openClassRe.test(kt)) {
+    kt = kt.replace(openClassRe, `$1${bridgeInjection}`);
+  } else if (emptyClassRe.test(kt)) {
+    kt = kt.replace(emptyClassRe, `$1 {${bridgeInjection}\n}`);
+  } else {
+    throw new Error(`Could not locate MainActivity class declaration in ${mainActivityPath}`);
+  }
+
+  fs.writeFileSync(mainActivityPath, kt, "utf8");
+  console.log(`Patched ${mainActivityPath}`);
 }
 
 function patchTauriProperties(propsPath, versionName, versionCode) {
@@ -153,6 +261,7 @@ function main() {
   }
 
   patchManifest(manifestPath);
+  patchMainActivity(genAndroidDir);
 
   const versionName = process.env.ANDROID_VERSION_NAME?.trim() || "";
   const versionCode = process.env.ANDROID_VERSION_CODE?.trim() || "";

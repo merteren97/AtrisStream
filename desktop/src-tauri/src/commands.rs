@@ -924,6 +924,40 @@ pub async fn mpv_set_sub_delay(
 }
 
 #[tauri::command]
+pub fn mpv_update_subtitle_appearance(
+    state: State<'_, AppState>,
+    appearance: SubtitleAppearance,
+) -> Result<(), String> {
+    state.mpv.update_subtitle_appearance(&appearance)
+}
+
+#[tauri::command]
+pub fn set_orientation_mode(mode: String) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        extern "C" {
+            fn atris_set_orientation_mode(mode: i32);
+        }
+        let code = match mode.trim() {
+            "portrait" => 0,
+            "player_auto" => 1,
+            "landscape" => 2,
+            other => return Err(format!("Unsupported orientation mode: {other}")),
+        };
+        unsafe {
+            atris_set_orientation_mode(code);
+        }
+        return Ok(());
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = mode;
+        Ok(())
+    }
+}
+
+#[tauri::command]
 pub async fn mpv_stop(state: State<'_, AppState>) -> Result<(), String> {
     state.mpv.stop()
 }

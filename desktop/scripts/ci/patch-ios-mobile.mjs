@@ -78,6 +78,48 @@ function patchInfoPlist(plistPath, versionName, versionCode) {
     changed = true;
   }
 
+  const requiredOrientations = [
+    "UIInterfaceOrientationPortrait",
+    "UIInterfaceOrientationLandscapeLeft",
+    "UIInterfaceOrientationLandscapeRight",
+  ];
+  const orientationsRe = /(<key>UISupportedInterfaceOrientations<\/key>\s*<array>)([\s\S]*?)(<\/array>)/;
+  const orientationsMatch = xml.match(orientationsRe);
+  if (orientationsMatch) {
+    let arrayBody = orientationsMatch[2];
+    const missing = requiredOrientations.filter((o) => !arrayBody.includes(`<string>${o}</string>`));
+    if (missing.length > 0) {
+      const additions = missing.map((o) => `\t\t<string>${o}</string>`).join("\n");
+      const trimmedEnd = arrayBody.replace(/\s*$/, "");
+      arrayBody = `${trimmedEnd}\n${additions}\n\t`;
+      xml = xml.replace(orientationsRe, `$1${arrayBody}$3`);
+      changed = true;
+    }
+  } else {
+    const orientationsBlock =
+      `\t<key>UISupportedInterfaceOrientations</key>\n` +
+      `\t<array>\n` +
+      requiredOrientations.map((o) => `\t\t<string>${o}</string>`).join("\n") +
+      `\n\t</array>\n`;
+    xml = xml.replace("</dict>", `${orientationsBlock}</dict>`);
+    changed = true;
+  }
+
+  const statusBarRe = /(<key>UIViewControllerBasedStatusBarAppearance<\/key>\s*)(<(?:true|false)\/>)/;
+  if (statusBarRe.test(xml)) {
+    const updated = xml.replace(statusBarRe, "$1<true/>");
+    if (updated !== xml) {
+      xml = updated;
+      changed = true;
+    }
+  } else {
+    const statusBarBlock =
+      `\t<key>UIViewControllerBasedStatusBarAppearance</key>\n` +
+      `\t<true/>\n`;
+    xml = xml.replace("</dict>", `${statusBarBlock}</dict>`);
+    changed = true;
+  }
+
   if (versionName) {
     const updated = setPlistString(xml, "CFBundleShortVersionString", versionName);
     if (updated !== xml) {
@@ -157,6 +199,201 @@ function regenerateXcodeprojIfPossible(genAppleDir) {
   execFileSync("xcodegen", ["generate"], { cwd: genAppleDir, stdio: "inherit" });
 }
 
+const ORIENTATION_BRIDGE_MM = `#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+#include <stdint.h>
+
+static UIInterfaceOrientationMask gAtrisOrientationMask = UIInterfaceOrientationMaskPortrait;
+static BOOL gAtrisStatusBarHidden = NO;
+
+static UIViewController *atris_find_root_view_controller(void) {
+    UIApplication *app = UIApplication.sharedApplication;
+    for (UIScene *scene in app.connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) {
+            continue;
+        }
+        UIWindowScene *windowScene = (UIWindowScene *)scene;
+        for (UIWindow *window in windowScene.windows) {
+            if (window.isKeyWindow && window.rootViewController != nil) {
+                return window.rootViewController;
+            }
+        }
+        if (windowScene.windows.firstObject.rootViewController != nil) {
+            return windowScene.windows.firstObject.rootViewController;
+        }
+    }
+    return nil;
+}
+
+static UIWindowScene *atris_find_window_scene(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]]) {
+            return (UIWindowScene *)scene;
+        }
+    }
+    return nil;
+}
+
+static UIInterfaceOrientationMask atris_supportedInterfaceOrientationsForWindow(
+    id self,
+    SEL _cmd,
+    UIApplication *application,
+    UIWindow *window
+) {
+    return gAtrisOrientationMask;
+}
+
+static BOOL atris_prefersStatusBarHidden(id self, SEL _cmd) {
+    return gAtrisStatusBarHidden;
+}
+
+static void atris_swizzle_delegate_if_needed(void) {
+    static dispatch_once_t onceToken;
+    id<UIApplicationDelegate> delegate = UIApplication.sharedApplication.delegate;
+    if (delegate == nil) {
+        return;
+    }
+    dispatch_once(&onceToken, ^{
+        Class delegateClass = object_getClass(delegate);
+        SEL sel = @selector(application:supportedInterfaceOrientationsForWindow:);
+        Method existing = class_getInstanceMethod(delegateClass, sel);
+        const char *types = existing != NULL ? method_getTypeEncoding(existing) : "Q@:@@";
+        class_replaceMethod(
+            delegateClass,
+            sel,
+            (IMP)atris_supportedInterfaceOrientationsForWindow,
+            types
+        );
+    });
+}
+
+static void atris_swizzle_root_vc_if_needed(void) {
+    static dispatch_once_t onceToken;
+    UIViewController *rootVC = atris_find_root_view_controller();
+    if (rootVC == nil) {
+        return;
+    }
+    dispatch_once(&onceToken, ^{
+        Class vcClass = [rootVC class];
+        SEL sel = @selector(prefersStatusBarHidden);
+        Method existing = class_getInstanceMethod(vcClass, sel);
+        const char *types = existing != NULL ? method_getTypeEncoding(existing) : "B@:";
+        class_replaceMethod(
+            vcClass,
+            sel,
+            (IMP)atris_prefersStatusBarHidden,
+            types
+        );
+    });
+}
+
+@interface AtrisOrientationBridgeLoader : NSObject
+@end
+
+@implementation AtrisOrientationBridgeLoader
+
++ (void)load {
+    [[NSNotificationCenter defaultCenter]
+        addObserverForName:UIApplicationDidFinishLaunchingNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification * _Nonnull note) {
+                    atris_swizzle_delegate_if_needed();
+                    atris_swizzle_root_vc_if_needed();
+                }];
+}
+
+@end
+
+extern "C" void atris_set_orientation_mode(int32_t mode) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        atris_swizzle_delegate_if_needed();
+        atris_swizzle_root_vc_if_needed();
+
+        UIViewController *rootVC = atris_find_root_view_controller();
+        UIWindowScene *windowScene = atris_find_window_scene();
+
+        if (mode == 2) {
+            gAtrisOrientationMask = UIInterfaceOrientationMaskLandscape;
+            gAtrisStatusBarHidden = YES;
+            if (@available(iOS 16.0, *)) {
+                [rootVC setNeedsUpdateOfSupportedInterfaceOrientations];
+                if (windowScene != nil) {
+                    UIWindowSceneGeometryPreferencesIOS *prefs =
+                        [[UIWindowSceneGeometryPreferencesIOS alloc]
+                            initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscapeRight];
+                    [windowScene requestGeometryUpdateWithPreferences:prefs
+                                                         errorHandler:^(NSError * _Nonnull error) {
+                        (void)error;
+                    }];
+                }
+                [rootVC setNeedsStatusBarAppearanceUpdate];
+            } else {
+                [[UIDevice currentDevice] setValue:@(UIInterfaceOrientationLandscapeRight)
+                                            forKey:@"orientation"];
+                [UIViewController attemptRotationToDeviceOrientation];
+                [rootVC setNeedsStatusBarAppearanceUpdate];
+            }
+        } else if (mode == 1) {
+            gAtrisOrientationMask = UIInterfaceOrientationMaskAllButUpsideDown;
+            gAtrisStatusBarHidden = NO;
+            if (@available(iOS 16.0, *)) {
+                [rootVC setNeedsUpdateOfSupportedInterfaceOrientations];
+                [rootVC setNeedsStatusBarAppearanceUpdate];
+            } else {
+                [UIViewController attemptRotationToDeviceOrientation];
+                [rootVC setNeedsStatusBarAppearanceUpdate];
+            }
+        } else {
+            gAtrisOrientationMask = UIInterfaceOrientationMaskPortrait;
+            gAtrisStatusBarHidden = NO;
+            if (@available(iOS 16.0, *)) {
+                [rootVC setNeedsUpdateOfSupportedInterfaceOrientations];
+                if (windowScene != nil) {
+                    UIWindowSceneGeometryPreferencesIOS *prefs =
+                        [[UIWindowSceneGeometryPreferencesIOS alloc]
+                            initWithInterfaceOrientations:UIInterfaceOrientationMaskPortrait];
+                    [windowScene requestGeometryUpdateWithPreferences:prefs
+                                                         errorHandler:^(NSError * _Nonnull error) {
+                        (void)error;
+                    }];
+                }
+                [rootVC setNeedsStatusBarAppearanceUpdate];
+            } else {
+                [[UIDevice currentDevice] setValue:@(UIInterfaceOrientationPortrait)
+                                            forKey:@"orientation"];
+                [UIViewController attemptRotationToDeviceOrientation];
+                [rootVC setNeedsStatusBarAppearanceUpdate];
+            }
+        }
+    });
+}
+`;
+
+function installOrientationBridge(genAppleDir) {
+  const sourcesDir = path.join(genAppleDir, "Sources");
+  if (!fs.existsSync(sourcesDir)) {
+    throw new Error(`Expected Apple Sources directory at ${sourcesDir}`);
+  }
+  const appDirs = fs
+    .readdirSync(sourcesDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."));
+  if (appDirs.length === 0) {
+    throw new Error(`No app source subdirectory found under ${sourcesDir}`);
+  }
+  const targetDir = path.join(sourcesDir, appDirs[0].name);
+  const bridgePath = path.join(targetDir, "AtrisOrientationBridge.mm");
+
+  if (fs.existsSync(bridgePath) && fs.readFileSync(bridgePath, "utf8") === ORIENTATION_BRIDGE_MM) {
+    console.log(`AtrisOrientationBridge.mm already up to date (${bridgePath}).`);
+    return false;
+  }
+
+  fs.writeFileSync(bridgePath, ORIENTATION_BRIDGE_MM, "utf8");
+  console.log(`Installed ${bridgePath}`);
+  return true;
+}
+
 function main() {
   const desktopDir = resolveDesktopDir();
   const genAppleDir = path.join(desktopDir, "src-tauri", "gen", "apple");
@@ -171,9 +408,10 @@ function main() {
     patchInfoPlist(plist, versionName, versionCode);
   }
 
+  const bridgeChanged = installOrientationBridge(genAppleDir);
   const projectYmlPath = path.join(genAppleDir, "project.yml");
   const ymlChanged = patchProjectYml(projectYmlPath, versionName, versionCode);
-  if (ymlChanged && process.platform === "darwin") {
+  if ((ymlChanged || bridgeChanged) && process.platform === "darwin") {
     regenerateXcodeprojIfPossible(genAppleDir);
   }
 }

@@ -27,19 +27,28 @@ import {
   X,
 } from "lucide-react";
 import { usePreferences } from "../../hooks/usePreferences";
+import { setOrientationMode } from "../../lib/orientation";
 import {
   isIOSRuntime,
   isMobileOS,
   useIsMobileLayout,
 } from "../../lib/platform";
+import {
+  SUBTITLE_LANGUAGE_OPTIONS,
+  matchesSubtitleLang,
+  normalizeSubtitleLang,
+} from "../../lib/subtitleLanguages";
 import { api } from "../../lib/tauri";
 import { useAppStore } from "../../store/appStore";
 import type {
+  AppPreferences,
   PlayerSession,
   StreamSource,
   SubtitleFormat,
   SubtitleTrack,
 } from "../../types/models";
+import { PlayerTimelineBar } from "./PlayerTimelineBar";
+import { SubtitleOverlay } from "./SubtitleOverlay";
 
 const isTauriEnv = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -91,13 +100,27 @@ function formatTime(ms: number): string {
 }
 
 export function PlayerOverlay({ session }: PlayerOverlayProps) {
-  const { prefs, t } = usePreferences();
+  const { prefs, t, savePreferences } = usePreferences();
   const mobileOS = isMobileOS();
   const iosRuntime = isIOSRuntime();
   const isMobileLayout = useIsMobileLayout();
   const queryClient = useQueryClient();
   const closePlayer = useAppStore((s) => s.closePlayer);
   const openPlayer = useAppStore((s) => s.openPlayer);
+
+  const updatePreferences = useCallback(
+    (patch: Partial<AppPreferences>) => {
+      void savePreferences({
+        ...prefs,
+        ...patch,
+        subtitleAppearance: {
+          ...prefs.subtitleAppearance,
+          ...(patch.subtitleAppearance ?? {}),
+        },
+      });
+    },
+    [prefs, savePreferences]
+  );
 
   const playerContainerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -145,25 +168,31 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const [extraSubtitles, setExtraSubtitles] = useState<SubtitleTrack[]>([]);
   const [proxySubUrls, setProxySubUrls] = useState<Record<number, string>>({});
   const [extSubUrl, setExtSubUrl] = useState("");
+  const [subDrawerTab, setSubDrawerTab] = useState<"tracks" | "appearance">(
+    "tracks"
+  );
+  const [searchSubLang, setSearchSubLang] = useState<string>(() =>
+    prefs.preferredSubtitleLang && prefs.preferredSubtitleLang !== "off"
+      ? prefs.preferredSubtitleLang
+      : prefs.language || "tr"
+  );
   const [searchingSubs, setSearchingSubs] = useState(false);
   const [subSearchNotice, setSubSearchNotice] = useState<string | null>(null);
   const [subDelaySecs, setSubDelaySecs] = useState(0);
   const [mpvReadyEpoch, setMpvReadyEpoch] = useState(0);
 
   const subFileInputRef = useRef<HTMLInputElement>(null);
-  const cueOrigTimesRef = useRef<
-    WeakMap<TextTrackCue, { start: number; end: number }>
-  >(new WeakMap());
   const mpvRegisteredSubUrlsRef = useRef<Set<string>>(new Set());
   const mpvLoadedRef = useRef(false);
   const pendingSelectSubIdxRef = useRef<number | null>(null);
   const userSelectedSubRef = useRef(false);
-  const subDelaySecsRef = useRef(subDelaySecs);
-  subDelaySecsRef.current = subDelaySecs;
+  const subtitleAppearanceRef = useRef(prefs.subtitleAppearance);
+  subtitleAppearanceRef.current = prefs.subtitleAppearance;
+  const manualOrientationLockUntilRef = useRef(0);
+  const orientationSettleTimerRef = useRef<number | null>(null);
 
-  const latestPosRef = useRef(positionMs);
+  const latestPosRef = useRef(session.resumePositionMs);
   const latestDurRef = useRef(durationMs);
-  latestPosRef.current = positionMs;
   latestDurRef.current = durationMs;
 
   const { data: capabilities } = useQuery({
@@ -193,11 +222,13 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     };
   }, [useLibmpv]);
 
-  // Sync fullscreen state with Tauri window / DOM fullscreen
+  // Sync fullscreen state with Tauri window / DOM fullscreen (desktop only)
   useEffect(() => {
+    if (mobileOS) return;
+
     const syncFs = async () => {
       const domFs = document.fullscreenElement != null;
-      if (mobileOS || !isTauriEnv()) {
+      if (!isTauriEnv()) {
         setIsFullscreen(domFs);
         return;
       }
@@ -213,7 +244,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     document.addEventListener("fullscreenchange", syncFs);
 
     let unlistenResize: (() => void) | undefined;
-    if (!mobileOS && isTauriEnv()) {
+    if (isTauriEnv()) {
       getCurrentWindow()
         .onResized(() => {
           void syncFs();
@@ -227,6 +258,40 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     return () => {
       document.removeEventListener("fullscreenchange", syncFs);
       unlistenResize?.();
+    };
+  }, [mobileOS]);
+
+  // Mobile orientation lifecycle: allow auto-landscape in player, return to portrait on exit
+  useEffect(() => {
+    if (!mobileOS) return;
+    void setOrientationMode("player_auto");
+
+    const mql = window.matchMedia("(orientation: landscape)");
+    const syncOrientation = () => {
+      if (Date.now() < manualOrientationLockUntilRef.current) return;
+      setIsFullscreen(mql.matches);
+    };
+
+    syncOrientation();
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", syncOrientation);
+    } else {
+      mql.addListener(syncOrientation);
+    }
+    window.addEventListener("orientationchange", syncOrientation);
+
+    return () => {
+      if (orientationSettleTimerRef.current) {
+        window.clearTimeout(orientationSettleTimerRef.current);
+        orientationSettleTimerRef.current = null;
+      }
+      if (typeof mql.removeEventListener === "function") {
+        mql.removeEventListener("change", syncOrientation);
+      } else {
+        mql.removeListener(syncOrientation);
+      }
+      window.removeEventListener("orientationchange", syncOrientation);
+      void setOrientationMode("portrait");
     };
   }, [mobileOS]);
 
@@ -285,6 +350,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   useEffect(() => {
     userSelectedSubRef.current = false;
     pendingSelectSubIdxRef.current = null;
+    latestPosRef.current = session.resumePositionMs;
     setExtraSubtitles([]);
     setProxySubUrls({});
     setSelectedSubIdx(null);
@@ -295,6 +361,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     session.mediaId,
     session.seasonNumber,
     session.episodeNumber,
+    session.resumePositionMs,
   ]);
 
   // Auto-select preferred subtitle (unless user explicitly picked or loaded a track)
@@ -305,7 +372,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       return;
     }
     const idx = allSubtitles.findIndex((s) =>
-      s.language.toLowerCase().startsWith(prefs.preferredSubtitleLang.toLowerCase())
+      matchesSubtitleLang(s.language, s.label, prefs.preferredSubtitleLang)
     );
     if (idx >= 0) setSelectedSubIdx(idx);
   }, [allSubtitles, prefs.preferredSubtitleLang]);
@@ -339,14 +406,16 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           },
           isEnded
         );
-        queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
-        queryClient.invalidateQueries({ queryKey: ["watchlist"] });
-        queryClient.invalidateQueries({
-          queryKey: ["allProgress", session.sourceId, session.mediaId],
-        });
-        queryClient.invalidateQueries({
-          queryKey: ["latestProgress", session.sourceId, session.mediaId],
-        });
+        if (isEnded) {
+          queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
+          queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+          queryClient.invalidateQueries({
+            queryKey: ["allProgress", session.sourceId, session.mediaId],
+          });
+          queryClient.invalidateQueries({
+            queryKey: ["latestProgress", session.sourceId, session.mediaId],
+          });
+        }
       } catch {
         // Ignore transient save errors
       }
@@ -354,17 +423,36 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     [queryClient, session]
   );
 
-  // Periodic 5s progress save
+  // Periodic 25s progress save
   useEffect(() => {
     const interval = window.setInterval(() => {
       void persistProgress(false);
-    }, 5000);
+    }, 25_000);
     return () => window.clearInterval(interval);
+  }, [persistProgress]);
+
+  // Flush progress when app/tab goes to background
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden") {
+        void persistProgress(false);
+      }
+    };
+    document.addEventListener("visibilitychange", onHide);
+    return () => document.removeEventListener("visibilitychange", onHide);
   }, [persistProgress]);
 
   // Save & stop on exit
   const handleExit = useCallback(async () => {
     await persistProgress(false);
+    queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
+    queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+    queryClient.invalidateQueries({
+      queryKey: ["allProgress", session.sourceId, session.mediaId],
+    });
+    queryClient.invalidateQueries({
+      queryKey: ["latestProgress", session.sourceId, session.mediaId],
+    });
     if (useLibmpv) {
       await api.mpvStop().catch(() => {});
     }
@@ -372,21 +460,25 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       hlsRef.current.destroy();
       hlsRef.current = null;
     }
-    if (document.fullscreenElement) {
+    if (!mobileOS && document.fullscreenElement) {
       await document.exitFullscreen().catch(() => {});
     }
     if (mobileOS) {
-      try {
-        (screen.orientation as { unlock?: () => void })?.unlock?.();
-      } catch {
-        // ignore orientation unlock errors
-      }
+      void setOrientationMode("portrait");
     }
     if (!mobileOS && isTauriEnv() && isFullscreenRef.current) {
       await getCurrentWindow().setFullscreen(false).catch(() => {});
     }
     closePlayer();
-  }, [closePlayer, mobileOS, persistProgress, useLibmpv]);
+  }, [
+    closePlayer,
+    mobileOS,
+    persistProgress,
+    queryClient,
+    session.mediaId,
+    session.sourceId,
+    useLibmpv,
+  ]);
 
   // Next episode resolution (supports cross-season rollover)
   const nextInSession = useMemo(() => {
@@ -537,6 +629,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       try {
         unlisten = await api.onMpvState((st) => {
           if (cancelled) return;
+          latestPosRef.current = st.positionMs;
           setPaused(st.paused);
           setPositionMs(st.positionMs);
           setDurationMs(st.durationMs);
@@ -554,7 +647,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           headers: activeStream.headers,
           resumePositionMs: session.resumePositionMs,
           subtitles: initialSubs,
-          subtitleAppearance: prefs.subtitleAppearance,
+          subtitleAppearance: subtitleAppearanceRef.current,
           topInsetLogical: isFullscreenRef.current ? 0 : 36,
         });
         if (!cancelled) {
@@ -581,9 +674,27 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     useLibmpv,
     activeStream,
     session.resumePositionMs,
-    prefs.subtitleAppearance,
     persistProgress,
   ]);
+
+  const selectedSubIdxRef = useRef(selectedSubIdx);
+  selectedSubIdxRef.current = selectedSubIdx;
+
+  // Sync selectedSubIdx with libmpv once mpvLoad completes
+  useEffect(() => {
+    if (!useLibmpv || mpvReadyEpoch === 0) return;
+    if (pendingSelectSubIdxRef.current !== null) return;
+    const idx = selectedSubIdxRef.current;
+    void api.mpvSelectSubtitle(idx !== null ? idx + 1 : null).catch(() => {});
+  }, [useLibmpv, mpvReadyEpoch]);
+
+  // Live-update libmpv subtitle appearance without restarting playback
+  useEffect(() => {
+    if (!useLibmpv || !mpvLoadedRef.current) return;
+    void api
+      .mpvUpdateSubtitleAppearance(prefs.subtitleAppearance)
+      .catch(() => {});
+  }, [useLibmpv, prefs.subtitleAppearance]);
 
   // Register newly added extraSubtitles with libmpv without duplicating tracks already passed to mpvLoad
   useEffect(() => {
@@ -643,6 +754,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         const isHls =
           activeStream.format === "HLS" ||
           activeStream.url.toLowerCase().includes(".m3u8");
+        const canPlayNativeHls =
+          iosRuntime &&
+          Boolean(video.canPlayType("application/vnd.apple.mpegurl"));
 
         let onLoadedMetadata: (() => void) | null = null;
         const cleanupNativeSeek = () => {
@@ -653,7 +767,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         };
         cleanupNativeSeekRef = cleanupNativeSeek;
 
-        if (isHls && Hls.isSupported()) {
+        if (isHls && !canPlayNativeHls && Hls.isSupported()) {
           const hls = new Hls({
             enableWorker: true,
             lowLatencyMode: false,
@@ -724,68 +838,16 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     };
   }, [useLibmpv, activeStream, session.resumePositionMs, proxyEpoch]);
 
-  const applyWebViewSubDelay = useCallback(
-    (delaySecs: number) => {
-      const video = videoRef.current;
-      if (!video || useLibmpv) return;
-      const tracks = video.textTracks;
-      for (let i = 0; i < tracks.length; i++) {
-        const cues = tracks[i].cues;
-        if (!cues) continue;
-        for (let j = 0; j < cues.length; j++) {
-          const cue = cues[j];
-          let orig = cueOrigTimesRef.current.get(cue);
-          if (!orig) {
-            orig = { start: cue.startTime, end: cue.endTime };
-            cueOrigTimesRef.current.set(cue, orig);
-          }
-          cue.startTime = Math.max(0, orig.start + delaySecs);
-          cue.endTime = Math.max(0, orig.end + delaySecs);
-        }
-      }
-    },
-    [useLibmpv]
-  );
-
   const adjustSubDelay = useCallback(
     (nextDelay: number) => {
       const rounded = Math.round(nextDelay * 10) / 10;
       setSubDelaySecs(rounded);
       if (useLibmpv) {
         api.mpvSetSubDelay(rounded).catch(() => {});
-      } else {
-        applyWebViewSubDelay(rounded);
       }
     },
-    [applyWebViewSubDelay, useLibmpv]
+    [useLibmpv]
   );
-
-  // Sync HTML5 video.textTracks[i].mode for iOS WKWebView & WebView subtitle switching
-  const syncWebViewTextTracks = useCallback(() => {
-    const video = videoRef.current;
-    if (!video || useLibmpv) return;
-    const renderedIndices = allSubtitles
-      .map((_, i) => i)
-      .filter((i) => Boolean(proxySubUrls[i]));
-    const tracks = video.textTracks;
-    for (let tIdx = 0; tIdx < tracks.length; tIdx++) {
-      const subIdx = renderedIndices[tIdx];
-      tracks[tIdx].mode =
-        selectedSubIdx !== null && subIdx === selectedSubIdx
-          ? "showing"
-          : "disabled";
-    }
-    applyWebViewSubDelay(subDelaySecsRef.current);
-  }, [allSubtitles, applyWebViewSubDelay, proxySubUrls, selectedSubIdx, useLibmpv]);
-
-  useEffect(() => {
-    syncWebViewTextTracks();
-    const tracks = videoRef.current?.textTracks;
-    if (!tracks) return;
-    const onAddTrack = () => syncWebViewTextTracks();
-    tracks.addEventListener("addtrack", onAddTrack);
-    return () => tracks.removeEventListener("addtrack", onAddTrack);
-  }, [syncWebViewTextTracks]);
 
   // Mobile foreground resume: ensure local proxy is alive and re-register stream if restarted
   useEffect(() => {
@@ -819,8 +881,12 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   // Unified control actions
   const togglePlay = useCallback(() => {
     if (useLibmpv) {
-      api.mpvSetPaused(!paused).catch(() => {});
-      setPaused(!paused);
+      const nextPaused = !paused;
+      api.mpvSetPaused(nextPaused).catch(() => {});
+      setPaused(nextPaused);
+      if (nextPaused) {
+        void persistProgress(false);
+      }
     } else if (videoRef.current) {
       if (videoRef.current.paused) {
         videoRef.current.play().catch(() => {});
@@ -828,19 +894,21 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         videoRef.current.pause();
       }
     }
-  }, [paused, useLibmpv]);
+  }, [paused, persistProgress, useLibmpv]);
 
   const seekTo = useCallback(
     (ms: number) => {
       const clamped = Math.max(0, Math.min(durationMs || ms, ms));
-      setPositionMs(clamped);
+      latestPosRef.current = clamped;
       if (useLibmpv) {
+        setPositionMs(clamped);
         api.mpvSeek(clamped).catch(() => {});
       } else if (videoRef.current) {
         videoRef.current.currentTime = clamped / 1000;
       }
+      void persistProgress(false);
     },
-    [durationMs, useLibmpv]
+    [durationMs, persistProgress, useLibmpv]
   );
 
   const changeVolume = useCallback(
@@ -881,7 +949,27 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   );
 
   const toggleFullscreen = useCallback(async () => {
-    if (!mobileOS && isTauriEnv()) {
+    if (mobileOS) {
+      manualOrientationLockUntilRef.current = Date.now() + 1200;
+      if (orientationSettleTimerRef.current) {
+        window.clearTimeout(orientationSettleTimerRef.current);
+        orientationSettleTimerRef.current = null;
+      }
+      if (!isFullscreenRef.current) {
+        setIsFullscreen(true);
+        void setOrientationMode("landscape");
+      } else {
+        setIsFullscreen(false);
+        void setOrientationMode("portrait");
+        orientationSettleTimerRef.current = window.setTimeout(() => {
+          orientationSettleTimerRef.current = null;
+          void setOrientationMode("player_auto");
+        }, 800);
+      }
+      return;
+    }
+
+    if (isTauriEnv()) {
       try {
         const win = getCurrentWindow();
         const next = !(await win.isFullscreen());
@@ -896,25 +984,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     if (!document.fullscreenElement) {
       await targetEl.requestFullscreen().catch(() => {});
       setIsFullscreen(true);
-      if (mobileOS) {
-        try {
-          await (
-            screen.orientation as { lock?: (o: string) => Promise<void> }
-          )?.lock?.("landscape");
-        } catch {
-          // ignore orientation lock errors on unsupported WebViews
-        }
-      }
     } else {
       await document.exitFullscreen().catch(() => {});
       setIsFullscreen(false);
-      if (mobileOS) {
-        try {
-          (screen.orientation as { unlock?: () => void })?.unlock?.();
-        } catch {
-          // ignore
-        }
-      }
     }
   }, [mobileOS]);
 
@@ -929,11 +1001,15 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         setDrawer(null);
         return;
       }
+      if (mobileOS && isFullscreenRef.current) {
+        void toggleFullscreen();
+        return;
+      }
       void handleExit();
     };
     window.addEventListener("atris-player-back", onPlayerBack);
     return () => window.removeEventListener("atris-player-back", onPlayerBack);
-  }, [drawer, handleExit, isLocked]);
+  }, [drawer, handleExit, isLocked, mobileOS, toggleFullscreen]);
 
   // Wire navigator.mediaSession metadata and playback controls
   useEffect(() => {
@@ -1152,20 +1228,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     [drawer, isLocked, paused, seekTo, showUnlockHint, triggerSeekFeedback]
   );
 
-  const cueStyle = useMemo(() => {
-    const colorHex = `#${(prefs.subtitleAppearance.textColorArgb & 0xffffff)
-      .toString(16)
-      .padStart(6, "0")}`;
-    const bgAlpha = (
-      ((prefs.subtitleAppearance.backgroundColorArgb >>> 24) & 0xff) /
-      255
-    ).toFixed(2);
-    return {
-      "--atris-cue-size": `${prefs.subtitleAppearance.fontSizeSp}px`,
-      "--atris-cue-color": colorHex,
-      "--atris-cue-bg": `rgba(0, 0, 0, ${bgAlpha})`,
-    } as React.CSSProperties;
-  }, [prefs.subtitleAppearance]);
+  const activeVttUrl =
+    !useLibmpv && selectedSubIdx !== null
+      ? (proxySubUrls[selectedSubIdx] ?? null)
+      : null;
 
   const handleAddExternalSub = async () => {
     const url = extSubUrl.trim();
@@ -1185,7 +1251,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     setExtSubUrl("");
   };
 
-  const handleSearchTurkishSubtitles = async () => {
+  const handleSearchSubtitles = async (langCode: string) => {
     if (searchingSubs) return;
     setSearchingSubs(true);
     setSubSearchNotice(null);
@@ -1197,11 +1263,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         season: session.seasonNumber ?? null,
         episode: session.episodeNumber ?? null,
         anilistId,
-        lang: "tr",
+        lang: langCode === "all" ? null : langCode,
       });
 
       if (results.length === 0) {
-        setSubSearchNotice(t.player.noTurkishSubsFound);
+        setSubSearchNotice(t.player.noSubtitlesFound);
         return;
       }
 
@@ -1220,21 +1286,29 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
       const currentSelected =
         selectedSubIdx !== null ? prevAll[selectedSubIdx] : null;
-      const hasSelectedTr = Boolean(
+      const hasSelectedMatch = Boolean(
         currentSelected &&
-          currentSelected.language.toLowerCase().startsWith("tr")
+          (langCode === "all" ||
+            matchesSubtitleLang(
+              currentSelected.language,
+              currentSelected.label,
+              langCode
+            ))
       );
 
-      if (!hasSelectedTr) {
-        const firstTr =
-          results.find((s) => s.language.toLowerCase().startsWith("tr")) ??
-          results[0];
-        const targetIdx = nextAll.findIndex((s) => s.url === firstTr.url);
+      if (!hasSelectedMatch) {
+        const firstMatch =
+          (langCode !== "all"
+            ? results.find((s) =>
+                matchesSubtitleLang(s.language, s.label, langCode)
+              )
+            : undefined) ?? results[0];
+        const targetIdx = nextAll.findIndex((s) => s.url === firstMatch.url);
         if (targetIdx >= 0) {
           userSelectedSubRef.current = true;
           setSelectedSubIdx(targetIdx);
           if (useLibmpv) {
-            if (uniqueNew.some((s) => s.url === firstTr.url)) {
+            if (uniqueNew.some((s) => s.url === firstMatch.url)) {
               pendingSelectSubIdxRef.current = targetIdx;
             } else {
               await api.mpvSelectSubtitle(targetIdx + 1).catch(() => {});
@@ -1259,9 +1333,15 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       const text = await file.text();
       const format = detectSubtitleFormat(file.name);
       const proxyUrl = await api.registerInlineSubtitle(text, format);
+      const uploadLang =
+        searchSubLang !== "all"
+          ? searchSubLang
+          : prefs.preferredSubtitleLang !== "off"
+            ? prefs.preferredSubtitleLang
+            : prefs.language;
       const track: SubtitleTrack = {
         url: proxyUrl,
-        language: "tr",
+        language: uploadLang,
         label: file.name,
         format,
         headers: {},
@@ -1283,7 +1363,6 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   return (
     <div
       ref={playerContainerRef}
-      style={cueStyle}
       onMouseMove={isMobileLayout ? undefined : bumpHud}
       className={`fixed inset-x-0 bottom-0 z-50 flex flex-col justify-between ${
         isFullscreen || mobileOS ? "top-0" : "top-9"
@@ -1314,41 +1393,42 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             isMobileLayout ? undefined : () => void toggleFullscreen()
           }
           onPlay={() => setPaused(false)}
-          onPause={() => setPaused(true)}
+          onPause={() => {
+            setPaused(true);
+            void persistProgress(false);
+          }}
           onWaiting={() => setBuffering(true)}
           onPlaying={() => setBuffering(false)}
           onCanPlay={() => setBuffering(false)}
           onTimeUpdate={() => {
             if (videoRef.current) {
-              setPositionMs(Math.floor(videoRef.current.currentTime * 1000));
+              latestPosRef.current = Math.floor(
+                videoRef.current.currentTime * 1000
+              );
             }
           }}
           onLoadedMetadata={() => {
             if (videoRef.current && Number.isFinite(videoRef.current.duration)) {
               setDurationMs(Math.floor(videoRef.current.duration * 1000));
             }
-            syncWebViewTextTracks();
           }}
           onEnded={() => {
             void persistProgress(true);
           }}
           className="absolute inset-0 h-full w-full object-contain"
-          crossOrigin="anonymous"
-        >
-          {allSubtitles.map((sub, i) =>
-            proxySubUrls[i] ? (
-              <track
-                key={`${sub.url}_${i}_${proxyEpoch}`}
-                kind="subtitles"
-                label={sub.label}
-                srcLang={sub.language}
-                src={proxySubUrls[i]}
-                default={selectedSubIdx === i}
-                onLoad={() => applyWebViewSubDelay(subDelaySecsRef.current)}
-              />
-            ) : null
-          )}
-        </video>
+        />
+      )}
+
+      {/* Custom WebVTT Subtitle Overlay (WebView mode) */}
+      {!useLibmpv && (
+        <SubtitleOverlay
+          videoRef={videoRef}
+          vttUrl={activeVttUrl}
+          subDelaySecs={subDelaySecs}
+          appearance={prefs.subtitleAppearance}
+          hudVisible={hudVisible}
+          isMobile={mobileOS}
+        />
       )}
 
       {/* Mobile Touch Stage Overlay (single-tap HUD toggle, left/right double-tap -10s/+10s, lock hint) */}
@@ -1362,9 +1442,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       {/* Double-tap Seek Feedback Badge */}
       {seekFeedback && (
         <div
-          className={`pointer-events-none absolute top-1/2 z-20 flex -translate-y-1/2 items-center gap-1.5 rounded-2xl bg-black/75 px-4 py-2.5 text-sm font-semibold text-white backdrop-blur-md ${
-            seekFeedback === "back" ? "left-8" : "right-8"
-          }`}
+          className={`pointer-events-none absolute top-1/2 z-20 flex -translate-y-1/2 items-center gap-1.5 rounded-2xl bg-black/75 px-4 py-2.5 text-sm font-semibold text-white ${
+            isMobileLayout ? "" : "backdrop-blur-md"
+          } ${seekFeedback === "back" ? "left-8" : "right-8"}`}
         >
           {seekFeedback === "back" ? (
             <>
@@ -1383,8 +1463,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       {/* Screen Lock Unlock Pill */}
       {isLocked && (
         <div
-          className={`absolute left-1/2 top-[calc(1rem+env(safe-area-inset-top))] z-30 -translate-x-1/2 transition-opacity duration-200 ${
-            unlockHintVisible ? "opacity-100" : "opacity-0"
+          className={`absolute left-1/2 top-[calc(1rem+env(safe-area-inset-top))] z-30 -translate-x-1/2 ${
+            unlockHintVisible ? "block" : "hidden"
           }`}
         >
           <button
@@ -1394,7 +1474,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               setUnlockHintVisible(false);
               bumpHud();
             }}
-            className="flex min-h-[44px] items-center gap-2 rounded-full border border-[#38BDF8]/50 bg-[#141923]/95 px-4 py-2 text-xs font-semibold text-[#F8FAFC] shadow-xl backdrop-blur-md"
+            className="flex min-h-[44px] items-center gap-2 rounded-full border border-[#38BDF8]/50 bg-[#141923]/95 px-4 py-2 text-xs font-semibold text-[#F8FAFC] shadow-xl"
           >
             <LockOpen className="h-4 w-4 text-[#38BDF8]" />
             <span>{t.player.tapToUnlock}</span>
@@ -1417,16 +1497,16 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
       {/* Top HUD */}
       <div
-        className={`relative z-10 flex items-center justify-between bg-gradient-to-b from-black/85 via-black/40 to-transparent px-4 pb-4 pt-[max(env(safe-area-inset-top),0.75rem)] transition-opacity duration-300 md:px-6 md:py-4 ${
-          hudVisible && !isLocked
-            ? "opacity-100"
-            : "pointer-events-none opacity-0"
+        className={`relative z-10 items-center justify-between bg-gradient-to-b from-black/85 via-black/40 to-transparent pb-4 pl-[max(env(safe-area-inset-left),1rem)] pr-[max(env(safe-area-inset-right),1rem)] pt-[max(env(safe-area-inset-top),0.75rem)] md:px-6 md:py-4 ${
+          hudVisible && !isLocked ? "flex" : "hidden"
         }`}
       >
         <div className="flex min-w-0 items-center gap-3 md:gap-4">
           <button
             onClick={() => void handleExit()}
-            className="flex min-h-[40px] shrink-0 items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-medium text-white backdrop-blur-sm hover:bg-white/20"
+            className={`flex min-h-[40px] shrink-0 items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-white hover:bg-white/20 ${
+              isMobileLayout ? "bg-black/75" : "bg-white/10 backdrop-blur-sm"
+            }`}
           >
             <ArrowLeft className="h-4 w-4" />
             <span className="hidden sm:inline">{t.player.back}</span>
@@ -1457,7 +1537,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                 showUnlockHint();
               }}
               title={t.player.lockScreen}
-              className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs font-medium text-white backdrop-blur-sm hover:bg-white/20"
+              className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-black/75 px-3 py-2 text-xs font-medium text-white hover:bg-white/20"
             >
               <Lock className="h-4 w-4" />
             </button>
@@ -1487,7 +1567,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         return (
           <div className="pointer-events-none relative z-10 flex flex-1 items-center justify-center px-4">
             {showSpinner && (
-              <div className="flex flex-col items-center gap-2 rounded-2xl bg-black/70 px-6 py-4 backdrop-blur-md">
+              <div
+                className={`flex flex-col items-center gap-2 rounded-2xl bg-black/75 px-6 py-4 ${
+                  isMobileLayout ? "" : "backdrop-blur-md"
+                }`}
+              >
                 <Loader2 className="h-8 w-8 animate-spin text-[#38BDF8]" />
                 {(reconnectingProxy || loadingStreams) && (
                   <span className="text-xs text-slate-200">
@@ -1500,7 +1584,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             )}
 
             {hasError && (
-              <div className="pointer-events-auto w-full max-w-md rounded-2xl border border-rose-500/40 bg-[#141923]/95 p-6 text-center shadow-2xl backdrop-blur-md">
+              <div
+                className={`pointer-events-auto w-full max-w-md rounded-2xl border border-rose-500/40 bg-[#141923]/95 p-6 text-center shadow-2xl ${
+                  isMobileLayout ? "" : "backdrop-blur-md"
+                }`}
+              >
                 <p className="text-sm font-medium text-rose-300">
                   {errorMsg ||
                     (streamError ? String(streamError) : t.player.noStreams)}
@@ -1556,7 +1644,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                     triggerSeekFeedback("back");
                     bumpHud();
                   }}
-                  className="flex h-12 w-12 items-center justify-center rounded-full border border-white/15 bg-black/50 text-white backdrop-blur-md transition active:scale-95"
+                  className="flex h-12 w-12 items-center justify-center rounded-full border border-white/15 bg-black/75 text-white transition active:scale-95"
                 >
                   <RotateCcw className="h-5 w-5" />
                 </button>
@@ -1568,7 +1656,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                     togglePlay();
                     bumpHud();
                   }}
-                  className="flex h-[60px] w-[60px] items-center justify-center rounded-full border border-[#38BDF8]/50 bg-[#38BDF8]/90 text-[#0B0E14] shadow-[0_0_24px_rgba(56,189,248,0.45)] backdrop-blur-md transition active:scale-95"
+                  className="flex h-[60px] w-[60px] items-center justify-center rounded-full border border-[#38BDF8]/50 bg-[#38BDF8] text-[#0B0E14] shadow-[0_0_24px_rgba(56,189,248,0.45)] transition active:scale-95"
                 >
                   {paused ? (
                     <Play className="ml-0.5 h-7 w-7 fill-current" />
@@ -1585,7 +1673,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                     triggerSeekFeedback("forward");
                     bumpHud();
                   }}
-                  className="flex h-12 w-12 items-center justify-center rounded-full border border-white/15 bg-black/50 text-white backdrop-blur-md transition active:scale-95"
+                  className="flex h-12 w-12 items-center justify-center rounded-full border border-white/15 bg-black/75 text-white transition active:scale-95"
                 >
                   <RotateCw className="h-5 w-5" />
                 </button>
@@ -1601,13 +1689,13 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           {isMobileLayout && (
             <div
               onClick={() => setDrawer(null)}
-              className="fixed inset-0 z-20 bg-black/60 backdrop-blur-[2px]"
+              className="fixed inset-0 z-20 bg-black/70"
             />
           )}
           <div
             className={
               isMobileLayout
-                ? "fixed inset-x-0 bottom-0 z-30 max-h-[70vh] overflow-y-auto rounded-t-3xl border-t border-white/15 bg-[#141923]/95 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl backdrop-blur-xl"
+                ? "fixed inset-x-0 bottom-0 z-30 max-h-[70vh] overflow-y-auto rounded-t-3xl border-t border-white/15 bg-[#141923]/95 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl"
                 : "relative z-20 mx-6 mb-2 ml-auto w-80 rounded-2xl border border-[#283347] bg-[#141923]/95 p-4 shadow-2xl backdrop-blur-md"
             }
           >
@@ -1654,143 +1742,331 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             </div>
           ) : (
             <div className="space-y-3">
-              {/* External Turkish Subtitle Search & Local File Picker */}
-              <div className="grid grid-cols-1 gap-2">
+              {/* 2-Tab Header: Tracks | Appearance */}
+              <div className="grid grid-cols-2 gap-1 rounded-xl border border-[#283347] bg-[#0B0E14] p-1">
                 <button
                   type="button"
-                  disabled={searchingSubs}
-                  onClick={() => void handleSearchTurkishSubtitles()}
-                  className="flex min-h-[38px] w-full items-center justify-center gap-2 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/15 px-3 py-2 text-xs font-semibold text-[#38BDF8] transition hover:bg-[#38BDF8]/25 disabled:opacity-60"
-                >
-                  {searchingSubs ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Search className="h-3.5 w-3.5" />
-                  )}
-                  <span>
-                    {searchingSubs
-                      ? t.player.searchingSubs
-                      : t.player.searchTurkishSubs}
-                  </span>
-                </button>
-
-                <input
-                  ref={subFileInputRef}
-                  type="file"
-                  accept=".srt,.ass,.ssa,.vtt"
-                  onChange={(e) => void handleSubtitleFileSelected(e)}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  onClick={() => subFileInputRef.current?.click()}
-                  className="flex min-h-[36px] w-full items-center justify-center gap-2 rounded-xl border border-[#283347] bg-[#1C2331] px-3 py-1.5 text-xs font-medium text-[#F8FAFC] transition hover:border-[#38BDF8]/40 hover:bg-[#283347]"
-                >
-                  <Upload className="h-3.5 w-3.5 text-[#38BDF8]" />
-                  <span>{t.player.uploadSubFile}</span>
-                </button>
-
-                {subSearchNotice && (
-                  <p className="rounded-lg bg-white/5 px-2.5 py-1.5 text-center text-[11px] text-slate-300">
-                    {subSearchNotice}
-                  </p>
-                )}
-              </div>
-
-              <div className="max-h-48 space-y-2 overflow-y-auto">
-                <button
-                  onClick={() => {
-                    userSelectedSubRef.current = true;
-                    setSelectedSubIdx(null);
-                    if (useLibmpv) api.mpvSelectSubtitle(null).catch(() => {});
-                  }}
-                  className={`flex min-h-[44px] w-full items-center justify-between rounded-xl px-3.5 py-2 text-left text-xs transition ${
-                    selectedSubIdx === null
-                      ? "border border-[#38BDF8]/40 bg-[#38BDF8]/20 font-semibold text-[#38BDF8]"
-                      : "bg-[#1C2331] text-[#F8FAFC] hover:bg-[#283347]"
+                  onClick={() => setSubDrawerTab("tracks")}
+                  className={`rounded-lg py-1.5 text-xs font-semibold transition ${
+                    subDrawerTab === "tracks"
+                      ? "bg-[#38BDF8] text-[#0B0E14]"
+                      : "text-[#94A3B8] hover:text-white"
                   }`}
                 >
-                  <span>{t.player.off}</span>
-                  {selectedSubIdx === null && <Check className="h-4 w-4 shrink-0" />}
+                  {t.player.subtitleTracksTab}
                 </button>
-                {allSubtitles.map((sub, idx) => (
-                  <button
-                    key={`${sub.url}_${idx}`}
-                    onClick={() => {
-                      userSelectedSubRef.current = true;
-                      setSelectedSubIdx(idx);
-                      if (useLibmpv) {
-                        api.mpvSelectSubtitle(idx + 1).catch(() => {});
-                      }
-                    }}
-                    className={`flex min-h-[44px] w-full items-center justify-between rounded-xl px-3.5 py-2 text-left text-xs transition ${
-                      selectedSubIdx === idx
-                        ? "border border-[#38BDF8]/40 bg-[#38BDF8]/20 font-semibold text-[#38BDF8]"
-                        : "bg-[#1C2331] text-[#F8FAFC] hover:bg-[#283347]"
-                    }`}
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      {selectedSubIdx === idx && <Check className="h-4 w-4 shrink-0" />}
-                      <span className="truncate">{sub.label || sub.language}</span>
-                    </div>
-                    <span className="ml-2 shrink-0 text-[10px] opacity-70">
-                      {sub.format}
-                    </span>
-                  </button>
-                ))}
-              </div>
-
-              {/* Subtitle Sync Offset */}
-              <div className="space-y-2 border-t border-[#283347] pt-3">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-slate-300">
-                    {t.player.subSync}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={Math.abs(subDelaySecs) < 0.05}
-                    onClick={() => adjustSubDelay(0)}
-                    className="text-[11px] font-medium text-[#38BDF8] hover:underline disabled:cursor-default disabled:text-slate-500 disabled:no-underline"
-                  >
-                    {t.player.reset}
-                  </button>
-                </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => adjustSubDelay(subDelaySecs - 0.5)}
-                    className="rounded-lg border border-[#283347] bg-[#1C2331] py-1.5 font-mono text-xs font-medium text-[#F8FAFC] transition hover:border-[#38BDF8]/40 hover:bg-[#283347]"
-                  >
-                    -0.5s
-                  </button>
-                  <div className="flex items-center justify-center rounded-lg border border-[#283347] bg-[#0B0E14] py-1.5 font-mono text-xs font-semibold text-[#38BDF8] tabular-nums">
-                    {formatSubDelay(subDelaySecs)}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => adjustSubDelay(subDelaySecs + 0.5)}
-                    className="rounded-lg border border-[#283347] bg-[#1C2331] py-1.5 font-mono text-xs font-medium text-[#F8FAFC] transition hover:border-[#38BDF8]/40 hover:bg-[#283347]"
-                  >
-                    +0.5s
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex gap-1.5 border-t border-[#283347] pt-3">
-                <input
-                  type="url"
-                  value={extSubUrl}
-                  onChange={(e) => setExtSubUrl(e.target.value)}
-                  placeholder={t.player.addExternalSub}
-                  className="min-w-0 flex-1 rounded-lg border border-[#283347] bg-[#0B0E14] px-2.5 py-1.5 text-xs text-[#F8FAFC] outline-none focus:border-[#38BDF8]"
-                />
                 <button
-                  onClick={() => void handleAddExternalSub()}
-                  className="rounded-lg bg-[#38BDF8] px-2.5 py-1.5 text-xs font-semibold text-[#0B0E14]"
+                  type="button"
+                  onClick={() => setSubDrawerTab("appearance")}
+                  className={`rounded-lg py-1.5 text-xs font-semibold transition ${
+                    subDrawerTab === "appearance"
+                      ? "bg-[#38BDF8] text-[#0B0E14]"
+                      : "text-[#94A3B8] hover:text-white"
+                  }`}
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  {t.player.subtitleSettingsTab}
                 </button>
               </div>
+
+              {subDrawerTab === "tracks" ? (
+                <>
+                  {/* Multi-Language External Subtitle Search & Local File Picker */}
+                  <div className="grid grid-cols-1 gap-2">
+                    <div className="flex gap-1.5">
+                      <select
+                        value={searchSubLang}
+                        onChange={(e) => setSearchSubLang(e.target.value)}
+                        aria-label={t.player.subtitles}
+                        className="min-w-0 flex-1 rounded-xl border border-[#283347] bg-[#0B0E14] px-2.5 py-2 text-xs font-medium text-[#F8FAFC] outline-none focus:border-[#38BDF8]"
+                      >
+                        {SUBTITLE_LANGUAGE_OPTIONS.map((opt) => (
+                          <option key={opt.code} value={opt.code} className="bg-[#141923]">
+                            {prefs.language === "tr" ? opt.labelTr : opt.labelEn}
+                          </option>
+                        ))}
+                        <option value="all" className="bg-[#141923]">
+                          {t.player.allLanguages}
+                        </option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={searchingSubs}
+                        onClick={() => void handleSearchSubtitles(searchSubLang)}
+                        className="flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/15 px-3 py-2 text-xs font-semibold text-[#38BDF8] transition hover:bg-[#38BDF8]/25 disabled:opacity-60"
+                      >
+                        {searchingSubs ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Search className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {searchingSubs
+                            ? t.player.searchingSubtitles
+                            : t.player.searchSubtitles}
+                        </span>
+                      </button>
+                    </div>
+
+                    <input
+                      ref={subFileInputRef}
+                      type="file"
+                      accept=".srt,.ass,.ssa,.vtt"
+                      onChange={(e) => void handleSubtitleFileSelected(e)}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => subFileInputRef.current?.click()}
+                      className="flex min-h-[36px] w-full items-center justify-center gap-2 rounded-xl border border-[#283347] bg-[#1C2331] px-3 py-1.5 text-xs font-medium text-[#F8FAFC] transition hover:border-[#38BDF8]/40 hover:bg-[#283347]"
+                    >
+                      <Upload className="h-3.5 w-3.5 text-[#38BDF8]" />
+                      <span>{t.player.uploadSubFile}</span>
+                    </button>
+
+                    {subSearchNotice && (
+                      <p className="rounded-lg bg-white/5 px-2.5 py-1.5 text-center text-[11px] text-slate-300">
+                        {subSearchNotice}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="max-h-48 space-y-2 overflow-y-auto">
+                    <button
+                      onClick={() => {
+                        userSelectedSubRef.current = true;
+                        setSelectedSubIdx(null);
+                        if (useLibmpv) api.mpvSelectSubtitle(null).catch(() => {});
+                        if (prefs.rememberLastSubtitleLang !== false) {
+                          updatePreferences({ preferredSubtitleLang: "off" });
+                        }
+                      }}
+                      className={`flex min-h-[44px] w-full items-center justify-between rounded-xl px-3.5 py-2 text-left text-xs transition ${
+                        selectedSubIdx === null
+                          ? "border border-[#38BDF8]/40 bg-[#38BDF8]/20 font-semibold text-[#38BDF8]"
+                          : "bg-[#1C2331] text-[#F8FAFC] hover:bg-[#283347]"
+                      }`}
+                    >
+                      <span>{t.player.off}</span>
+                      {selectedSubIdx === null && <Check className="h-4 w-4 shrink-0" />}
+                    </button>
+                    {allSubtitles.map((sub, idx) => (
+                      <button
+                        key={`${sub.url}_${idx}`}
+                        onClick={() => {
+                          userSelectedSubRef.current = true;
+                          setSelectedSubIdx(idx);
+                          if (useLibmpv) {
+                            api.mpvSelectSubtitle(idx + 1).catch(() => {});
+                          }
+                          if (prefs.rememberLastSubtitleLang !== false) {
+                            const normalized =
+                              normalizeSubtitleLang(sub.language) ||
+                              normalizeSubtitleLang(sub.label) ||
+                              sub.language;
+                            if (normalized) {
+                              updatePreferences({ preferredSubtitleLang: normalized });
+                            }
+                          }
+                        }}
+                        className={`flex min-h-[44px] w-full items-center justify-between rounded-xl px-3.5 py-2 text-left text-xs transition ${
+                          selectedSubIdx === idx
+                            ? "border border-[#38BDF8]/40 bg-[#38BDF8]/20 font-semibold text-[#38BDF8]"
+                            : "bg-[#1C2331] text-[#F8FAFC] hover:bg-[#283347]"
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          {selectedSubIdx === idx && <Check className="h-4 w-4 shrink-0" />}
+                          <span className="truncate">{sub.label || sub.language}</span>
+                        </div>
+                        <span className="ml-2 shrink-0 text-[10px] opacity-70">
+                          {sub.format}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex gap-1.5 border-t border-[#283347] pt-3">
+                    <input
+                      type="url"
+                      value={extSubUrl}
+                      onChange={(e) => setExtSubUrl(e.target.value)}
+                      placeholder={t.player.addExternalSub}
+                      className="min-w-0 flex-1 rounded-lg border border-[#283347] bg-[#0B0E14] px-2.5 py-1.5 text-xs text-[#F8FAFC] outline-none focus:border-[#38BDF8]"
+                    />
+                    <button
+                      onClick={() => void handleAddExternalSub()}
+                      className="rounded-lg bg-[#38BDF8] px-2.5 py-1.5 text-xs font-semibold text-[#0B0E14]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-3.5">
+                  {/* Vertical Offset */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-slate-300">
+                        {t.settings.subtitleVerticalOffset}
+                      </span>
+                      <span className="font-mono font-semibold text-[#38BDF8] tabular-nums">
+                        {prefs.subtitleAppearance.verticalOffsetPct ?? 8}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={35}
+                      value={prefs.subtitleAppearance.verticalOffsetPct ?? 8}
+                      onChange={(e) =>
+                        updatePreferences({
+                          subtitleAppearance: {
+                            ...prefs.subtitleAppearance,
+                            verticalOffsetPct: Number(e.target.value),
+                          },
+                        })
+                      }
+                      className="w-full accent-[#38BDF8]"
+                    />
+                  </div>
+
+                  {/* Font Size */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-slate-300">
+                        {t.settings.fontSize}
+                      </span>
+                      <span className="font-mono font-semibold text-[#38BDF8] tabular-nums">
+                        {prefs.subtitleAppearance.fontSizeSp}px
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={14}
+                      max={36}
+                      value={prefs.subtitleAppearance.fontSizeSp}
+                      onChange={(e) =>
+                        updatePreferences({
+                          subtitleAppearance: {
+                            ...prefs.subtitleAppearance,
+                            fontSizeSp: Number(e.target.value),
+                          },
+                        })
+                      }
+                      className="w-full accent-[#38BDF8]"
+                    />
+                  </div>
+
+                  {/* Background Opacity */}
+                  {(() => {
+                    const bgOpacity = Math.round(
+                      (((prefs.subtitleAppearance.backgroundColorArgb >>> 24) & 0xff) /
+                        255) *
+                        100
+                    );
+                    return (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-slate-300">
+                            {t.settings.bgOpacity}
+                          </span>
+                          <span className="font-mono font-semibold text-[#38BDF8] tabular-nums">
+                            {bgOpacity}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={bgOpacity}
+                          onChange={(e) => {
+                            const alpha = Math.round(
+                              (Number(e.target.value) / 100) * 255
+                            );
+                            updatePreferences({
+                              subtitleAppearance: {
+                                ...prefs.subtitleAppearance,
+                                backgroundColorArgb: (alpha << 24) >>> 0,
+                              },
+                            });
+                          }}
+                          className="w-full accent-[#38BDF8]"
+                        />
+                      </div>
+                    );
+                  })()}
+
+                  {/* Edge Style */}
+                  <div className="space-y-1.5">
+                    <span className="block text-xs font-medium text-slate-300">
+                      {t.settings.subtitleEdgeStyle}
+                    </span>
+                    <div className="grid grid-cols-3 gap-1 rounded-xl border border-[#283347] bg-[#0B0E14] p-1">
+                      {[
+                        { value: 0, label: t.settings.edgeNone },
+                        { value: 1, label: t.settings.edgeDropShadow },
+                        { value: 2, label: t.settings.edgeOutline },
+                      ].map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() =>
+                            updatePreferences({
+                              subtitleAppearance: {
+                                ...prefs.subtitleAppearance,
+                                edgeType: opt.value,
+                              },
+                            })
+                          }
+                          className={`rounded-lg py-1.5 text-[11px] font-medium transition ${
+                            (prefs.subtitleAppearance.edgeType ?? 1) === opt.value
+                              ? "bg-[#38BDF8] text-[#0B0E14]"
+                              : "text-slate-300 hover:text-white"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Subtitle Sync Offset */}
+                  <div className="space-y-2 border-t border-[#283347] pt-3">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-slate-300">
+                        {t.player.subSync}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={Math.abs(subDelaySecs) < 0.05}
+                        onClick={() => adjustSubDelay(0)}
+                        className="text-[11px] font-medium text-[#38BDF8] hover:underline disabled:cursor-default disabled:text-slate-500 disabled:no-underline"
+                      >
+                        {t.player.reset}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => adjustSubDelay(subDelaySecs - 0.5)}
+                        className="rounded-lg border border-[#283347] bg-[#1C2331] py-1.5 font-mono text-xs font-medium text-[#F8FAFC] transition hover:border-[#38BDF8]/40 hover:bg-[#283347]"
+                      >
+                        -0.5s
+                      </button>
+                      <div className="flex items-center justify-center rounded-lg border border-[#283347] bg-[#0B0E14] py-1.5 font-mono text-xs font-semibold text-[#38BDF8] tabular-nums">
+                        {formatSubDelay(subDelaySecs)}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => adjustSubDelay(subDelaySecs + 0.5)}
+                        className="rounded-lg border border-[#283347] bg-[#1C2331] py-1.5 font-mono text-xs font-medium text-[#F8FAFC] transition hover:border-[#38BDF8]/40 hover:bg-[#283347]"
+                      >
+                        +0.5s
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
           </div>
@@ -1799,52 +2075,27 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
       {/* Bottom HUD Controls */}
       <div
-        className={`relative z-10 space-y-3 bg-gradient-to-t from-black/95 via-black/60 to-transparent px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-8 transition-opacity duration-300 md:px-6 md:pb-5 ${
-          hudVisible && !isLocked
-            ? "opacity-100"
-            : "pointer-events-none opacity-0"
+        className={`relative z-10 space-y-3 bg-gradient-to-t from-black/95 via-black/60 to-transparent pb-[calc(1rem+env(safe-area-inset-bottom))] pl-[max(env(safe-area-inset-left),1rem)] pr-[max(env(safe-area-inset-right),1rem)] pt-8 md:px-6 md:pb-5 ${
+          hudVisible && !isLocked ? "block" : "hidden"
         }`}
       >
         {/* Sleek Custom Scrubber */}
-        {(() => {
-          const maxMs = Math.max(durationMs, 1);
-          const pct = Math.min(100, Math.max(0, (positionMs / maxMs) * 100));
-          return (
-            <div className="flex items-center gap-3">
-              <span className="w-12 text-right font-mono text-xs tabular-nums text-slate-200">
-                {formatTime(positionMs)}
-              </span>
-              <div className="group relative flex h-6 flex-1 items-center">
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/20">
-                  <div
-                    className="h-full rounded-full bg-[#38BDF8] transition-[width] duration-75"
-                    style={{ width: `${pct}%` }}
-                  />
-                </div>
-                <div
-                  className="pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#38BDF8] shadow-[0_0_10px_rgba(56,189,248,0.85)] ring-2 ring-white transition-transform group-hover:scale-110"
-                  style={{ left: `${pct}%` }}
-                />
-                <input
-                  type="range"
-                  min={0}
-                  max={maxMs}
-                  value={Math.min(positionMs, maxMs)}
-                  onChange={(e) => seekTo(Number(e.target.value))}
-                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                />
-              </div>
-              <span className="w-12 font-mono text-xs tabular-nums text-slate-200">
-                {formatTime(durationMs)}
-              </span>
-            </div>
-          );
-        })()}
+        <PlayerTimelineBar
+          videoRef={videoRef}
+          durationMs={durationMs}
+          externalPositionMs={positionMs}
+          useExternalPosition={useLibmpv}
+          hudVisible={hudVisible && !isLocked}
+          onSeek={seekTo}
+          onInteract={bumpHud}
+          formatTime={formatTime}
+          compact={isMobileLayout}
+        />
 
         {/* Control Buttons */}
         {isMobileLayout ? (
           <div className="flex w-full items-center justify-between gap-1">
-            <div className="flex min-h-[40px] shrink-0 items-center gap-1 rounded-full border border-white/10 bg-white/10 px-2 text-[11px] text-white backdrop-blur-md">
+            <div className="flex min-h-[40px] shrink-0 items-center gap-1 rounded-full border border-white/10 bg-black/75 px-2 text-[11px] text-white">
               <Gauge className="h-3.5 w-3.5 text-[#38BDF8]" />
               <select
                 value={speed}
@@ -1864,10 +2115,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               onClick={() =>
                 setDrawer((d) => (d === "subtitles" ? null : "subtitles"))
               }
-              className={`flex min-h-[40px] min-w-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium backdrop-blur-md transition ${
+              className={`flex min-h-[40px] min-w-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition ${
                 drawer === "subtitles"
                   ? "border-[#38BDF8] bg-[#38BDF8] text-[#0B0E14]"
-                  : "border-white/10 bg-white/10 text-white"
+                  : "border-white/10 bg-black/75 text-white"
               }`}
             >
               <Subtitles className="h-3.5 w-3.5 shrink-0" />
@@ -1879,10 +2130,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               onClick={() =>
                 setDrawer((d) => (d === "servers" ? null : "servers"))
               }
-              className={`flex min-h-[40px] min-w-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium backdrop-blur-md transition ${
+              className={`flex min-h-[40px] min-w-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition ${
                 drawer === "servers"
                   ? "border-[#38BDF8] bg-[#38BDF8] text-[#0B0E14]"
-                  : "border-white/10 bg-white/10 text-white"
+                  : "border-white/10 bg-black/75 text-white"
               }`}
             >
               <Server className="h-3.5 w-3.5 shrink-0" />
@@ -1894,7 +2145,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                 type="button"
                 onClick={() => void handleNextEpisode()}
                 title={t.player.nextEpisode}
-                className="flex min-h-[40px] min-w-[38px] shrink-0 items-center justify-center gap-1 rounded-full border border-white/10 bg-white/10 px-2 text-[11px] font-semibold text-white backdrop-blur-md transition active:bg-[#38BDF8] active:text-[#0B0E14]"
+                className="flex min-h-[40px] min-w-[38px] shrink-0 items-center justify-center gap-1 rounded-full border border-white/10 bg-black/75 px-2 text-[11px] font-semibold text-white transition active:bg-[#38BDF8] active:text-[#0B0E14]"
               >
                 <SkipForward className="h-3.5 w-3.5 text-[#38BDF8]" />
                 <span className="hidden sm:inline">{t.player.nextEpisode}</span>
@@ -1905,7 +2156,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               type="button"
               onClick={toggleMute}
               aria-label="Mute"
-              className="flex min-h-[40px] min-w-[38px] shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/10 text-white backdrop-blur-md"
+              className="flex min-h-[40px] min-w-[38px] shrink-0 items-center justify-center rounded-full border border-white/10 bg-black/75 text-white"
             >
               {muted || volume === 0 ? (
                 <VolumeX className="h-4 w-4 text-rose-300" />
@@ -1918,7 +2169,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               type="button"
               onClick={toggleFullscreen}
               aria-label={isFullscreen ? t.player.exitFullscreen : t.player.fullscreen}
-              className="flex min-h-[40px] min-w-[38px] shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/10 text-white backdrop-blur-md"
+              className="flex min-h-[40px] min-w-[38px] shrink-0 items-center justify-center rounded-full border border-white/10 bg-black/75 text-white"
             >
               {isFullscreen ? (
                 <Minimize2 className="h-4 w-4" />

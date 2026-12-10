@@ -311,6 +311,7 @@ export interface SubtitleAppearance {
   textColorArgb: number;
   backgroundColorArgb: number;
   edgeType: number;
+  verticalOffsetPct?: number;
 }
 
 export interface AppPreferences {
@@ -318,6 +319,7 @@ export interface AppPreferences {
   hardwareDecoding: boolean;
   preferredQuality: string;
   preferredSubtitleLang: string;
+  rememberLastSubtitleLang?: boolean;
   language: "tr" | "en";
   subtitleAppearance: SubtitleAppearance;
   primaryMovieSourceId?: string | null;

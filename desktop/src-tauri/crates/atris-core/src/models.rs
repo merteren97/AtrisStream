@@ -174,6 +174,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_vertical_offset_pct() -> f32 {
+    8.0
+}
+
+fn default_remember_last_subtitle_lang() -> bool {
+    true
+}
+
 fn default_primary_movie_source_id() -> String {
     "builtin_movy_sx".to_string()
 }
@@ -653,6 +661,8 @@ pub struct SubtitleAppearance {
     pub text_color_argb: i64,
     pub background_color_argb: i64,
     pub edge_type: i32,
+    #[serde(default = "default_vertical_offset_pct")]
+    pub vertical_offset_pct: f32,
 }
 
 impl Default for SubtitleAppearance {
@@ -662,6 +672,7 @@ impl Default for SubtitleAppearance {
             text_color_argb: 0xFFFFFFFF,
             background_color_argb: 0x80000000,
             edge_type: 1,
+            vertical_offset_pct: default_vertical_offset_pct(),
         }
     }
 }
@@ -683,6 +694,8 @@ pub struct AppPreferences {
     pub primary_anime_source_id: String,
     #[serde(default = "default_true")]
     pub track_series_new_episodes: bool,
+    #[serde(default = "default_remember_last_subtitle_lang")]
+    pub remember_last_subtitle_lang: bool,
 }
 
 impl Default for AppPreferences {
@@ -698,6 +711,7 @@ impl Default for AppPreferences {
             primary_tv_source_id: default_primary_tv_source_id(),
             primary_anime_source_id: default_primary_anime_source_id(),
             track_series_new_episodes: true,
+            remember_last_subtitle_lang: default_remember_last_subtitle_lang(),
         }
     }
 }
@@ -817,13 +831,16 @@ mod tests {
         assert_eq!(prefs.subtitle_appearance.text_color_argb, 0xFFFFFFFF);
         assert_eq!(prefs.subtitle_appearance.background_color_argb, 0x80000000);
         assert_eq!(prefs.subtitle_appearance.edge_type, 1);
+        assert_eq!(prefs.subtitle_appearance.vertical_offset_pct, 8.0);
         assert!(prefs.track_series_new_episodes);
+        assert!(prefs.remember_last_subtitle_lang);
 
         let json = serde_json::to_string(&prefs).unwrap();
         let decoded: AppPreferences = serde_json::from_str(&json).unwrap();
         assert_eq!(prefs, decoded);
 
-        // Legacy AppPreferences JSON without trackSeriesNewEpisodes defaults to true
+        // Legacy AppPreferences JSON without trackSeriesNewEpisodes, rememberLastSubtitleLang,
+        // or subtitleAppearance.verticalOffsetPct defaults cleanly.
         let legacy_prefs_json = r#"{
             "playerEngine": "libmpv",
             "hardwareDecoding": true,
@@ -839,6 +856,8 @@ mod tests {
         }"#;
         let decoded_legacy: AppPreferences = serde_json::from_str(legacy_prefs_json).unwrap();
         assert!(decoded_legacy.track_series_new_episodes);
+        assert!(decoded_legacy.remember_last_subtitle_lang);
+        assert_eq!(decoded_legacy.subtitle_appearance.vertical_offset_pct, 8.0);
     }
 
     #[test]
