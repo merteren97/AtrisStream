@@ -696,6 +696,12 @@ pub struct AppPreferences {
     pub track_series_new_episodes: bool,
     #[serde(default = "default_remember_last_subtitle_lang")]
     pub remember_last_subtitle_lang: bool,
+    #[serde(default = "default_accent_theme")]
+    pub accent_theme: String,
+}
+
+fn default_accent_theme() -> String {
+    "cyan".to_string()
 }
 
 impl Default for AppPreferences {
@@ -712,6 +718,7 @@ impl Default for AppPreferences {
             primary_anime_source_id: default_primary_anime_source_id(),
             track_series_new_episodes: true,
             remember_last_subtitle_lang: default_remember_last_subtitle_lang(),
+            accent_theme: default_accent_theme(),
         }
     }
 }

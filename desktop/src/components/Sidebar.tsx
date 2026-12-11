@@ -4,7 +4,6 @@ import {
   Bookmark,
   ChevronLeft,
   ChevronRight,
-  Clapperboard,
   Film,
   Home,
   Search,
@@ -13,11 +12,12 @@ import {
   Sparkles,
   Tv,
 } from "lucide-react";
+import { AtrisStreamLogo } from "./AtrisStreamLogo";
 import { usePreferences } from "../hooks/usePreferences";
 import { useAppStore, type NavRoute } from "../store/appStore";
 
 export function Sidebar() {
-  const { t } = usePreferences();
+  const { prefs, t } = usePreferences();
   const route = useAppStore((s) => s.route);
   const collapsed = useAppStore((s) => s.sidebarCollapsed);
   const navigate = useAppStore((s) => s.navigate);
@@ -57,9 +57,11 @@ export function Sidebar() {
       >
         {!collapsed && (
           <div className="flex items-center gap-2.5 overflow-hidden">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#38BDF8] to-[#818CF8] text-[#08090C] shadow-lg shadow-[#38BDF8]/20">
-              <Clapperboard className="h-5 w-5" />
-            </div>
+            <AtrisStreamLogo
+              themeId={prefs.accentTheme}
+              showTile
+              className="h-9 w-9 shrink-0 rounded-xl shadow-lg"
+            />
             <span className="truncate text-lg font-bold tracking-tight text-[#F8FAFC]">
               {t.appName}
             </span>
@@ -94,14 +96,23 @@ export function Sidebar() {
                   : "w-full gap-3 px-3 py-2.5"
               } ${
                 active
-                  ? "bg-[#38BDF8]/[0.10] text-[#F8FAFC] ring-1 ring-[#38BDF8]/[0.28]"
+                  ? "text-[#F8FAFC]"
                   : "text-[#8B95A7] hover:bg-[#171A21] hover:text-[#F8FAFC]"
               }`}
+              style={
+                active
+                  ? {
+                      backgroundColor: "rgba(var(--accent-rgb), 0.12)",
+                      boxShadow: "inset 0 0 0 1px rgba(var(--accent-rgb), 0.32)",
+                    }
+                  : undefined
+              }
             >
               <Icon
                 className={`h-5 w-5 shrink-0 transition-transform group-hover:scale-105 ${
-                  active ? "text-[#38BDF8]" : "text-[#8B95A7] group-hover:text-[#F8FAFC]"
+                  active ? "" : "text-[#8B95A7] group-hover:text-[#F8FAFC]"
                 }`}
+                style={active ? { color: "var(--accent-ice)" } : undefined}
               />
               {!collapsed && <span className="truncate">{item.label}</span>}
             </button>

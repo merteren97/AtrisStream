@@ -63,7 +63,7 @@ export function MediaCardView({
       }}
     >
       {/* Poster Container */}
-      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#111318] shadow-md transition-all duration-200 group-hover:scale-[1.03] group-hover:border-[#38BDF8]/70 group-hover:shadow-xl group-hover:shadow-[#38BDF8]/12">
+      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#111318] shadow-md transition-all duration-200 group-hover:scale-[1.03] group-hover:border-[var(--accent-ice)]/70 group-hover:shadow-xl group-hover:shadow-[var(--accent-ice)]/12">
         {posterUrl ? (
           <img
             src={posterUrl}
@@ -86,7 +86,7 @@ export function MediaCardView({
 
         {/* Top badges */}
         <div className="absolute left-2 top-2 flex flex-wrap items-center gap-1.5 pr-12">
-          <span className="rounded-md border border-white/[0.08] bg-[#08090C]/85 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#38BDF8] backdrop-blur-sm">
+          <span className="rounded-md border border-white/[0.08] bg-[#08090C]/85 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--accent-ice)] backdrop-blur-sm">
             {type}
           </span>
           {episodeBadge && (
@@ -132,7 +132,7 @@ export function MediaCardView({
         {progressRatio != null && progressRatio > 0 && (
           <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-[#08090C]/85">
             <div
-              className="h-full bg-[#38BDF8] transition-all"
+              className="h-full bg-[var(--accent-ice)] transition-all"
               style={{ width: `${Math.min(100, Math.max(2, progressRatio * 100))}%` }}
             />
           </div>
@@ -141,7 +141,7 @@ export function MediaCardView({
 
       {/* Title + Meta */}
       <div className="px-0.5">
-        <p className="truncate text-sm font-medium text-[#F8FAFC] group-hover:text-[#38BDF8]">
+        <p className="truncate text-sm font-medium text-[#F8FAFC] group-hover:text-[var(--accent-ice)]">
           {title}
         </p>
         {(year || subtitle) && (
@@ -164,9 +164,9 @@ export function MediaCardView({
                 setMenuOpen(false);
                 contextActions.onMarkWatched?.();
               }}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[#F8FAFC] transition-colors hover:bg-[#171A21] hover:text-[#38BDF8]"
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[#F8FAFC] transition-colors hover:bg-[#171A21] hover:text-[var(--accent-ice)]"
             >
-              <CheckCircle2 className="h-3.5 w-3.5 text-[#38BDF8]" />
+              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
               <span>{contextActions.markWatchedLabel}</span>
             </button>
           )}

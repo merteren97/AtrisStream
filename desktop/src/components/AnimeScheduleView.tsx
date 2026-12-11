@@ -340,8 +340,8 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
             {/* Provider badge + Refresh */}
             <div className="flex items-center gap-2">
               {response?.providerUsed && (
-                <span className="inline-flex items-center gap-1 rounded-[8px] border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.10] px-2.5 py-1 text-[11px] font-semibold text-[#E0F2FE]">
-                  <Calendar className="h-3 w-3 text-[#38BDF8]" />
+                <span className="inline-flex items-center gap-1 rounded-[8px] border border-[var(--accent-ice)]/[0.28] bg-[var(--accent-ice)]/[0.10] px-2.5 py-1 text-[11px] font-semibold text-[#E0F2FE]">
+                  <Calendar className="h-3 w-3 text-[var(--accent-ice)]" />
                   {providerBadgeLabel}
                 </span>
               )}
@@ -353,7 +353,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${
-                    refreshMutation.isPending ? "animate-spin text-[#38BDF8]" : "text-[#8B95A7]"
+                    refreshMutation.isPending ? "animate-spin text-[var(--accent-ice)]" : "text-[#8B95A7]"
                   }`}
                 />
                 <span className="hidden sm:inline">
@@ -437,8 +437,8 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                     <span
                       className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
                         isSelected
-                          ? "bg-[#38BDF8]/[0.25] text-[#F8FAFC]"
-                          : "bg-[#38BDF8]/[0.12] text-[#38BDF8]"
+                          ? "bg-[var(--accent-ice)]/[0.25] text-[#F8FAFC]"
+                          : "bg-[var(--accent-ice)]/[0.12] text-[var(--accent-ice)]"
                       }`}
                     >
                       {t.schedule.today}
@@ -460,14 +460,14 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                   : "btn-obsidian-chip"
               }`}
             >
-              <BookmarkCheck className={`h-3.5 w-3.5 ${watchlistOnly ? "text-[#38BDF8]" : ""}`} />
+              <BookmarkCheck className={`h-3.5 w-3.5 ${watchlistOnly ? "text-[var(--accent-ice)]" : ""}`} />
               <span>{t.schedule.watchlistOnly}</span>
             </button>
 
             <div className="flex items-center gap-2">
               {response?.providerUsed && (
-                <span className="inline-flex items-center gap-1 rounded-[8px] border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.10] px-2.5 py-1 text-[11px] font-semibold text-[#E0F2FE]">
-                  <CalendarClock className="h-3 w-3 text-[#38BDF8]" />
+                <span className="inline-flex items-center gap-1 rounded-[8px] border border-[var(--accent-ice)]/[0.28] bg-[var(--accent-ice)]/[0.10] px-2.5 py-1 text-[11px] font-semibold text-[#E0F2FE]">
+                  <CalendarClock className="h-3 w-3 text-[var(--accent-ice)]" />
                   {providerBadgeLabel}
                 </span>
               )}
@@ -479,7 +479,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${
-                    refreshMutation.isPending ? "animate-spin text-[#38BDF8]" : "text-[#8B95A7]"
+                    refreshMutation.isPending ? "animate-spin text-[var(--accent-ice)]" : "text-[#8B95A7]"
                   }`}
                 />
                 <span className="hidden sm:inline">
@@ -557,7 +557,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                     <div className="flex min-w-0 flex-1 flex-col justify-between gap-1.5">
                       <div className="space-y-1">
                         <div className="flex items-center justify-between gap-1.5">
-                          <span className="rounded border border-white/[0.08] bg-[#171A21] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#38BDF8]">
+                          <span className="rounded border border-white/[0.08] bg-[#171A21] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[var(--accent-ice)]">
                             {item.format || "TV"}
                           </span>
                           {item.rating != null && item.rating > 0 && (
@@ -568,7 +568,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                           )}
                         </div>
 
-                        <h3 className="line-clamp-2 text-sm font-bold leading-snug text-[#F8FAFC] group-hover:text-[#38BDF8]">
+                        <h3 className="line-clamp-2 text-sm font-bold leading-snug text-[#F8FAFC] group-hover:text-[var(--accent-ice)]">
                           {item.title}
                         </h3>
 
@@ -581,7 +581,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                       </div>
 
                       {countdownBadge && (
-                        <div className="inline-flex w-fit items-center gap-1 rounded-md border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.10] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[#38BDF8]">
+                        <div className="inline-flex w-fit items-center gap-1 rounded-md border border-[var(--accent-ice)]/[0.28] bg-[var(--accent-ice)]/[0.10] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--accent-ice)]">
                           <Clock className="h-3 w-3 shrink-0" />
                           <span>{countdownBadge}</span>
                         </div>
@@ -674,7 +674,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                 {/* Middle info */}
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex items-center gap-2">
-                    <span className="rounded-md border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.12] px-2 py-0.5 text-xs font-bold tabular-nums text-[#38BDF8]">
+                    <span className="rounded-md border border-[var(--accent-ice)]/[0.28] bg-[var(--accent-ice)]/[0.12] px-2 py-0.5 text-xs font-bold tabular-nums text-[var(--accent-ice)]">
                       {airTime}
                     </span>
                     {item.nextAiringEpisode && (
@@ -690,7 +690,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                     )}
                   </div>
 
-                  <h3 className="truncate text-sm font-bold text-[#F8FAFC] group-hover:text-[#38BDF8]">
+                  <h3 className="truncate text-sm font-bold text-[#F8FAFC] group-hover:text-[var(--accent-ice)]">
                     {item.title}
                   </h3>
 
@@ -699,7 +699,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                       <span className="truncate">{item.studios[0]}</span>
                     )}
                     {countdownBadge && (
-                      <span className="inline-flex items-center gap-1 font-medium tabular-nums text-[#38BDF8]">
+                      <span className="inline-flex items-center gap-1 font-medium tabular-nums text-[var(--accent-ice)]">
                         <Clock className="h-3 w-3" />
                         {countdownBadge}
                       </span>
@@ -804,7 +804,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                           posterUrl: cand.card.posterUrl ?? matchSheet.item.posterUrl,
                         })
                       }
-                      className="group flex w-full items-center gap-3 rounded-xl border border-white/[0.08] bg-[#171A21]/80 p-2.5 text-left transition-colors hover:border-[#38BDF8]/50 hover:bg-[#1F242E]"
+                      className="group flex w-full items-center gap-3 rounded-xl border border-white/[0.08] bg-[#171A21]/80 p-2.5 text-left transition-colors hover:border-[var(--accent-ice)]/50 hover:bg-[#1F242E]"
                     >
                       {cand.card.posterUrl && (
                         <img
@@ -814,11 +814,11 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                         />
                       )}
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-semibold text-[#F8FAFC] group-hover:text-[#38BDF8]">
+                        <p className="truncate text-sm font-semibold text-[#F8FAFC] group-hover:text-[var(--accent-ice)]">
                           {cand.card.title}
                         </p>
                         <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-[#8B95A7]">
-                          <span className="rounded border border-white/[0.08] bg-[#0B0C10] px-1.5 py-0.5 font-medium text-[#38BDF8]">
+                          <span className="rounded border border-white/[0.08] bg-[#0B0C10] px-1.5 py-0.5 font-medium text-[var(--accent-ice)]">
                             {cand.sourceName}
                           </span>
                           {cand.isExactIdMatch ? (
@@ -833,7 +833,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                           )}
                         </div>
                       </div>
-                      <Plus className="h-4 w-4 shrink-0 text-[#8B95A7] group-hover:text-[#38BDF8]" />
+                      <Plus className="h-4 w-4 shrink-0 text-[#8B95A7] group-hover:text-[var(--accent-ice)]" />
                     </button>
                   ))}
                 </div>
@@ -846,9 +846,9 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                 onClick={() =>
                   addMutation.mutate({ item: matchSheet.item, forcePending: true })
                 }
-                className="flex min-h-[52px] w-full items-center gap-3 rounded-xl border border-dashed border-[#38BDF8]/[0.36] bg-[#38BDF8]/[0.07] p-3 text-left transition-colors hover:border-[#38BDF8]/60 hover:bg-[#38BDF8]/[0.12]"
+                className="flex min-h-[52px] w-full items-center gap-3 rounded-xl border border-dashed border-[var(--accent-ice)]/[0.36] bg-[var(--accent-ice)]/[0.07] p-3 text-left transition-colors hover:border-[var(--accent-ice)]/60 hover:bg-[var(--accent-ice)]/[0.12]"
               >
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#38BDF8]/[0.14] text-[#38BDF8]">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-ice)]/[0.14] text-[var(--accent-ice)]">
                   <CalendarClock className="h-4 w-4" />
                 </span>
                 <div className="min-w-0 flex-1">
@@ -886,7 +886,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                 }}
                 className="btn-obsidian-ice inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold"
               >
-                <ArrowLeftRight className="h-3 w-3 text-[#38BDF8]" />
+                <ArrowLeftRight className="h-3 w-3 text-[var(--accent-ice)]" />
                 <span>{t.schedule.switchSourceAction}</span>
               </button>
             )}

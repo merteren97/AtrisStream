@@ -329,6 +329,8 @@ static void atris_swizzle_root_vc_if_needed(void) {
 
 extern "C" void atris_set_orientation_mode(int32_t mode);
 extern "C" void atris_register_orientation_callback(void (*cb)(int32_t));
+extern "C" void atris_set_app_icon(int32_t code);
+extern "C" void atris_register_icon_callback(void (*cb)(int32_t));
 
 @interface AtrisOrientationBridgeLoader : NSObject
 @end
@@ -337,6 +339,7 @@ extern "C" void atris_register_orientation_callback(void (*cb)(int32_t));
 
 + (void)load {
     atris_register_orientation_callback(&atris_set_orientation_mode);
+    atris_register_icon_callback(&atris_set_app_icon);
     [[NSNotificationCenter defaultCenter]
         addObserverForName:UIApplicationDidFinishLaunchingNotification
                     object:nil
@@ -361,6 +364,31 @@ extern "C" void atris_register_orientation_callback(void (*cb)(int32_t));
 }
 
 @end
+
+extern "C" void atris_set_app_icon(int32_t code) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIApplication *app = UIApplication.sharedApplication;
+        if (!app.supportsAlternateIcons) {
+            return;
+        }
+        NSString *iconName = nil;
+        switch (code) {
+            case 1: iconName = @"AtrisCrimson"; break;
+            case 2: iconName = @"AtrisViolet"; break;
+            case 3: iconName = @"AtrisCoral"; break;
+            case 4: iconName = @"AtrisEmerald"; break;
+            case 5: iconName = @"AtrisGold"; break;
+            default: iconName = nil; break;
+        }
+        if ((iconName == nil && app.alternateIconName == nil) ||
+            (iconName != nil && [iconName isEqualToString:app.alternateIconName])) {
+            return;
+        }
+        [app setAlternateIconName:iconName completionHandler:^(NSError * _Nullable error) {
+            (void)error;
+        }];
+    });
+}
 
 extern "C" void atris_set_orientation_mode(int32_t mode) {
     dispatch_async(dispatch_get_main_queue(), ^{

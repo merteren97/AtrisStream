@@ -123,7 +123,7 @@ export function WatchlistPage() {
         >
           <RefreshCw
             className={`h-3.5 w-3.5 ${
-              refreshMutation.isPending ? "animate-spin text-[#38BDF8]" : "text-[#8B95A7]"
+              refreshMutation.isPending ? "animate-spin text-[var(--accent-ice)]" : "text-[#8B95A7]"
             }`}
           />
           <span>
@@ -247,7 +247,7 @@ export function WatchlistPage() {
                       </span>
                     )}
                     {airingBadge && (
-                      <span className="inline-flex max-w-full items-center gap-1 truncate rounded-md border border-[#38BDF8]/40 bg-[#08090C]/90 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[#38BDF8] backdrop-blur-sm">
+                      <span className="inline-flex max-w-full items-center gap-1 truncate rounded-md border border-[var(--accent-ice)]/40 bg-[#08090C]/90 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--accent-ice)] backdrop-blur-sm">
                         <Clock className="h-3 w-3 shrink-0" />
                         <span className="truncate">{airingBadge}</span>
                       </span>
@@ -268,7 +268,7 @@ export function WatchlistPage() {
                         ? t.watchlist.linkSource
                         : t.watchlist.switchSource
                     }
-                    className="rounded-lg border border-white/[0.10] bg-[#08090C]/90 p-1.5 text-[#38BDF8] shadow-md backdrop-blur-sm transition-colors hover:bg-[#F8FAFC] hover:text-[#090B10]"
+                    className="rounded-lg border border-white/[0.10] bg-[#08090C]/90 p-1.5 text-[var(--accent-ice)] shadow-md backdrop-blur-sm transition-colors hover:bg-[#F8FAFC] hover:text-[#090B10]"
                   >
                     <ArrowLeftRight className="h-3.5 w-3.5" />
                   </button>

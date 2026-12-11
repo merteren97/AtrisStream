@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { ChevronLeft } from "lucide-react";
 import { MobileBottomNav } from "./components/MobileBottomNav";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { TopBar } from "./components/TopBar";
 import { UpdateModal } from "./components/UpdateModal";
 import { PlayerOverlay } from "./features/player/PlayerOverlay";
+import { useMobileSwipeBack } from "./hooks/useMobileSwipeBack";
 import { usePreferences } from "./hooks/usePreferences";
 import { useAutoUpdateCheck, useUpdaterStore } from "./hooks/useUpdater";
 import { installNativeHardening } from "./lib/nativeHardening";
@@ -191,6 +193,20 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, [goBackFromDetails, navigate]);
 
+  const canSwipeBack =
+    mobileOS &&
+    (Boolean(playerSession) || route !== "home");
+
+  const swipeBack = useMobileSwipeBack({
+    enabled: canSwipeBack,
+    onBack: () => {
+      const win = window as unknown as {
+        __atrisHandleAndroidBack?: () => "handled" | "exit";
+      };
+      win.__atrisHandleAndroidBack?.();
+    },
+  });
+
   return (
     <div
       data-app-root
@@ -241,6 +257,19 @@ export default function App() {
 
       {playerSession && <PlayerOverlay session={playerSession} />}
       <UpdateModal />
+      {swipeBack.active && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed left-0 z-[70] flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-[#111520]/90 text-[var(--accent-ice)] shadow-xl"
+          style={{
+            top: `${swipeBack.y - 22}px`,
+            transform: `translate3d(${Math.round(swipeBack.progress * 26 - 10)}px, 0, 0) scale(${0.82 + swipeBack.progress * 0.22})`,
+            opacity: Math.min(1, swipeBack.progress * 1.35),
+          }}
+        >
+          <ChevronLeft className="h-5 w-5" strokeWidth={2.5} />
+        </div>
+      )}
     </div>
   );
 }

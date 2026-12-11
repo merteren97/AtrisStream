@@ -938,12 +938,76 @@ static IOS_ORIENTATION_CB: std::sync::atomic::AtomicPtr<std::ffi::c_void> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
 #[cfg(target_os = "ios")]
+static IOS_ICON_CB: std::sync::atomic::AtomicPtr<std::ffi::c_void> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+#[cfg(target_os = "ios")]
 #[no_mangle]
 pub extern "C" fn atris_register_orientation_callback(cb: extern "C" fn(i32)) {
     IOS_ORIENTATION_CB.store(
         cb as *mut std::ffi::c_void,
         std::sync::atomic::Ordering::Release,
     );
+}
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub extern "C" fn atris_register_icon_callback(cb: extern "C" fn(i32)) {
+    IOS_ICON_CB.store(
+        cb as *mut std::ffi::c_void,
+        std::sync::atomic::Ordering::Release,
+    );
+}
+
+#[tauri::command]
+pub fn set_app_theme_icon(app: tauri::AppHandle, theme: String) -> Result<(), String> {
+    let normalized = theme.trim().to_ascii_lowercase();
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use tauri::Manager;
+        let png_bytes: &'static [u8] = match normalized.as_str() {
+            "crimson" => include_bytes!("../icons/themes/crimson.png"),
+            "violet" => include_bytes!("../icons/themes/violet.png"),
+            "coral" => include_bytes!("../icons/themes/coral.png"),
+            "emerald" => include_bytes!("../icons/themes/emerald.png"),
+            "gold" => include_bytes!("../icons/themes/gold.png"),
+            _ => include_bytes!("../icons/themes/cyan.png"),
+        };
+        if let Some(window) = app.get_webview_window("main") {
+            let image = tauri::image::Image::from_bytes(png_bytes)
+                .map_err(|e| format!("Failed to decode theme icon: {e}"))?;
+            window
+                .set_icon(image)
+                .map_err(|e| format!("Failed to set window icon: {e}"))?;
+        }
+        return Ok(());
+    }
+
+    #[cfg(target_os = "ios")]
+    {
+        let _ = app;
+        let code = match normalized.as_str() {
+            "crimson" => 1,
+            "violet" => 2,
+            "coral" => 3,
+            "emerald" => 4,
+            "gold" => 5,
+            _ => 0,
+        };
+        let ptr = IOS_ICON_CB.load(std::sync::atomic::Ordering::Acquire);
+        if !ptr.is_null() {
+            let cb: extern "C" fn(i32) = unsafe { std::mem::transmute(ptr) };
+            cb(code);
+        }
+        return Ok(());
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, normalized);
+        Ok(())
+    }
 }
 
 #[tauri::command]

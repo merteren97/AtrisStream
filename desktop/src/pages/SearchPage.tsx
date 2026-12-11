@@ -44,7 +44,7 @@ export function SearchPage() {
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={t.search.placeholder}
             autoFocus
-            className="w-full rounded-xl border border-white/[0.08] bg-[#111318] py-3 pl-12 pr-4 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none transition-colors focus:border-[#38BDF8]/60"
+            className="w-full rounded-xl border border-white/[0.08] bg-[#111318] py-3 pl-12 pr-4 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none transition-colors focus:border-[var(--accent-ice)]/60"
           />
         </div>
       </div>
@@ -55,7 +55,7 @@ export function SearchPage() {
         </div>
       ) : isFetching ? (
         <div className="flex items-center gap-2 text-sm text-[#8B95A7]">
-          <Loader2 className="h-4 w-4 animate-spin text-[#38BDF8]" />
+          <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-ice)]" />
           <span>{t.search.searching}</span>
         </div>
       ) : nonEmptyGroups.length === 0 ? (

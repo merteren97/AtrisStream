@@ -320,6 +320,7 @@ export interface AppPreferences {
   preferredQuality: string;
   preferredSubtitleLang: string;
   rememberLastSubtitleLang?: boolean;
+  accentTheme?: string;
   language: "tr" | "en";
   subtitleAppearance: SubtitleAppearance;
   primaryMovieSourceId?: string | null;

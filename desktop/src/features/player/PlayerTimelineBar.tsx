@@ -187,12 +187,12 @@ export function PlayerTimelineBar({
       >
         <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/20">
           <div
-            className="h-full rounded-full bg-[#38BDF8]"
+            className="h-full rounded-full bg-[var(--accent-ice)]"
             style={{ width: `${pct}%` }}
           />
         </div>
         <div
-          className={`pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#38BDF8] shadow-[0_0_10px_rgba(56,189,248,0.85)] ring-2 ring-white transition-transform ${
+          className={`pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--accent-ice)] shadow-[0_0_10px_rgba(56,189,248,0.85)] ring-2 ring-white transition-transform ${
             isScrubbing
               ? "h-4 w-4 scale-110"
               : "h-3.5 w-3.5 group-hover:scale-110"

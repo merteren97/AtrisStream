@@ -68,7 +68,7 @@ export function TopBar() {
               ? t.topbar.quickSearchPlaceholderMobile
               : t.topbar.quickSearchPlaceholder
           }
-          className="w-full min-w-0 rounded-[10px] border border-white/[0.08] bg-[#111318] py-2 pl-9 pr-3 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none transition-colors focus:border-[#38BDF8]/60 md:pl-10 md:pr-4"
+          className="w-full min-w-0 rounded-[10px] border border-white/[0.08] bg-[#111318] py-2 pl-9 pr-3 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none transition-colors focus:border-[var(--accent-ice)]/60 md:pl-10 md:pr-4"
         />
       </div>
 
@@ -78,7 +78,7 @@ export function TopBar() {
         <select
           value={activeSourceId ?? ""}
           onChange={(e) => setActiveSourceId(e.target.value || null)}
-          className="max-w-[115px] truncate rounded-[10px] border border-white/[0.08] bg-[#111318] px-3 py-2 text-xs font-medium text-[#F8FAFC] outline-none transition-colors hover:border-white/[0.16] focus:border-[#38BDF8]/60 sm:max-w-[170px]"
+          className="max-w-[115px] truncate rounded-[10px] border border-white/[0.08] bg-[#111318] px-3 py-2 text-xs font-medium text-[#F8FAFC] outline-none transition-colors hover:border-white/[0.16] focus:border-[var(--accent-ice)]/60 sm:max-w-[170px]"
         >
           <option value="">{t.topbar.allSources}</option>
           {enabledSources.map((src) => (
@@ -95,13 +95,13 @@ export function TopBar() {
           title={t.resources.tabTvSync}
           className={`relative flex min-h-[38px] items-center gap-1.5 rounded-[10px] border px-2.5 py-1.5 text-xs font-medium transition-colors sm:gap-2 sm:px-3 ${
             pairedDevices.length > 0
-              ? "border-[#38BDF8]/[0.32] bg-[#38BDF8]/[0.11] text-[#E0F2FE] hover:bg-[#38BDF8]/[0.18]"
+              ? "border-[var(--accent-ice)]/[0.32] bg-[var(--accent-ice)]/[0.11] text-[#E0F2FE] hover:bg-[var(--accent-ice)]/[0.18]"
               : "border-white/[0.08] bg-[#111318] text-[#8B95A7] hover:border-white/[0.16] hover:bg-[#171A21] hover:text-[#F8FAFC]"
           }`}
         >
           <RefreshCw
             className={`h-3.5 w-3.5 ${
-              pairedDevices.length > 0 ? "text-[#38BDF8]" : ""
+              pairedDevices.length > 0 ? "text-[var(--accent-ice)]" : ""
             }`}
           />
           {pairedDevices.length > 0 && (

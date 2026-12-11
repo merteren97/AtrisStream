@@ -3,8 +3,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Hls from "hls.js";
 import {
-  ArrowLeft,
   Check,
+  ChevronLeft,
   Gauge,
   Loader2,
   Lock,
@@ -1450,13 +1450,13 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         >
           {seekFeedback === "back" ? (
             <>
-              <RotateCcw className="h-4 w-4 text-[#38BDF8]" />
+              <RotateCcw className="h-4 w-4 text-[var(--accent-ice)]" />
               <span>{t.player.seekBackward10}</span>
             </>
           ) : (
             <>
               <span>{t.player.seekForward10}</span>
-              <RotateCw className="h-4 w-4 text-[#38BDF8]" />
+              <RotateCw className="h-4 w-4 text-[var(--accent-ice)]" />
             </>
           )}
         </div>
@@ -1476,9 +1476,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               setUnlockHintVisible(false);
               bumpHud();
             }}
-            className="flex min-h-[44px] items-center gap-2 rounded-full border border-[#38BDF8]/50 bg-[#141923]/95 px-4 py-2 text-xs font-semibold text-[#F8FAFC] shadow-xl"
+            className="flex min-h-[44px] items-center gap-2 rounded-full border border-[var(--accent-ice)]/50 bg-[#141923]/95 px-4 py-2 text-xs font-semibold text-[#F8FAFC] shadow-xl"
           >
-            <LockOpen className="h-4 w-4 text-[#38BDF8]" />
+            <LockOpen className="h-4 w-4 text-[var(--accent-ice)]" />
             <span>{t.player.tapToUnlock}</span>
           </button>
         </div>
@@ -1505,13 +1505,15 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       >
         <div className="flex min-w-0 items-center gap-3 md:gap-4">
           <button
+            type="button"
             onClick={() => void handleExit()}
-            className={`flex min-h-[40px] shrink-0 items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-white hover:bg-white/20 ${
+            aria-label={t.player.back}
+            title={t.player.back}
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/15 text-white transition-all hover:border-[var(--accent-ice)]/45 hover:bg-white/20 active:scale-95 ${
               isMobileLayout ? "bg-black/75" : "bg-white/10 backdrop-blur-sm"
             }`}
           >
-            <ArrowLeft className="h-4 w-4" />
-            <span className="hidden sm:inline">{t.player.back}</span>
+            <ChevronLeft className="h-5 w-5" strokeWidth={2.25} />
           </button>
           <div className="min-w-0">
             <h2 className="truncate text-sm font-semibold text-white md:text-base">
@@ -1544,7 +1546,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               <Lock className="h-4 w-4" />
             </button>
           )}
-          <span className="hidden rounded-full border border-[#38BDF8]/40 bg-[#38BDF8]/15 px-3 py-1 text-xs font-semibold text-[#38BDF8] sm:inline-flex">
+          <span className="hidden rounded-full border border-[var(--accent-ice)]/40 bg-[var(--accent-ice)]/15 px-3 py-1 text-xs font-semibold text-[var(--accent-ice)] sm:inline-flex">
             {useLibmpv
               ? t.player.engineBadgeLibmpv
               : t.player.engineBadgeWebview}
@@ -1574,7 +1576,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                   isMobileLayout ? "" : "backdrop-blur-md"
                 }`}
               >
-                <Loader2 className="h-8 w-8 animate-spin text-[#38BDF8]" />
+                <Loader2 className="h-8 w-8 animate-spin text-[var(--accent-ice)]" />
                 {(reconnectingProxy || loadingStreams) && (
                   <span className="text-xs text-slate-200">
                     {reconnectingProxy
@@ -1607,7 +1609,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                         setProxyEpoch((e) => e + 1);
                       }
                     }}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#0B0E14] transition hover:bg-[#38BDF8]/90"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[var(--accent-ice)] px-4 py-2 text-xs font-semibold text-[#0B0E14] transition hover:bg-[var(--accent-ice)]/90"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                     <span>{t.common.retry}</span>
@@ -1618,7 +1620,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                       onClick={() => setDrawer("servers")}
                       className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/20"
                     >
-                      <Server className="h-3.5 w-3.5 text-[#38BDF8]" />
+                      <Server className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
                       <span>{t.player.switchServer}</span>
                     </button>
                   )}
@@ -1658,7 +1660,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                     togglePlay();
                     bumpHud();
                   }}
-                  className="flex h-[60px] w-[60px] items-center justify-center rounded-full border border-[#38BDF8]/50 bg-[#38BDF8] text-[#0B0E14] shadow-[0_0_24px_rgba(56,189,248,0.45)] transition active:scale-95"
+                  className="flex h-[60px] w-[60px] items-center justify-center rounded-full border border-[var(--accent-ice)]/50 bg-[var(--accent-ice)] text-[#0B0E14] shadow-[0_0_24px_rgba(56,189,248,0.45)] transition active:scale-95"
                 >
                   {paused ? (
                     <Play className="ml-0.5 h-7 w-7 fill-current" />
@@ -1728,7 +1730,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                   }}
                   className={`flex min-h-[48px] w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs transition ${
                     idx === selectedStreamIdx
-                      ? "border border-[#38BDF8]/40 bg-[#38BDF8]/20 font-semibold text-[#38BDF8]"
+                      ? "border border-[var(--accent-ice)]/40 bg-[var(--accent-ice)]/20 font-semibold text-[var(--accent-ice)]"
                       : "bg-[#1C2331] text-[#F8FAFC] hover:bg-[#283347]"
                   }`}
                 >
@@ -1751,7 +1753,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                   onClick={() => setSubDrawerTab("tracks")}
                   className={`rounded-lg py-1.5 text-xs font-semibold transition ${
                     subDrawerTab === "tracks"
-                      ? "bg-[#38BDF8] text-[#0B0E14]"
+                      ? "bg-[var(--accent-ice)] text-[#0B0E14]"
                       : "text-[#94A3B8] hover:text-white"
                   }`}
                 >
@@ -1762,7 +1764,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                   onClick={() => setSubDrawerTab("appearance")}
                   className={`rounded-lg py-1.5 text-xs font-semibold transition ${
                     subDrawerTab === "appearance"
-                      ? "bg-[#38BDF8] text-[#0B0E14]"
+                      ? "bg-[var(--accent-ice)] text-[#0B0E14]"
                       : "text-[#94A3B8] hover:text-white"
                   }`}
                 >
@@ -1779,7 +1781,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                         value={searchSubLang}
                         onChange={(e) => setSearchSubLang(e.target.value)}
                         aria-label={t.player.subtitles}
-                        className="min-w-0 flex-1 rounded-xl border border-[#283347] bg-[#0B0E14] px-2.5 py-2 text-xs font-medium text-[#F8FAFC] outline-none focus:border-[#38BDF8]"
+                        className="min-w-0 flex-1 rounded-xl border border-[#283347] bg-[#0B0E14] px-2.5 py-2 text-xs font-medium text-[#F8FAFC] outline-none focus:border-[var(--accent-ice)]"
                       >
                         {SUBTITLE_LANGUAGE_OPTIONS.map((opt) => (
                           <option key={opt.code} value={opt.code} className="bg-[#141923]">
@@ -1794,7 +1796,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                         type="button"
                         disabled={searchingSubs}
                         onClick={() => void handleSearchSubtitles(searchSubLang)}
-                        className="flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/15 px-3 py-2 text-xs font-semibold text-[#38BDF8] transition hover:bg-[#38BDF8]/25 disabled:opacity-60"
+                        className="flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[var(--accent-ice)]/40 bg-[var(--accent-ice)]/15 px-3 py-2 text-xs font-semibold text-[var(--accent-ice)] transition hover:bg-[var(--accent-ice)]/25 disabled:opacity-60"
                       >
                         {searchingSubs ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1819,9 +1821,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                     <button
                       type="button"
                       onClick={() => subFileInputRef.current?.click()}
-                      className="flex min-h-[36px] w-full items-center justify-center gap-2 rounded-xl border border-[#283347] bg-[#1C2331] px-3 py-1.5 text-xs font-medium text-[#F8FAFC] transition hover:border-[#38BDF8]/40 hover:bg-[#283347]"
+                      className="flex min-h-[36px] w-full items-center justify-center gap-2 rounded-xl border border-[#283347] bg-[#1C2331] px-3 py-1.5 text-xs font-medium text-[#F8FAFC] transition hover:border-[var(--accent-ice)]/40 hover:bg-[#283347]"
                     >
-                      <Upload className="h-3.5 w-3.5 text-[#38BDF8]" />
+                      <Upload className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
                       <span>{t.player.uploadSubFile}</span>
                     </button>
 
@@ -1844,7 +1846,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                       }}
                       className={`flex min-h-[44px] w-full items-center justify-between rounded-xl px-3.5 py-2 text-left text-xs transition ${
                         selectedSubIdx === null
-                          ? "border border-[#38BDF8]/40 bg-[#38BDF8]/20 font-semibold text-[#38BDF8]"
+                          ? "border border-[var(--accent-ice)]/40 bg-[var(--accent-ice)]/20 font-semibold text-[var(--accent-ice)]"
                           : "bg-[#1C2331] text-[#F8FAFC] hover:bg-[#283347]"
                       }`}
                     >
@@ -1872,7 +1874,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                         }}
                         className={`flex min-h-[44px] w-full items-center justify-between rounded-xl px-3.5 py-2 text-left text-xs transition ${
                           selectedSubIdx === idx
-                            ? "border border-[#38BDF8]/40 bg-[#38BDF8]/20 font-semibold text-[#38BDF8]"
+                            ? "border border-[var(--accent-ice)]/40 bg-[var(--accent-ice)]/20 font-semibold text-[var(--accent-ice)]"
                             : "bg-[#1C2331] text-[#F8FAFC] hover:bg-[#283347]"
                         }`}
                       >
@@ -1893,11 +1895,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                       value={extSubUrl}
                       onChange={(e) => setExtSubUrl(e.target.value)}
                       placeholder={t.player.addExternalSub}
-                      className="min-w-0 flex-1 rounded-lg border border-[#283347] bg-[#0B0E14] px-2.5 py-1.5 text-xs text-[#F8FAFC] outline-none focus:border-[#38BDF8]"
+                      className="min-w-0 flex-1 rounded-lg border border-[#283347] bg-[#0B0E14] px-2.5 py-1.5 text-xs text-[#F8FAFC] outline-none focus:border-[var(--accent-ice)]"
                     />
                     <button
                       onClick={() => void handleAddExternalSub()}
-                      className="rounded-lg bg-[#38BDF8] px-2.5 py-1.5 text-xs font-semibold text-[#0B0E14]"
+                      className="rounded-lg bg-[var(--accent-ice)] px-2.5 py-1.5 text-xs font-semibold text-[#0B0E14]"
                     >
                       <Plus className="h-3.5 w-3.5" />
                     </button>
@@ -1911,7 +1913,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                       <span className="font-medium text-slate-300">
                         {t.settings.subtitleVerticalOffset}
                       </span>
-                      <span className="font-mono font-semibold text-[#38BDF8] tabular-nums">
+                      <span className="font-mono font-semibold text-[var(--accent-ice)] tabular-nums">
                         {prefs.subtitleAppearance.verticalOffsetPct ?? 8}%
                       </span>
                     </div>
@@ -1928,7 +1930,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                           },
                         })
                       }
-                      className="w-full accent-[#38BDF8]"
+                      className="w-full accent-[var(--accent-ice)]"
                     />
                   </div>
 
@@ -1938,7 +1940,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                       <span className="font-medium text-slate-300">
                         {t.settings.fontSize}
                       </span>
-                      <span className="font-mono font-semibold text-[#38BDF8] tabular-nums">
+                      <span className="font-mono font-semibold text-[var(--accent-ice)] tabular-nums">
                         {prefs.subtitleAppearance.fontSizeSp}px
                       </span>
                     </div>
@@ -1955,7 +1957,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                           },
                         })
                       }
-                      className="w-full accent-[#38BDF8]"
+                      className="w-full accent-[var(--accent-ice)]"
                     />
                   </div>
 
@@ -1972,7 +1974,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                           <span className="font-medium text-slate-300">
                             {t.settings.bgOpacity}
                           </span>
-                          <span className="font-mono font-semibold text-[#38BDF8] tabular-nums">
+                          <span className="font-mono font-semibold text-[var(--accent-ice)] tabular-nums">
                             {bgOpacity}%
                           </span>
                         </div>
@@ -1992,7 +1994,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                               },
                             });
                           }}
-                          className="w-full accent-[#38BDF8]"
+                          className="w-full accent-[var(--accent-ice)]"
                         />
                       </div>
                     );
@@ -2022,7 +2024,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                           }
                           className={`rounded-lg py-1.5 text-[11px] font-medium transition ${
                             (prefs.subtitleAppearance.edgeType ?? 1) === opt.value
-                              ? "bg-[#38BDF8] text-[#0B0E14]"
+                              ? "bg-[var(--accent-ice)] text-[#0B0E14]"
                               : "text-slate-300 hover:text-white"
                           }`}
                         >
@@ -2042,7 +2044,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                         type="button"
                         disabled={Math.abs(subDelaySecs) < 0.05}
                         onClick={() => adjustSubDelay(0)}
-                        className="text-[11px] font-medium text-[#38BDF8] hover:underline disabled:cursor-default disabled:text-slate-500 disabled:no-underline"
+                        className="text-[11px] font-medium text-[var(--accent-ice)] hover:underline disabled:cursor-default disabled:text-slate-500 disabled:no-underline"
                       >
                         {t.player.reset}
                       </button>
@@ -2051,17 +2053,17 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                       <button
                         type="button"
                         onClick={() => adjustSubDelay(subDelaySecs - 0.5)}
-                        className="rounded-lg border border-[#283347] bg-[#1C2331] py-1.5 font-mono text-xs font-medium text-[#F8FAFC] transition hover:border-[#38BDF8]/40 hover:bg-[#283347]"
+                        className="rounded-lg border border-[#283347] bg-[#1C2331] py-1.5 font-mono text-xs font-medium text-[#F8FAFC] transition hover:border-[var(--accent-ice)]/40 hover:bg-[#283347]"
                       >
                         -0.5s
                       </button>
-                      <div className="flex items-center justify-center rounded-lg border border-[#283347] bg-[#0B0E14] py-1.5 font-mono text-xs font-semibold text-[#38BDF8] tabular-nums">
+                      <div className="flex items-center justify-center rounded-lg border border-[#283347] bg-[#0B0E14] py-1.5 font-mono text-xs font-semibold text-[var(--accent-ice)] tabular-nums">
                         {formatSubDelay(subDelaySecs)}
                       </div>
                       <button
                         type="button"
                         onClick={() => adjustSubDelay(subDelaySecs + 0.5)}
-                        className="rounded-lg border border-[#283347] bg-[#1C2331] py-1.5 font-mono text-xs font-medium text-[#F8FAFC] transition hover:border-[#38BDF8]/40 hover:bg-[#283347]"
+                        className="rounded-lg border border-[#283347] bg-[#1C2331] py-1.5 font-mono text-xs font-medium text-[#F8FAFC] transition hover:border-[var(--accent-ice)]/40 hover:bg-[#283347]"
                       >
                         +0.5s
                       </button>
@@ -2098,7 +2100,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         {isMobileLayout ? (
           <div className="flex w-full items-center justify-between gap-1">
             <div className="flex min-h-[40px] shrink-0 items-center gap-1 rounded-full border border-white/10 bg-black/75 px-2 text-[11px] text-white">
-              <Gauge className="h-3.5 w-3.5 text-[#38BDF8]" />
+              <Gauge className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
               <select
                 value={speed}
                 onChange={(e) => changeSpeed(Number(e.target.value))}
@@ -2119,7 +2121,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               }
               className={`flex min-h-[40px] min-w-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition ${
                 drawer === "subtitles"
-                  ? "border-[#38BDF8] bg-[#38BDF8] text-[#0B0E14]"
+                  ? "border-[var(--accent-ice)] bg-[var(--accent-ice)] text-[#0B0E14]"
                   : "border-white/10 bg-black/75 text-white"
               }`}
             >
@@ -2134,7 +2136,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               }
               className={`flex min-h-[40px] min-w-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition ${
                 drawer === "servers"
-                  ? "border-[#38BDF8] bg-[#38BDF8] text-[#0B0E14]"
+                  ? "border-[var(--accent-ice)] bg-[var(--accent-ice)] text-[#0B0E14]"
                   : "border-white/10 bg-black/75 text-white"
               }`}
             >
@@ -2147,9 +2149,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                 type="button"
                 onClick={() => void handleNextEpisode()}
                 title={t.player.nextEpisode}
-                className="flex min-h-[40px] min-w-[38px] shrink-0 items-center justify-center gap-1 rounded-full border border-white/10 bg-black/75 px-2 text-[11px] font-semibold text-white transition active:bg-[#38BDF8] active:text-[#0B0E14]"
+                className="flex min-h-[40px] min-w-[38px] shrink-0 items-center justify-center gap-1 rounded-full border border-white/10 bg-black/75 px-2 text-[11px] font-semibold text-white transition active:bg-[var(--accent-ice)] active:text-[#0B0E14]"
               >
-                <SkipForward className="h-3.5 w-3.5 text-[#38BDF8]" />
+                <SkipForward className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
                 <span className="hidden sm:inline">{t.player.nextEpisode}</span>
               </button>
             )}
@@ -2185,7 +2187,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             <div className="flex items-center gap-3">
               <button
                 onClick={togglePlay}
-                className="flex h-10 w-10 items-center justify-center rounded-full bg-[#38BDF8] text-[#0B0E14] transition-transform hover:scale-105"
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--accent-ice)] text-[#0B0E14] transition-transform hover:scale-105"
               >
                 {paused ? (
                   <Play className="ml-0.5 h-5 w-5 fill-current" />
@@ -2212,7 +2214,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                     max={100}
                     value={muted ? 0 : volume}
                     onChange={(e) => changeVolume(Number(e.target.value))}
-                    className="w-24 accent-[#38BDF8]"
+                    className="w-24 accent-[var(--accent-ice)]"
                   />
                 )}
               </div>
@@ -2220,7 +2222,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               {nextEpisode && (
                 <button
                   onClick={() => void handleNextEpisode()}
-                  className="flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#38BDF8] hover:text-[#0B0E14]"
+                  className="flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-ice)] hover:text-[#0B0E14]"
                 >
                   <SkipForward className="h-4 w-4" />
                   <span>{t.player.nextEpisode}</span>
@@ -2231,7 +2233,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             <div className="flex items-center gap-2">
               {/* Speed */}
               <div className="flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-1.5 text-xs text-white">
-                <Gauge className="h-3.5 w-3.5 text-[#38BDF8]" />
+                <Gauge className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
                 <select
                   value={speed}
                   onChange={(e) => changeSpeed(Number(e.target.value))}
@@ -2251,7 +2253,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                 }
                 className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium ${
                   drawer === "subtitles"
-                    ? "bg-[#38BDF8] text-[#0B0E14]"
+                    ? "bg-[var(--accent-ice)] text-[#0B0E14]"
                     : "bg-white/10 text-white hover:bg-white/20"
                 }`}
               >
@@ -2265,7 +2267,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                 }
                 className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium ${
                   drawer === "servers"
-                    ? "bg-[#38BDF8] text-[#0B0E14]"
+                    ? "bg-[var(--accent-ice)] text-[#0B0E14]"
                     : "bg-white/10 text-white hover:bg-white/20"
                 }`}
               >

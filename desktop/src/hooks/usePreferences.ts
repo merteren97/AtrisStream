@@ -1,6 +1,8 @@
+import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/tauri";
 import { getTranslations } from "../lib/i18n";
+import { applyAccentThemeCss, readStoredAccentTheme } from "../lib/themes";
 import type { AppPreferences } from "../types/models";
 
 const DEFAULT_PREFS: AppPreferences = {
@@ -9,6 +11,7 @@ const DEFAULT_PREFS: AppPreferences = {
   preferredQuality: "Auto",
   preferredSubtitleLang: "tr",
   rememberLastSubtitleLang: true,
+  accentTheme: readStoredAccentTheme(),
   language: "tr",
   subtitleAppearance: {
     fontSizeSp: 20,
@@ -42,6 +45,10 @@ export function usePreferences() {
       }
     : DEFAULT_PREFS;
   const t = getTranslations(prefs.language);
+
+  useEffect(() => {
+    applyAccentThemeCss(prefs.accentTheme);
+  }, [prefs.accentTheme]);
 
   const saveMutation = useMutation({
     mutationFn: (next: AppPreferences) => api.savePreferences(next),

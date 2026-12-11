@@ -101,7 +101,7 @@ function StatusPlaybackBadges({
         </span>
       )}
       {normMode === "browser" && (
-        <span className="inline-flex items-center rounded-md border border-[#38BDF8]/30 bg-[#38BDF8]/15 px-2 py-0.5 text-[11px] font-medium text-[#38BDF8]">
+        <span className="inline-flex items-center rounded-md border border-[var(--accent-ice)]/30 bg-[var(--accent-ice)]/15 px-2 py-0.5 text-[11px] font-medium text-[var(--accent-ice)]">
           {t.resources.playbackBrowser}
         </span>
       )}
@@ -623,7 +623,7 @@ export function ResourcesPage() {
                 : "text-[#8B95A7] hover:text-[#F8FAFC]"
             }`}
           >
-            <Layers className={`h-3.5 w-3.5 shrink-0 ${activeTab === "installed" ? "text-[#38BDF8]" : ""}`} />
+            <Layers className={`h-3.5 w-3.5 shrink-0 ${activeTab === "installed" ? "text-[var(--accent-ice)]" : ""}`} />
             <span className="truncate">{t.resources.tabInstalled}</span>
             <span
               className={`hidden rounded-md px-1.5 py-0.5 text-[10px] font-bold sm:inline ${
@@ -645,7 +645,7 @@ export function ResourcesPage() {
                 : "text-[#8B95A7] hover:text-[#F8FAFC]"
             }`}
           >
-            <FolderGit2 className={`h-3.5 w-3.5 shrink-0 ${activeTab === "repos" ? "text-[#38BDF8]" : ""}`} />
+            <FolderGit2 className={`h-3.5 w-3.5 shrink-0 ${activeTab === "repos" ? "text-[var(--accent-ice)]" : ""}`} />
             <span className="truncate">{t.resources.tabRepositories}</span>
             {totalRepoUpdates > 0 && (
               <span
@@ -669,7 +669,7 @@ export function ResourcesPage() {
                 : "text-[#8B95A7] hover:text-[#F8FAFC]"
             }`}
           >
-            <Smartphone className={`h-3.5 w-3.5 shrink-0 ${activeTab === "sync" ? "text-[#38BDF8]" : ""}`} />
+            <Smartphone className={`h-3.5 w-3.5 shrink-0 ${activeTab === "sync" ? "text-[var(--accent-ice)]" : ""}`} />
             <span className="truncate">{t.resources.tabTvSync}</span>
           </button>
         </div>
@@ -709,7 +709,7 @@ export function ResourcesPage() {
               onClick={() => setDirectUrlOpen((prev) => !prev)}
               className="btn-obsidian-glass inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium"
             >
-              <Plus className="h-3.5 w-3.5 text-[#38BDF8]" />
+              <Plus className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
               <span>{t.resources.directUrlToggle}</span>
               {directUrlOpen ? (
                 <ChevronUp className="h-3.5 w-3.5" />
@@ -739,7 +739,7 @@ export function ResourcesPage() {
                   value={sourceUrl}
                   onChange={(e) => setSourceUrl(e.target.value)}
                   placeholder={t.resources.addSourcePlaceholder}
-                  className="min-w-0 flex-1 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-4 py-2.5 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[#38BDF8]/60"
+                  className="min-w-0 flex-1 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-4 py-2.5 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[var(--accent-ice)]/60"
                 />
                 <button
                   type="submit"
@@ -799,7 +799,7 @@ export function ResourcesPage() {
                           {src.driverType}
                         </span>
                         {src.isBuiltIn && (
-                          <span className="rounded-md border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.12] px-2 py-0.5 text-[11px] font-medium text-[#38BDF8]">
+                          <span className="rounded-md border border-[var(--accent-ice)]/[0.28] bg-[var(--accent-ice)]/[0.12] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-ice)]">
                             {t.resources.builtIn}
                           </span>
                         )}
@@ -813,7 +813,7 @@ export function ResourcesPage() {
                             title={src.repoUrl ?? undefined}
                             className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#171A21] px-2 py-0.5 text-[11px] font-medium text-[#8B95A7]"
                           >
-                            <FolderGit2 className="h-3 w-3 text-[#38BDF8]" />
+                            <FolderGit2 className="h-3 w-3 text-[var(--accent-ice)]" />
                             {repoName}
                           </span>
                         )}
@@ -873,7 +873,7 @@ export function ResourcesPage() {
                         {testingId === src.id ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         ) : (
-                          <Activity className="h-3.5 w-3.5 text-[#38BDF8]" />
+                          <Activity className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
                         )}
                         <span>
                           {testingId === src.id
@@ -935,7 +935,7 @@ export function ResourcesPage() {
                   className="btn-obsidian-glass inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold"
                 >
                   <RefreshCw
-                    className={`h-3.5 w-3.5 text-[#38BDF8] ${
+                    className={`h-3.5 w-3.5 text-[var(--accent-ice)] ${
                       refreshAllReposMutation.isPending ? "animate-spin" : ""
                     }`}
                   />
@@ -962,7 +962,7 @@ export function ResourcesPage() {
                 value={repoUrlInput}
                 onChange={(e) => setRepoUrlInput(e.target.value)}
                 placeholder={t.resources.addRepoPlaceholder}
-                className="min-w-0 flex-1 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-4 py-2.5 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[#38BDF8]/60"
+                className="min-w-0 flex-1 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-4 py-2.5 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[var(--accent-ice)]/60"
               />
               <button
                 type="submit"
@@ -997,7 +997,7 @@ export function ResourcesPage() {
                 {isOfficialRepoAdded ? (
                   <CheckCircle2 className="h-3.5 w-3.5" />
                 ) : (
-                  <Sparkles className="h-3.5 w-3.5 text-[#38BDF8]" />
+                  <Sparkles className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
                 )}
                 <span>
                   {isOfficialRepoAdded
@@ -1015,7 +1015,7 @@ export function ResourcesPage() {
           {/* Subscribed Repositories List */}
           {repositories.length === 0 ? (
             <div className="space-y-2 rounded-2xl border border-white/[0.08] bg-[#111318] p-10 text-center">
-              <FolderGit2 className="mx-auto h-8 w-8 text-[#38BDF8]/70" />
+              <FolderGit2 className="mx-auto h-8 w-8 text-[var(--accent-ice)]/70" />
               <h3 className="text-base font-semibold text-[#F8FAFC]">
                 {t.resources.noReposTitle}
               </h3>
@@ -1088,7 +1088,7 @@ export function ResourcesPage() {
                               onClick={() =>
                                 api.openExternalUrl(repo.homepage!.trim())
                               }
-                              className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#171A21] px-2 py-0.5 text-[11px] font-medium text-[#38BDF8] hover:border-[#38BDF8]/50"
+                              className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#171A21] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-ice)] hover:border-[var(--accent-ice)]/50"
                             >
                               <span>{t.resources.openHomepage}</span>
                               <ExternalLink className="h-3 w-3" />
@@ -1137,7 +1137,7 @@ export function ResourcesPage() {
                           className="btn-obsidian-glass inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium"
                         >
                           <RefreshCw
-                            className={`h-3.5 w-3.5 text-[#38BDF8] ${
+                            className={`h-3.5 w-3.5 text-[var(--accent-ice)] ${
                               isRefreshing ? "animate-spin" : ""
                             }`}
                           />
@@ -1223,7 +1223,7 @@ export function ResourcesPage() {
                               })
                             }
                             placeholder={t.resources.catalogSearchPlaceholder}
-                            className="w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] py-2 pl-9 pr-3 text-xs text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[#38BDF8]/60"
+                            className="w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] py-2 pl-9 pr-3 text-xs text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[var(--accent-ice)]/60"
                           />
                         </div>
 
@@ -1263,7 +1263,7 @@ export function ResourcesPage() {
                                 language: e.target.value,
                               })
                             }
-                            className="rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-xs text-[#F8FAFC] outline-none focus:border-[#38BDF8]/60"
+                            className="rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-xs text-[#F8FAFC] outline-none focus:border-[var(--accent-ice)]/60"
                           >
                             <option value="ALL">
                               {t.resources.allLanguages}
@@ -1345,7 +1345,7 @@ export function ResourcesPage() {
                                   {item.languages.map((lang) => (
                                     <span
                                       key={lang}
-                                      className="rounded-md border border-white/[0.08] bg-[#111318] px-1.5 py-0.5 text-[10px] font-medium text-[#38BDF8]"
+                                      className="rounded-md border border-white/[0.08] bg-[#111318] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-ice)]"
                                     >
                                       {lang.toUpperCase()}
                                     </span>
@@ -1493,7 +1493,7 @@ export function ResourcesPage() {
           <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5 sm:p-6">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.12] text-[#38BDF8]">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--accent-ice)]/[0.28] bg-[var(--accent-ice)]/[0.12] text-[var(--accent-ice)]">
                   <Smartphone className="h-5 w-5" />
                 </div>
                 <div>
@@ -1515,7 +1515,7 @@ export function ResourcesPage() {
                 className="btn-obsidian-glass flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
               >
                 <RefreshCw
-                  className={`h-3.5 w-3.5 text-[#38BDF8] ${
+                  className={`h-3.5 w-3.5 text-[var(--accent-ice)] ${
                     regeneratePinMutation.isPending ? "animate-spin" : ""
                   }`}
                 />
@@ -1539,9 +1539,9 @@ export function ResourcesPage() {
                   )}
                 </div>
 
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.09] p-4">
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--accent-ice)]/[0.28] bg-[var(--accent-ice)]/[0.09] p-4">
                   <div>
-                    <p className="text-[11px] font-medium uppercase tracking-wider text-[#38BDF8]">
+                    <p className="text-[11px] font-medium uppercase tracking-wider text-[var(--accent-ice)]">
                       {t.resources.pairingPinLabel}
                     </p>
                     <p className="mt-1 font-mono text-2xl font-bold tracking-[0.25em] tabular-nums text-[#F8FAFC]">
@@ -1586,7 +1586,7 @@ export function ResourcesPage() {
           <section className="space-y-5 rounded-2xl border border-white/[0.08] bg-[#111318] p-5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.12] text-[#38BDF8]">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--accent-ice)]/[0.28] bg-[var(--accent-ice)]/[0.12] text-[var(--accent-ice)]">
                   <Tv className="h-5 w-5" />
                 </div>
                 <div>
@@ -1606,9 +1606,9 @@ export function ResourcesPage() {
                 className="btn-obsidian-ice flex items-center gap-2 px-4 py-2 text-xs font-semibold"
               >
                 {discoverMutation.isPending ? (
-                  <Loader2 className="h-4 w-4 animate-spin text-[#38BDF8]" />
+                  <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-ice)]" />
                 ) : (
-                  <Radio className="h-4 w-4 text-[#38BDF8]" />
+                  <Radio className="h-4 w-4 text-[var(--accent-ice)]" />
                 )}
                 <span>
                   {discoverMutation.isPending
@@ -1643,7 +1643,7 @@ export function ResourcesPage() {
                     }}
                     className="btn-obsidian-glass flex items-center gap-2 px-3 py-2 text-xs"
                   >
-                    <DeviceIcon className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" />
+                    <DeviceIcon className="h-3.5 w-3.5 shrink-0 text-[var(--accent-ice)]" />
                     <span className="font-medium text-[#F8FAFC]">{dev.name}</span>
                     <span className="rounded-md border border-white/[0.11] bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-semibold text-[#CBD5E1]">
                       {platformInfo.badge}
@@ -1668,14 +1668,14 @@ export function ResourcesPage() {
                 value={host}
                 onChange={(e) => setHost(e.target.value)}
                 placeholder={t.resources.hostPlaceholder}
-                className="min-h-[44px] w-full min-w-0 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[#38BDF8]/60"
+                className="min-h-[44px] w-full min-w-0 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[var(--accent-ice)]/60"
               />
               <input
                 type="text"
                 value={port}
                 onChange={(e) => setPort(e.target.value)}
                 placeholder={t.resources.portPlaceholder}
-                className="min-h-[44px] w-full min-w-0 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[#38BDF8]/60"
+                className="min-h-[44px] w-full min-w-0 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[var(--accent-ice)]/60"
               />
               <input
                 type="text"
@@ -1683,7 +1683,7 @@ export function ResourcesPage() {
                 value={pin}
                 onChange={(e) => setPin(e.target.value)}
                 placeholder={t.resources.pinPlaceholder}
-                className="min-h-[44px] w-full min-w-0 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm tracking-widest text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[#38BDF8]/60"
+                className="min-h-[44px] w-full min-w-0 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm tracking-widest text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[var(--accent-ice)]/60"
               />
               <button
                 type="button"
@@ -1717,7 +1717,7 @@ export function ResourcesPage() {
                   className="btn-obsidian-ice inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold"
                 >
                   <RefreshCw
-                    className={`h-3.5 w-3.5 text-[#38BDF8] ${
+                    className={`h-3.5 w-3.5 text-[var(--accent-ice)] ${
                       syncAllMutation.isPending ? "animate-spin" : ""
                     }`}
                   />
@@ -1757,7 +1757,7 @@ export function ResourcesPage() {
                       className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#171A21] p-3.5"
                     >
                       <div className="flex min-w-0 flex-1 items-start gap-3">
-                        <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/[0.09] bg-[#111318] text-[#38BDF8]">
+                        <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/[0.09] bg-[#111318] text-[var(--accent-ice)]">
                           <DeviceIcon className="h-4 w-4" />
                         </div>
                         <div className="min-w-0 flex-1 space-y-1">
@@ -1850,7 +1850,7 @@ export function ResourcesPage() {
                 value={sendUrl}
                 onChange={(e) => setSendUrl(e.target.value)}
                 placeholder="https://..."
-                className="min-w-0 flex-1 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[#38BDF8]/60"
+                className="min-w-0 flex-1 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[var(--accent-ice)]/60"
               />
               <button
                 type="button"
@@ -1862,7 +1862,7 @@ export function ResourcesPage() {
                 }
                 className="btn-obsidian-glass flex shrink-0 items-center gap-1.5 px-4 py-2 text-xs font-semibold"
               >
-                <Send className="h-3.5 w-3.5 text-[#38BDF8]" />
+                <Send className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
                 <span>{t.resources.sendUrlBtn}</span>
               </button>
             </div>
@@ -1876,7 +1876,7 @@ export function ResourcesPage() {
                   ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
                   : tvStatus.kind === "success"
                     ? "border-emerald-400/[0.28] bg-emerald-400/[0.12] text-emerald-300"
-                    : "border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.10] text-[#E0F2FE]"
+                    : "border-[var(--accent-ice)]/[0.28] bg-[var(--accent-ice)]/[0.10] text-[#E0F2FE]"
               }`}
             >
               {tvStatus.kind === "error" ? (
@@ -1884,7 +1884,7 @@ export function ResourcesPage() {
               ) : tvStatus.kind === "success" ? (
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
               ) : (
-                <Radio className="mt-0.5 h-4 w-4 shrink-0 text-[#38BDF8]" />
+                <Radio className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-ice)]" />
               )}
               <span>{tvStatus.message}</span>
             </div>
@@ -1921,7 +1921,7 @@ export function ResourcesPage() {
                 onClick={() => void handleCopyBackupJson()}
                 className="btn-obsidian-glass flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-semibold"
               >
-                <Copy className="h-3.5 w-3.5 text-[#38BDF8]" />
+                <Copy className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
                 <span>{t.resources.copyBackupJson}</span>
               </button>
               <button
@@ -1929,7 +1929,7 @@ export function ResourcesPage() {
                 onClick={() => void handleDownloadBackupJson()}
                 className="btn-obsidian-glass flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-semibold"
               >
-                <Download className="h-3.5 w-3.5 text-[#38BDF8]" />
+                <Download className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
                 <span>{t.resources.downloadBackupJson}</span>
               </button>
             </div>
@@ -1940,7 +1940,7 @@ export function ResourcesPage() {
                 value={backupInput}
                 onChange={(e) => setBackupInput(e.target.value)}
                 placeholder={t.resources.importBackupPlaceholder}
-                className="w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] p-3 font-mono text-xs text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[#38BDF8]/60"
+                className="w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] p-3 font-mono text-xs text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[var(--accent-ice)]/60"
               />
               <button
                 type="button"
@@ -1960,7 +1960,7 @@ export function ResourcesPage() {
                 </span>
               </button>
               {backupStatus && (
-                <p className="text-xs font-medium text-[#38BDF8]">
+                <p className="text-xs font-medium text-[var(--accent-ice)]">
                   {backupStatus}
                 </p>
               )}

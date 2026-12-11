@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ArrowUpCircle, Clapperboard, Copy, Minus, Square, X } from "lucide-react";
+import { ArrowUpCircle, Copy, Minus, Square, X } from "lucide-react";
+import { AtrisStreamLogo } from "./AtrisStreamLogo";
+import { usePreferences } from "../hooks/usePreferences";
 
 const isTauriEnv = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -17,6 +19,7 @@ export function TitleBar({
   updateVersion,
   onOpenUpdateModal,
 }: TitleBarProps) {
+  const { prefs } = usePreferences();
   const [appVersion, setAppVersion] = useState<string>(
     () =>
       (import.meta as unknown as { env?: { VITE_APP_VERSION?: string } }).env
@@ -115,9 +118,11 @@ export function TitleBar({
         onDoubleClick={() => void handleToggleMaximize()}
         className="flex h-full min-w-0 flex-1 items-center gap-2"
       >
-        <div className="pointer-events-none flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#38BDF8] to-[#818CF8] text-[#08090C]">
-          <Clapperboard className="pointer-events-none h-3.5 w-3.5" />
-        </div>
+        <AtrisStreamLogo
+          themeId={prefs.accentTheme}
+          showTile
+          className="pointer-events-none h-5 w-5 shrink-0 rounded-md"
+        />
         <span className="pointer-events-none truncate text-xs font-bold tracking-tight text-[#F8FAFC]">
           AtrisStream
         </span>
@@ -138,9 +143,9 @@ export function TitleBar({
                 ? `Update available: v${updateVersion}`
                 : "Update available"
             }
-            className="pointer-events-auto ml-1 flex shrink-0 items-center gap-1 rounded-[7px] border border-[#38BDF8]/[0.36] bg-[#38BDF8]/[0.13] px-1.5 py-0.5 text-[10px] font-semibold text-[#E0F2FE] transition-colors hover:bg-[#38BDF8]/[0.22]"
+            className="pointer-events-auto ml-1 flex shrink-0 items-center gap-1 rounded-[7px] border border-[var(--accent-ice)]/[0.36] bg-[var(--accent-ice)]/[0.13] px-1.5 py-0.5 text-[10px] font-semibold text-[#E0F2FE] transition-colors hover:bg-[var(--accent-ice)]/[0.22]"
           >
-            <ArrowUpCircle className="h-3 w-3 text-[#38BDF8]" />
+            <ArrowUpCircle className="h-3 w-3 text-[var(--accent-ice)]" />
             <span>{updateVersion ? `v${updateVersion}` : "Update"}</span>
           </button>
         )}

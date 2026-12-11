@@ -27,7 +27,7 @@ export function HorizontalRow({
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           {icon && (
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#111318] text-[#38BDF8]">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#111318] text-[var(--accent-ice)]">
               {icon}
             </span>
           )}
@@ -43,7 +43,7 @@ export function HorizontalRow({
               className="btn-obsidian-glass inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold"
             >
               <span>{actionLabel}</span>
-              <ArrowRight className="h-3.5 w-3.5 text-[#38BDF8]" />
+              <ArrowRight className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
             </button>
           )}
           <div className="hidden items-center gap-1.5 sm:flex">

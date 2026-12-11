@@ -205,7 +205,7 @@ export function SourceSwitcherSheet({
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] px-4 py-3.5 sm:px-5">
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#38BDF8]/[0.30] bg-[#38BDF8]/[0.12] text-[#38BDF8]">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--accent-ice)]/[0.30] bg-[var(--accent-ice)]/[0.12] text-[var(--accent-ice)]">
               <ArrowLeftRight className="h-4 w-4" />
             </span>
             <div className="min-w-0">
@@ -228,8 +228,8 @@ export function SourceSwitcherSheet({
         {/* Body */}
         <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-4 py-4 sm:px-5">
           {/* Migration info banner */}
-          <div className="flex items-start gap-2.5 rounded-xl border border-[#38BDF8]/[0.24] bg-[#38BDF8]/[0.09] px-3.5 py-2.5 text-xs text-[#F8FAFC]">
-            <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#38BDF8]" />
+          <div className="flex items-start gap-2.5 rounded-xl border border-[var(--accent-ice)]/[0.24] bg-[var(--accent-ice)]/[0.09] px-3.5 py-2.5 text-xs text-[#F8FAFC]">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-ice)]" />
             <p className="leading-relaxed text-[#F8FAFC]/90">
               {t.sourceSwitch.migrationBanner}
             </p>
@@ -275,7 +275,7 @@ export function SourceSwitcherSheet({
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
                   placeholder={t.sourceSwitch.searchPlaceholder}
-                  className="min-h-[44px] w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] py-2.5 pl-10 pr-9 text-sm text-[#F8FAFC] placeholder-[#8B95A7]/70 outline-none transition-colors focus:border-[#38BDF8]/60"
+                  className="min-h-[44px] w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] py-2.5 pl-10 pr-9 text-sm text-[#F8FAFC] placeholder-[#8B95A7]/70 outline-none transition-colors focus:border-[var(--accent-ice)]/60"
                 />
                 {searchInput && (
                   <button
@@ -328,7 +328,7 @@ export function SourceSwitcherSheet({
               <div className="space-y-2 pb-2">
                 {isFetching ? (
                   <div className="flex items-center justify-center gap-2 py-8 text-xs text-[#8B95A7]">
-                    <Loader2 className="h-4 w-4 animate-spin text-[#38BDF8]" />
+                    <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-ice)]" />
                     <span>{t.sourceSwitch.searching}</span>
                   </div>
                 ) : candidates.length === 0 ? (
@@ -344,7 +344,7 @@ export function SourceSwitcherSheet({
                         type="button"
                         disabled={switchMutation.isPending}
                         onClick={() => switchMutation.mutate(cand)}
-                        className="group flex w-full items-center gap-3.5 rounded-xl border border-white/[0.08] bg-[#171A21]/75 p-2.5 text-left transition-all hover:border-[#38BDF8]/50 hover:bg-[#1F242E] disabled:opacity-50"
+                        className="group flex w-full items-center gap-3.5 rounded-xl border border-white/[0.08] bg-[#171A21]/75 p-2.5 text-left transition-all hover:border-[var(--accent-ice)]/50 hover:bg-[#1F242E] disabled:opacity-50"
                       >
                         {cand.card.posterUrl ? (
                           <img
@@ -360,13 +360,13 @@ export function SourceSwitcherSheet({
 
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <p className="truncate text-sm font-semibold text-[#F8FAFC] group-hover:text-[#38BDF8]">
+                            <p className="truncate text-sm font-semibold text-[#F8FAFC] group-hover:text-[var(--accent-ice)]">
                               {cand.card.title}
                             </p>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#8B95A7]">
-                            <span className="rounded-md border border-white/[0.08] bg-[#0B0C10] px-1.5 py-0.5 font-medium text-[#38BDF8]">
+                            <span className="rounded-md border border-white/[0.08] bg-[#0B0C10] px-1.5 py-0.5 font-medium text-[var(--accent-ice)]">
                               {cand.sourceName}
                             </span>
                             {cand.card.year && <span>{cand.card.year}</span>}
@@ -392,9 +392,9 @@ export function SourceSwitcherSheet({
                         <div className="flex shrink-0 items-center">
                           {switchMutation.isPending &&
                           switchMutation.variables?.card.id === cand.card.id ? (
-                            <Loader2 className="h-4 w-4 animate-spin text-[#38BDF8]" />
+                            <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-ice)]" />
                           ) : (
-                            <span className="flex h-8 w-8 items-center justify-center rounded-[9px] border border-white/[0.08] bg-[#111318] text-[#8B95A7] transition-colors group-hover:border-[#38BDF8]/50 group-hover:bg-[#F8FAFC] group-hover:text-[#090B10]">
+                            <span className="flex h-8 w-8 items-center justify-center rounded-[9px] border border-white/[0.08] bg-[#111318] text-[#8B95A7] transition-colors group-hover:border-[var(--accent-ice)]/50 group-hover:bg-[#F8FAFC] group-hover:text-[#090B10]">
                               <CheckCircle2 className="h-4 w-4" />
                             </span>
                           )}

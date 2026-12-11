@@ -87,7 +87,7 @@ export function UpdateModal() {
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/[0.08] bg-[#0B0C10]/80 px-6 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.12] text-[#38BDF8]">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--accent-ice)]/[0.28] bg-[var(--accent-ice)]/[0.12] text-[var(--accent-ice)]">
               <Sparkles className="h-5 w-5" />
             </div>
             <div>
@@ -96,8 +96,8 @@ export function UpdateModal() {
               </h2>
               <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[#8B95A7]">
                 <span>v{updateInfo.currentVersion}</span>
-                <ArrowRight className="h-3 w-3 text-[#38BDF8]" />
-                <span className="rounded bg-[#38BDF8]/[0.14] px-1.5 py-0.5 font-semibold text-[#38BDF8]">
+                <ArrowRight className="h-3 w-3 text-[var(--accent-ice)]" />
+                <span className="rounded bg-[var(--accent-ice)]/[0.14] px-1.5 py-0.5 font-semibold text-[var(--accent-ice)]">
                   v{updateInfo.latestVersion}
                 </span>
               </div>
@@ -148,7 +148,7 @@ export function UpdateModal() {
           {isBusy && progress && (
             <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#0B0C10] p-3.5">
               <div className="flex items-center justify-between text-xs">
-                <span className="flex items-center gap-2 font-medium text-[#38BDF8]">
+                <span className="flex items-center gap-2 font-medium text-[var(--accent-ice)]">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   {stageLabel}
                 </span>
@@ -161,7 +161,7 @@ export function UpdateModal() {
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-[#1F242E]">
                 <div
-                  className="h-full rounded-full bg-[#38BDF8] transition-all duration-150"
+                  className="h-full rounded-full bg-[var(--accent-ice)] transition-all duration-150"
                   style={{ width: `${Math.max(4, Math.min(100, percent))}%` }}
                 />
               </div>
@@ -201,7 +201,7 @@ export function UpdateModal() {
           )}
 
           {mobileOS && iosRuntime && (
-            <div className="space-y-3 rounded-xl border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.10] p-3.5 text-xs text-slate-200">
+            <div className="space-y-3 rounded-xl border border-[var(--accent-ice)]/[0.28] bg-[var(--accent-ice)]/[0.10] p-3.5 text-xs text-slate-200">
               <p>{t.updates.mobileIosSourceNote}</p>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -221,7 +221,7 @@ export function UpdateModal() {
                   onClick={() => void api.openExternalUrl(iosIpaDownloadUrl)}
                   className="btn-obsidian-ice inline-flex min-h-[40px] items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
                 >
-                  <Download className="h-3.5 w-3.5 text-[#38BDF8]" />
+                  <Download className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
                   <span>{t.updates.mobileIosLiveContainerBtn}</span>
                 </button>
                 <button

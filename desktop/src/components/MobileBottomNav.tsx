@@ -48,8 +48,9 @@ export function MobileBottomNav() {
             >
               <Icon
                 className={`h-4 w-4 shrink-0 ${
-                  active ? "stroke-[2.3] text-[#38BDF8]" : ""
+                  active ? "stroke-[2.3]" : ""
                 }`}
+                style={active ? { color: "var(--accent-ice)" } : undefined}
               />
               <span className="max-w-full truncate leading-none">
                 {item.label}

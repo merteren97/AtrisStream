@@ -148,8 +148,8 @@ export function HomePage() {
 
             <div className="absolute bottom-4 left-4 right-4 max-w-xl space-y-2.5 sm:bottom-8 sm:left-8 sm:right-auto sm:space-y-4">
               <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-[7px] border border-[#38BDF8]/[0.32] bg-[#38BDF8]/[0.14] px-2.5 py-0.5 text-xs font-semibold text-[#E0F2FE] backdrop-blur-sm">
-                  <HeroTypeIcon className="h-3 w-3 text-[#38BDF8]" />
+                <span className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--accent-ice)]/[0.32] bg-[var(--accent-ice)]/[0.14] px-2.5 py-0.5 text-xs font-semibold text-[#E0F2FE] backdrop-blur-sm">
+                  <HeroTypeIcon className="h-3 w-3 text-[var(--accent-ice)]" />
                   {heroItem.type}
                 </span>
                 {heroItem.year && (

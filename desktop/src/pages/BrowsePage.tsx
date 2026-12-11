@@ -205,12 +205,12 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
                   >
                     <Icon
                       className={`h-4 w-4 shrink-0 ${
-                        active ? "text-[#38BDF8]" : "text-[#8B95A7]"
+                        active ? "text-[var(--accent-ice)]" : "text-[#8B95A7]"
                       }`}
                     />
                     <span>{tab.label}</span>
                     {active && (
-                      <span className="absolute bottom-0 left-0 right-0 h-[2px] rounded-full bg-gradient-to-r from-[#38BDF8] to-[#818CF8] shadow-[0_0_10px_rgba(56,189,248,0.6)]" />
+                      <span className="absolute bottom-0 left-0 right-0 h-[2px] rounded-full bg-gradient-to-r from-[var(--accent-ice)] to-[#818CF8] shadow-[0_0_10px_rgba(56,189,248,0.6)]" />
                     )}
                   </button>
                 );
@@ -235,7 +235,7 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
                   >
                     <Icon
                       className={`h-3.5 w-3.5 shrink-0 ${
-                        active ? "text-[#38BDF8]" : ""
+                        active ? "text-[var(--accent-ice)]" : ""
                       }`}
                     />
                     <span className="truncate">{tab.label}</span>
@@ -263,7 +263,7 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
                   className="btn-obsidian-glass flex min-h-[40px] max-w-[46%] shrink-0 items-center gap-1.5 rounded-[9px] px-3 py-1.5 text-xs font-semibold"
                 >
                   <span className="truncate">{activeSourceName}</span>
-                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" />
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--accent-ice)]" />
                 </button>
               )}
 
@@ -299,7 +299,7 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
             <div className="space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
-                  <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/[0.08] bg-[#111318] text-[#38BDF8]">
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/[0.08] bg-[#111318] text-[var(--accent-ice)]">
                     <CategoryIcon className="h-5 w-5" />
                   </span>
                   <div>
@@ -421,7 +421,7 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
                     disabled={isFetching}
                     className="btn-obsidian-glass flex min-h-[44px] items-center gap-2 px-6 py-2.5 text-sm font-medium"
                   >
-                    {isFetching && <Loader2 className="h-4 w-4 animate-spin text-[#38BDF8]" />}
+                    {isFetching && <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-ice)]" />}
                     <span>{isFetching ? t.browse.loading : t.browse.loadMore}</span>
                   </button>
                 </div>
@@ -480,7 +480,7 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
                     }`}
                   >
                     <span className="truncate">{src.name}</span>
-                    {isSelected && <Check className="h-4 w-4 shrink-0 text-[#38BDF8]" />}
+                    {isSelected && <Check className="h-4 w-4 shrink-0 text-[var(--accent-ice)]" />}
                   </button>
                 );
               })}

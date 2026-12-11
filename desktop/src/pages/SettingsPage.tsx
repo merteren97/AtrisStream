@@ -11,6 +11,7 @@ import {
   Layers,
   Loader2,
   Monitor,
+  Palette,
   RefreshCw,
   Send,
   Smartphone,
@@ -19,12 +20,19 @@ import {
   Tv,
   XCircle,
 } from "lucide-react";
+import { AtrisStreamLogo } from "../components/AtrisStreamLogo";
 import { usePreferences } from "../hooks/usePreferences";
 import { useUpdaterStore } from "../hooks/useUpdater";
 import { getDevicePlatformInfo } from "../lib/devicePlatform";
 import { isMobileOS } from "../lib/platform";
 import { SUBTITLE_LANGUAGE_OPTIONS } from "../lib/subtitleLanguages";
 import { api } from "../lib/tauri";
+import {
+  ACCENT_THEMES,
+  applyAccentThemeCss,
+  applyNativeThemeIcon,
+  resolveAccentTheme,
+} from "../lib/themes";
 import type { AppPreferences, MediaType, PlayerEngine } from "../types/models";
 
 export function SettingsPage() {
@@ -128,13 +136,104 @@ export function SettingsPage() {
         )}
       </div>
 
+      {/* App Theme & Dynamic Icon */}
+      <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Palette
+              className="h-5 w-5"
+              style={{ color: "var(--accent-ice)" }}
+            />
+            <div>
+              <h2 className="text-base font-semibold text-[#F8FAFC]">
+                {prefs.language === "en"
+                  ? "App Theme & Icon"
+                  : "Uygulama Teması & İkonu"}
+              </h2>
+              <p className="text-xs text-[#8B95A7]">
+                {prefs.language === "en"
+                  ? "Updates accent colors, in-app logo, and native app icon where supported."
+                  : "Vurgu renklerini, uygulama içi logoyu ve desteklenen platformlarda uygulama ikonunu değiştirir."}
+              </p>
+            </div>
+          </div>
+          <span className="btn-obsidian-ice px-2.5 py-1 text-[11px] font-semibold">
+            {resolveAccentTheme(prefs.accentTheme).nameTr}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          {ACCENT_THEMES.map((theme) => {
+            const active =
+              resolveAccentTheme(prefs.accentTheme).id === theme.id;
+            return (
+              <button
+                key={theme.id}
+                type="button"
+                data-theme-option={theme.id}
+                onClick={() => {
+                  applyAccentThemeCss(theme.id);
+                  void applyNativeThemeIcon(theme.id);
+                  updatePrefs({ accentTheme: theme.id });
+                }}
+                className={`group relative flex flex-col gap-3 rounded-xl border p-3.5 text-left transition-all active:scale-[0.98] ${
+                  active
+                    ? "bg-[#171B26]"
+                    : "border-white/[0.08] bg-[#0D1017] hover:border-white/[0.18] hover:bg-[#141822]"
+                }`}
+                style={
+                  active
+                    ? {
+                        borderColor: theme.accentPrimary,
+                        boxShadow: `0 0 0 1px ${theme.accentPrimary}55, 0 12px 28px -12px ${theme.accentPrimary}66`,
+                      }
+                    : undefined
+                }
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <AtrisStreamLogo
+                    themeId={theme.id}
+                    showTile
+                    className="h-12 w-12 shrink-0 rounded-2xl shadow-lg transition-transform group-hover:scale-105"
+                  />
+                  {active && (
+                    <span
+                      className="flex h-6 w-6 items-center justify-center rounded-full text-[#08090C]"
+                      style={{ backgroundColor: theme.accentPrimary }}
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                    </span>
+                  )}
+                </div>
+
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-semibold text-[#F8FAFC]">
+                    {prefs.language === "en" ? theme.nameEn : theme.nameTr}
+                  </p>
+                  <p className="mt-0.5 line-clamp-1 text-[11px] text-[#8B95A7]">
+                    {prefs.language === "en" ? theme.descEn : theme.descTr}
+                  </p>
+                </div>
+
+                <div
+                  className="h-1.5 w-full rounded-full"
+                  style={{
+                    background: `linear-gradient(90deg, ${theme.frontGrad[0]} 0%, ${theme.frontGrad[1]} 50%, ${theme.frontGrad[2]} 100%)`,
+                  }}
+                />
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Video Player Engine */}
       <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-4 sm:p-5">
         {!mobileOS && (
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Tv className="h-5 w-5 text-[#38BDF8]" />
+                <Tv className="h-5 w-5 text-[var(--accent-ice)]" />
                 <h2 className="text-base font-semibold text-[#F8FAFC]">
                   {t.settings.playerEngine}
                 </h2>
@@ -164,7 +263,7 @@ export function SettingsPage() {
                     onClick={() => updatePrefs({ playerEngine: engine })}
                     className={`min-h-[44px] rounded-xl border p-4 text-left transition-all ${
                       active
-                        ? "border-[#38BDF8]/[0.36] bg-[#38BDF8]/[0.11] shadow-[inset_0_1px_0_rgba(186,230,253,0.16)]"
+                        ? "border-[var(--accent-ice)]/[0.36] bg-[var(--accent-ice)]/[0.11] shadow-[inset_0_1px_0_rgba(186,230,253,0.16)]"
                         : "border-white/[0.08] bg-[#171A21] hover:border-white/[0.16]"
                     }`}
                   >
@@ -203,7 +302,7 @@ export function SettingsPage() {
                   updatePrefs({ hardwareDecoding: !prefs.hardwareDecoding })
                 }
                 className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-                  prefs.hardwareDecoding ? "bg-[#38BDF8]" : "bg-[#1F242E] ring-1 ring-white/[0.10]"
+                  prefs.hardwareDecoding ? "bg-[var(--accent-ice)]" : "bg-[#1F242E] ring-1 ring-white/[0.10]"
                 }`}
               >
                 <span
@@ -228,7 +327,7 @@ export function SettingsPage() {
           <select
             value={prefs.preferredQuality}
             onChange={(e) => updatePrefs({ preferredQuality: e.target.value })}
-            className="min-h-[44px] w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8]/60 sm:w-auto"
+            className="min-h-[44px] w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[var(--accent-ice)]/60 sm:w-auto"
           >
             <option value="Auto">Auto</option>
             <option value="1080p">1080p</option>
@@ -241,7 +340,7 @@ export function SettingsPage() {
       {/* Subtitles */}
       <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5">
         <div className="flex items-center gap-2">
-          <Subtitles className="h-5 w-5 text-[#38BDF8]" />
+          <Subtitles className="h-5 w-5 text-[var(--accent-ice)]" />
           <h2 className="text-base font-semibold text-[#F8FAFC]">
             {t.settings.subtitleSettings}
           </h2>
@@ -257,7 +356,7 @@ export function SettingsPage() {
             onChange={(e) =>
               updatePrefs({ preferredSubtitleLang: e.target.value })
             }
-            className="min-h-[40px] w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8]/60 sm:w-auto sm:min-w-[200px]"
+            className="min-h-[40px] w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[var(--accent-ice)]/60 sm:w-auto sm:min-w-[200px]"
           >
             <option value="off">{t.settings.subtitleOff}</option>
             {SUBTITLE_LANGUAGE_OPTIONS.map((opt) => (
@@ -287,7 +386,7 @@ export function SettingsPage() {
             }
             className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
               prefs.rememberLastSubtitleLang
-                ? "bg-[#38BDF8]"
+                ? "bg-[var(--accent-ice)]"
                 : "bg-[#1F242E] ring-1 ring-white/[0.10]"
             }`}
           >
@@ -305,7 +404,7 @@ export function SettingsPage() {
             <span className="text-sm text-[#F8FAFC]">
               {t.settings.subtitleVerticalOffset}
             </span>
-            <span className="rounded-md bg-[#38BDF8]/15 px-2 py-0.5 text-xs font-semibold text-[#38BDF8]">
+            <span className="rounded-md bg-[var(--accent-ice)]/15 px-2 py-0.5 text-xs font-semibold text-[var(--accent-ice)]">
               {verticalOffsetPct}%
             </span>
           </div>
@@ -323,7 +422,7 @@ export function SettingsPage() {
                 },
               })
             }
-            className="w-44 accent-[#38BDF8]"
+            className="w-44 accent-[var(--accent-ice)]"
           />
         </div>
 
@@ -345,7 +444,7 @@ export function SettingsPage() {
                 },
               })
             }
-            className="w-44 accent-[#38BDF8]"
+            className="w-44 accent-[var(--accent-ice)]"
           />
         </div>
 
@@ -370,7 +469,7 @@ export function SettingsPage() {
                   }
                   className={`h-6 w-6 rounded-full border transition-transform ${
                     isSelected
-                      ? "scale-110 border-[#38BDF8] ring-2 ring-[#38BDF8]/40"
+                      ? "scale-110 border-[var(--accent-ice)] ring-2 ring-[var(--accent-ice)]/40"
                       : "border-white/20 hover:scale-105"
                   }`}
                   style={{ backgroundColor: swatch.hex }}
@@ -413,7 +512,7 @@ export function SettingsPage() {
                 },
               });
             }}
-            className="w-44 accent-[#38BDF8]"
+            className="w-44 accent-[var(--accent-ice)]"
           />
         </div>
 
@@ -441,7 +540,7 @@ export function SettingsPage() {
                 }
                 className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                   edgeType === option.value
-                    ? "bg-[#38BDF8] text-[#0B0C10]"
+                    ? "bg-[var(--accent-ice)] text-[#0B0C10]"
                     : "text-[#8B95A7] hover:text-[#F8FAFC]"
                 }`}
               >
@@ -481,7 +580,7 @@ export function SettingsPage() {
       <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
-            <Layers className="h-5 w-5 text-[#38BDF8]" />
+            <Layers className="h-5 w-5 text-[var(--accent-ice)]" />
             <h2 className="text-base font-semibold text-[#F8FAFC]">
               {t.settings.primarySources}
             </h2>
@@ -501,7 +600,7 @@ export function SettingsPage() {
               onChange={(e) =>
                 updatePrefs({ primaryMovieSourceId: e.target.value || null })
               }
-              className="min-h-[44px] w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8]/60 disabled:opacity-50 sm:w-auto sm:min-w-[200px]"
+              className="min-h-[44px] w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[var(--accent-ice)]/60 disabled:opacity-50 sm:w-auto sm:min-w-[200px]"
             >
               {movieSources.length === 0 ? (
                 <option value="">{t.settings.noSourcesForType}</option>
@@ -526,7 +625,7 @@ export function SettingsPage() {
               onChange={(e) =>
                 updatePrefs({ primaryTvSourceId: e.target.value || null })
               }
-              className="min-h-[44px] w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8]/60 disabled:opacity-50 sm:w-auto sm:min-w-[200px]"
+              className="min-h-[44px] w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[var(--accent-ice)]/60 disabled:opacity-50 sm:w-auto sm:min-w-[200px]"
             >
               {tvSources.length === 0 ? (
                 <option value="">{t.settings.noSourcesForType}</option>
@@ -551,7 +650,7 @@ export function SettingsPage() {
               onChange={(e) =>
                 updatePrefs({ primaryAnimeSourceId: e.target.value || null })
               }
-              className="min-h-[44px] w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8]/60 disabled:opacity-50 sm:w-auto sm:min-w-[200px]"
+              className="min-h-[44px] w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[var(--accent-ice)]/60 disabled:opacity-50 sm:w-auto sm:min-w-[200px]"
             >
               {animeSources.length === 0 ? (
                 <option value="">{t.settings.noSourcesForType}</option>
@@ -591,7 +690,7 @@ export function SettingsPage() {
               })
             }
             className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-              (prefs.trackSeriesNewEpisodes ?? true) ? "bg-[#38BDF8]" : "bg-[#1F242E] ring-1 ring-white/[0.10]"
+              (prefs.trackSeriesNewEpisodes ?? true) ? "bg-[var(--accent-ice)]" : "bg-[#1F242E] ring-1 ring-white/[0.10]"
             }`}
           >
             <span
@@ -607,7 +706,7 @@ export function SettingsPage() {
       <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <Sparkles className="h-5 w-5 text-[#38BDF8]" />
+            <Sparkles className="h-5 w-5 text-[var(--accent-ice)]" />
             <div>
               <h2 className="text-base font-semibold text-[#F8FAFC]">
                 {t.updates.title}
@@ -629,7 +728,7 @@ export function SettingsPage() {
               </span>
             )}
             {updateInfo?.updateAvailable && (
-              <span className="rounded-[8px] border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.12] px-3 py-1 text-xs font-semibold text-[#38BDF8]">
+              <span className="rounded-[8px] border border-[var(--accent-ice)]/[0.28] bg-[var(--accent-ice)]/[0.12] px-3 py-1 text-xs font-semibold text-[var(--accent-ice)]">
                 v{updateInfo.latestVersion} · {t.updates.availableBadge}
               </span>
             )}
@@ -639,9 +738,9 @@ export function SettingsPage() {
               className="btn-obsidian-glass inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold"
             >
               {updateStatus === "checking" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#38BDF8]" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-ice)]" />
               ) : (
-                <RefreshCw className="h-3.5 w-3.5 text-[#38BDF8]" />
+                <RefreshCw className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
               )}
               <span>
                 {updateStatus === "checking"
@@ -663,7 +762,7 @@ export function SettingsPage() {
           <button
             onClick={() => setAutoCheckUpdates(!autoCheckUpdates)}
             className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-              autoCheckUpdates ? "bg-[#38BDF8]" : "bg-[#1F242E] ring-1 ring-white/[0.10]"
+              autoCheckUpdates ? "bg-[var(--accent-ice)]" : "bg-[#1F242E] ring-1 ring-white/[0.10]"
             }`}
           >
             <span
@@ -676,7 +775,7 @@ export function SettingsPage() {
 
         {/* Inline update callout */}
         {updateInfo?.updateAvailable && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#38BDF8]/[0.28] bg-[#38BDF8]/[0.09] p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--accent-ice)]/[0.28] bg-[var(--accent-ice)]/[0.09] p-3.5">
             <div className="space-y-0.5">
               <p className="text-sm font-semibold text-[#F8FAFC]">
                 {t.updates.availableTitle}: v{updateInfo.latestVersion}
@@ -770,7 +869,7 @@ export function SettingsPage() {
                     className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2.5"
                   >
                     <div className="flex min-w-0 items-start gap-3">
-                      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#171A21] text-[#38BDF8]">
+                      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#171A21] text-[var(--accent-ice)]">
                         <DeviceIcon className="h-4 w-4" />
                       </div>
                       <div className="min-w-0">
@@ -838,7 +937,7 @@ export function SettingsPage() {
           onChange={(e) =>
             updatePrefs({ language: e.target.value as "tr" | "en" })
           }
-          className="rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm text-[#F8FAFC] outline-none focus:border-[#38BDF8]/60"
+          className="rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm text-[#F8FAFC] outline-none focus:border-[var(--accent-ice)]/60"
         >
           <option value="tr">Türkçe</option>
           <option value="en">English</option>

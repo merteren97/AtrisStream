@@ -160,6 +160,7 @@ pub fn run() {
             commands::mpv_set_sub_delay,
             commands::mpv_update_subtitle_appearance,
             commands::set_orientation_mode,
+            commands::set_app_theme_icon,
             commands::mpv_stop,
             commands::mpv_get_state,
             commands::discover_tv_devices,
