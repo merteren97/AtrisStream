@@ -7,6 +7,7 @@ import com.atrishub.atrisstream.core.database.AtrisDatabase
 import com.atrishub.atrisstream.core.database.preferences.UserPreferencesRepository
 import com.atrishub.atrisstream.core.database.repository.AtrisRepository
 import com.atrishub.atrisstream.core.model.CanonicalMedia
+import com.atrishub.atrisstream.core.model.ExternalIds
 import com.atrishub.atrisstream.core.model.InstalledSource
 import com.atrishub.atrisstream.core.model.MediaSourceLink
 import com.atrishub.atrisstream.core.model.MediaType
@@ -47,6 +48,135 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+
+@Serializable
+data class SyncCanonicalMediaWire(
+    val canonicalId: String,
+    val mediaType: MediaType? = null,
+    val type: MediaType? = null,
+    val primaryTitle: String? = null,
+    val title: String? = null,
+    val altTitles: List<String> = emptyList(),
+    val anilistId: Long? = null,
+    val malId: Long? = null,
+    val tmdbId: Long? = null,
+    val imdbId: String? = null,
+    val livechartId: Long? = null,
+    val posterUrl: String? = null,
+    val year: Int? = null,
+    val externalIds: ExternalIds? = null,
+    val preferredSourceId: String? = null,
+    val preferredMediaId: String? = null,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
+) {
+    fun toModel(): CanonicalMedia {
+        val mergedExternalIds = externalIds ?: ExternalIds(
+            anilistId = anilistId,
+            malId = malId,
+            tmdbId = tmdbId,
+            imdbId = imdbId,
+            livechartId = livechartId
+        ).takeIf {
+            it.anilistId != null || it.malId != null || it.tmdbId != null || it.imdbId != null || it.livechartId != null
+        }
+        return CanonicalMedia(
+            canonicalId = canonicalId,
+            type = mediaType ?: type ?: MediaType.MOVIE,
+            title = primaryTitle ?: title ?: canonicalId,
+            altTitles = altTitles,
+            posterUrl = posterUrl,
+            year = year,
+            externalIds = mergedExternalIds,
+            createdAt = createdAt,
+            updatedAt = updatedAt
+        )
+    }
+
+    companion object {
+        fun fromModel(model: CanonicalMedia): SyncCanonicalMediaWire = SyncCanonicalMediaWire(
+            canonicalId = model.canonicalId,
+            mediaType = model.type,
+            primaryTitle = model.title,
+            altTitles = model.altTitles,
+            anilistId = model.externalIds?.anilistId,
+            malId = model.externalIds?.malId,
+            tmdbId = model.externalIds?.tmdbId,
+            imdbId = model.externalIds?.imdbId,
+            livechartId = model.externalIds?.livechartId,
+            posterUrl = model.posterUrl,
+            year = model.year,
+            createdAt = model.createdAt,
+            updatedAt = model.updatedAt
+        )
+    }
+}
+
+@Serializable
+data class SyncMediaSourceLinkWire(
+    val sourceId: String,
+    val mediaId: String,
+    val canonicalId: String,
+    val mediaType: MediaType? = null,
+    val type: MediaType? = null,
+    val sourceTitle: String? = null,
+    val title: String? = null,
+    val matchKind: String = "title",
+    val episodeOffset: Int = 0,
+    val linkedAt: Long = 0L
+) {
+    fun toModel(): MediaSourceLink = MediaSourceLink(
+        sourceId = sourceId,
+        mediaId = mediaId,
+        canonicalId = canonicalId,
+        type = mediaType ?: type ?: MediaType.MOVIE,
+        title = sourceTitle ?: title,
+        linkedAt = linkedAt
+    )
+
+    companion object {
+        fun fromModel(model: MediaSourceLink): SyncMediaSourceLinkWire = SyncMediaSourceLinkWire(
+            sourceId = model.sourceId,
+            mediaId = model.mediaId,
+            canonicalId = model.canonicalId,
+            mediaType = model.type,
+            sourceTitle = model.title.orEmpty(),
+            matchKind = "title",
+            episodeOffset = 0,
+            linkedAt = model.linkedAt
+        )
+    }
+}
+
+@Serializable
+data class SyncPayloadWire(
+    val sources: List<InstalledSource> = emptyList(),
+    val watchProgress: List<WatchProgress> = emptyList(),
+    val watchlist: List<WatchlistItem> = emptyList(),
+    val repositories: List<SourceRepository> = emptyList(),
+    val canonicalMedia: List<SyncCanonicalMediaWire> = emptyList(),
+    val mediaSourceLinks: List<SyncMediaSourceLinkWire> = emptyList()
+) {
+    fun toSyncPayload(): SyncPayload = SyncPayload(
+        sources = sources,
+        watchProgress = watchProgress,
+        watchlist = watchlist,
+        repositories = repositories,
+        canonicalMedia = canonicalMedia.map { it.toModel() },
+        mediaSourceLinks = mediaSourceLinks.map { it.toModel() }
+    )
+
+    companion object {
+        fun fromSyncPayload(payload: SyncPayload): SyncPayloadWire = SyncPayloadWire(
+            sources = payload.sources,
+            watchProgress = payload.watchProgress,
+            watchlist = payload.watchlist,
+            repositories = payload.repositories,
+            canonicalMedia = payload.canonicalMedia.map(SyncCanonicalMediaWire::fromModel),
+            mediaSourceLinks = payload.mediaSourceLinks.map(SyncMediaSourceLinkWire::fromModel)
+        )
+    }
+}
 
 @Serializable
 data class SyncPayload(
@@ -120,8 +250,8 @@ data class LanBackupPayload(
     val watchProgress: List<WatchProgress> = emptyList(),
     val watchlist: List<WatchlistItem> = emptyList(),
     val repositories: List<SourceRepository> = emptyList(),
-    val canonicalMedia: List<CanonicalMedia> = emptyList(),
-    val mediaSourceLinks: List<MediaSourceLink> = emptyList(),
+    val canonicalMedia: List<SyncCanonicalMediaWire> = emptyList(),
+    val mediaSourceLinks: List<SyncMediaSourceLinkWire> = emptyList(),
     val preferences: LanBackupPreferences? = null
 )
 
@@ -674,7 +804,7 @@ class LanPasteServer(
             return
         }
 
-        val incomingResult = runCatching { json.decodeFromString<SyncPayload>(body) }
+        val incomingResult = runCatching { json.decodeFromString<SyncPayloadWire>(body).toSyncPayload() }
         val incoming = incomingResult.getOrNull()
         if (incoming == null) {
             val err = incomingResult.exceptionOrNull()
@@ -705,8 +835,14 @@ class LanPasteServer(
         val sourceMerge = LanSyncMerger.mergeSources(localSources, incoming.sources)
         val watchlistMerge = LanSyncMerger.mergeWatchlist(localWatchlist, incoming.watchlist)
         val repoMerge = LanSyncMerger.mergeRepositories(localRepositories, incoming.repositories)
-        val canonicalMerge = LanSyncMerger.mergeCanonicalMedia(localCanonical, incoming.canonicalMedia)
-        val linkMerge = LanSyncMerger.mergeMediaSourceLinks(localLinks, incoming.mediaSourceLinks)
+        val canonicalMerge = LanSyncMerger.mergeCanonicalMedia(
+            localCanonical,
+            incoming.canonicalMedia
+        )
+        val linkMerge = LanSyncMerger.mergeMediaSourceLinks(
+            localLinks,
+            incoming.mediaSourceLinks
+        )
 
         if (repository != null) {
             for (canonical in canonicalMerge.toUpsert) {
@@ -739,7 +875,7 @@ class LanPasteServer(
         )
 
         _lastStatusMessage.value = "Synced (${progressMerge.toUpsert.size} progress, ${sourceMerge.toUpsert.size} sources, ${watchlistMerge.toUpsert.size} watchlist, ${repoMerge.toUpsert.size} repos)"
-        writeJsonResponse(client, 200, "OK", json.encodeToString(responsePayload))
+        writeJsonResponse(client, 200, "OK", json.encodeToString(SyncPayloadWire.fromSyncPayload(responsePayload)))
     }
 
     private suspend fun handleBackup(
@@ -779,8 +915,8 @@ class LanPasteServer(
             watchProgress = readAllWatchProgress(),
             watchlist = repository?.observeWatchlist()?.first().orEmpty(),
             repositories = repository?.getSourceRepositories().orEmpty(),
-            canonicalMedia = repository?.getAllCanonicalMedia().orEmpty(),
-            mediaSourceLinks = repository?.getAllMediaSourceLinks().orEmpty(),
+            canonicalMedia = repository?.getAllCanonicalMedia().orEmpty().map(SyncCanonicalMediaWire::fromModel),
+            mediaSourceLinks = repository?.getAllMediaSourceLinks().orEmpty().map(SyncMediaSourceLinkWire::fromModel),
             preferences = prefsSnapshot
         )
 
@@ -846,8 +982,14 @@ class LanPasteServer(
             localWatchProgress,
             incoming.watchProgress.filter { it.sourceId.isNotBlank() && it.mediaId.isNotBlank() }
         )
-        val canonicalMerge = LanSyncMerger.mergeCanonicalMedia(localCanonical, incoming.canonicalMedia)
-        val linkMerge = LanSyncMerger.mergeMediaSourceLinks(localLinks, incoming.mediaSourceLinks)
+        val canonicalMerge = LanSyncMerger.mergeCanonicalMedia(
+            localCanonical,
+            incoming.canonicalMedia.map { it.toModel() }
+        )
+        val linkMerge = LanSyncMerger.mergeMediaSourceLinks(
+            localLinks,
+            incoming.mediaSourceLinks.map { it.toModel() }
+        )
 
         // Merge repositories, sources, canonical links, watchlist, then watchProgress in order to respect WatchlistTrackingPolicy.
         if (repository != null) {

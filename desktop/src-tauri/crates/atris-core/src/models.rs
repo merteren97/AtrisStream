@@ -514,7 +514,9 @@ pub struct WatchlistItem {
 #[serde(rename_all = "camelCase")]
 pub struct CanonicalMedia {
     pub canonical_id: String,
+    #[serde(alias = "type")]
     pub media_type: MediaType,
+    #[serde(alias = "title")]
     pub primary_title: String,
     #[serde(default)]
     pub alt_titles: Vec<String>,
@@ -536,6 +538,7 @@ pub struct CanonicalMedia {
     pub preferred_source_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_media_id: Option<String>,
+    #[serde(default)]
     pub updated_at: i64,
 }
 
@@ -545,11 +548,15 @@ pub struct MediaSourceLink {
     pub source_id: String,
     pub media_id: String,
     pub canonical_id: String,
+    #[serde(alias = "type")]
     pub media_type: MediaType,
+    #[serde(default, alias = "title")]
     pub source_title: String,
+    #[serde(default)]
     pub match_kind: String,
     #[serde(default)]
     pub episode_offset: i32,
+    #[serde(default)]
     pub linked_at: i64,
 }
 

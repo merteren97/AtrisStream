@@ -42,7 +42,7 @@ val defaultExpectedReleaseCertSha256 =
     "daa29c07470f2f45dd343c648604376301faf0f01d2265d9fc8d1b1c7b7de5d6"
 
 val resolvedVersionName =
-    (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "0.2.11"
+    (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "0.2.12"
 val resolvedBuildOffset =
     (project.findProperty("appBuildOffset") as? String)?.toIntOrNull() ?: 0
 val resolvedVersionCode =

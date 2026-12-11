@@ -448,4 +448,62 @@ class LanSyncMergeTest {
         assertEquals("android_tv", PairResponse(token = "t", deviceName = "TV").platform)
         assertEquals("android_tv", LanInfoResponse("AtrisStream", "0.2.3", "TV", 1).platform)
     }
+
+    @Test
+    fun syncPayloadWire_acceptsRustCanonicalMediaAndMediaSourceLinkAndRoundTrips() {
+        val server = LanPasteServer()
+        val rustPayload = """
+            {
+              "sources": [],
+              "watchProgress": [],
+              "watchlist": [],
+              "repositories": [],
+              "canonicalMedia": [
+                {
+                  "canonicalId": "anilist:154587",
+                  "mediaType": "ANIME",
+                  "primaryTitle": "Frieren: Beyond Journey's End",
+                  "altTitles": ["Sousou no Frieren"],
+                  "anilistId": 154587,
+                  "malId": 52991,
+                  "year": 2023,
+                  "updatedAt": 1700000000
+                }
+              ],
+              "mediaSourceLinks": [
+                {
+                  "sourceId": "builtin_reanime",
+                  "mediaId": "frieren-1",
+                  "canonicalId": "anilist:154587",
+                  "mediaType": "ANIME",
+                  "sourceTitle": "Frieren",
+                  "matchKind": "anilist_id",
+                  "episodeOffset": 0,
+                  "linkedAt": 1700000000
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val payload = server.json.decodeFromString<SyncPayloadWire>(rustPayload).toSyncPayload()
+        assertEquals(1, payload.canonicalMedia.size)
+        val canon = payload.canonicalMedia.first()
+        assertEquals(MediaType.ANIME, canon.type)
+        assertEquals("Frieren: Beyond Journey's End", canon.title)
+        assertEquals(154587L, canon.externalIds?.anilistId)
+        assertEquals(52991L, canon.externalIds?.malId)
+
+        assertEquals(1, payload.mediaSourceLinks.size)
+        val link = payload.mediaSourceLinks.first()
+        assertEquals(MediaType.ANIME, link.type)
+        assertEquals("Frieren", link.title)
+
+        val reencoded = server.json.encodeToString(
+            SyncPayloadWire.serializer(),
+            SyncPayloadWire.fromSyncPayload(payload)
+        )
+        assertTrue(reencoded.contains("\"mediaType\":\"ANIME\""))
+        assertTrue(reencoded.contains("\"primaryTitle\":\"Frieren: Beyond Journey's End\""))
+        assertTrue(reencoded.contains("\"sourceTitle\":\"Frieren\""))
+    }
 }
