@@ -1,0 +1,21 @@
+{
+  "id": "com.atrishub.atrisstream.webos",
+  "version": "0.2.13",
+  "vendor": "AtrisHub",
+  "type": "web",
+  "main": "index.html",
+  "title": "AtrisStream",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "splashBackground": "splashBackground.png",
+  "bgColor": "#07090F",
+  "iconColor": "#0B0E17",
+  "disableBackHistoryAPI": true,
+  "handlesRelaunch": false,
+  "resolution": "1920x1080",
+  "requiredPermissions": [
+    "time.query",
+    "application.operation",
+    "network.operation"
+  ]
+}

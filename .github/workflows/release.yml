@@ -1,4 +1,4 @@
-name: Release (TV, Desktop & Mobile)
+name: Release (TV, Desktop, Mobile & webOS)
 
 on:
   workflow_dispatch:
@@ -643,8 +643,65 @@ jobs:
         run: |
           gh release upload "${{ needs.prepare-release.outputs.tag }}" release-assets/*.ipa --clobber
 
+  build-webos:
+    needs: prepare-release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: webos/package-lock.json
+
+      - name: Install, build, and test webOS app & Node 12 service
+        working-directory: webos
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+          npm run test:service
+          CLEAN_VER="${{ needs.prepare-release.outputs.version }}"
+          CLEAN_VER="${CLEAN_VER%%-*}"
+          node -e '
+            const fs = require("fs");
+            for (const p of ["dist/appinfo.json", "services/com.atrishub.atrisstream.service/package.json"]) {
+              const obj = JSON.parse(fs.readFileSync(p, "utf8"));
+              obj.version = process.argv[1];
+              fs.writeFileSync(p, JSON.stringify(obj, null, 2) + "\n");
+            }
+          ' "$CLEAN_VER"
+
+      - name: Package LG webOS .ipk
+        working-directory: webos
+        run: |
+          set -euo pipefail
+          npm install -g @webos-tools/cli
+          ares-package dist services/com.atrishub.atrisstream.service -o build
+          IPK_PATH="$(find build -maxdepth 1 -type f -name '*.ipk' | head -n 1)"
+          test -n "$IPK_PATH"
+          mkdir -p ../release-assets
+          cp "$IPK_PATH" "../release-assets/AtrisStream-webOS-${{ needs.prepare-release.outputs.tag }}.ipk"
+          ls -lh ../release-assets/
+
+      - name: Upload webOS IPK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AtrisStream-webOS-${{ needs.prepare-release.outputs.tag }}
+          if-no-files-found: error
+          path: release-assets/*.ipk
+
+      - name: Attach webOS IPK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ needs.prepare-release.outputs.tag }}" release-assets/*.ipk --clobber
+
   publish-manifest:
-    needs: [prepare-release, build-android, build-desktop, build-mobile-android, build-mobile-ios-unsigned]
+    needs: [prepare-release, build-android, build-desktop, build-mobile-android, build-mobile-ios-unsigned, build-webos]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -725,6 +782,8 @@ jobs:
                   assets["androidMobileAab"] = asset_entry(fname, include_android_meta=True, cert_sha256=android_mobile_cert_sha256)
               elif lower.endswith(".ipa"):
                   assets["iosUnsignedIpa"] = asset_entry(fname)
+              elif lower.endswith(".ipk"):
+                  assets["webosIpk"] = asset_entry(fname)
               elif lower.endswith(".exe"):
                   assets["windowsX64Nsis"] = asset_entry(fname)
               elif lower.endswith(".msi"):

@@ -1,0 +1,691 @@
+import Hls from "hls.js";
+import {
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Pause,
+  Play,
+  RotateCcw,
+  RotateCw,
+  Search,
+  Server,
+  Subtitles,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { translate } from "../lib/i18n";
+import { tvApi } from "../lib/lunaClient";
+import { clearTvFocus, moveSpatialFocus, setTvFocus, TV_KEYS } from "../lib/spatialNav";
+import { argbToCssColor } from "../pages/SettingsPage";
+import { useTvStore } from "../store/tvStore";
+import { StreamSource, SubtitleTrack } from "../types";
+
+function formatTime(secs: number): string {
+  if (!Number.isFinite(secs) || secs < 0) return "00:00";
+  const whole = Math.floor(secs);
+  const h = Math.floor(whole / 3600);
+  const m = Math.floor((whole % 3600) / 60);
+  const s = whole % 60;
+  const mm = m < 10 ? `0${m}` : String(m);
+  const ss = s < 10 ? `0${s}` : String(s);
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+async function detectHlsThroughProxy(
+  stream: StreamSource,
+  proxiedUrl: string
+): Promise<boolean> {
+  if (stream.format === "HLS") return true;
+  if (stream.url.toLowerCase().indexOf(".m3u8") >= 0) return true;
+  if (stream.format === "MP4") return false;
+
+  const controller = new AbortController();
+  try {
+    const res = await fetch(proxiedUrl, {
+      method: "GET",
+      signal: controller.signal,
+    });
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    controller.abort();
+    return ct.indexOf("mpegurl") >= 0 || ct.indexOf("m3u8") >= 0;
+  } catch {
+    controller.abort();
+    return false;
+  }
+}
+
+export function WebOsVideoPlayer() {
+  const session = useTvStore((s) => s.playerSession);
+  const prefs = useTvStore((s) => s.preferences);
+  const openPlayer = useTvStore((s) => s.openPlayer);
+  const closePlayer = useTvStore((s) => s.closePlayer);
+  const t = (k: Parameters<typeof translate>[1]) => translate(prefs.language, k);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const hlsRef = useRef<Hls | null>(null);
+  const hudTimerRef = useRef<number | null>(null);
+  const progressRef = useRef({ currentMs: 0, durationMs: 0 });
+
+  const [streams, setStreams] = useState<StreamSource[]>([]);
+  const [subtitles, setSubtitles] = useState<Array<SubtitleTrack & { proxiedUrl: string }>>([]);
+  const [activeStreamIdx, setActiveStreamIdx] = useState(0);
+  const [activeSubIdx, setActiveSubIdx] = useState<number>(-1);
+  const [searchingSubs, setSearchingSubs] = useState(false);
+  const [hudVisible, setHudVisible] = useState(true);
+  const [paused, setPaused] = useState(false);
+  const [buffering, setBuffering] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [currentSec, setCurrentSec] = useState(0);
+  const [durationSec, setDurationSec] = useState(0);
+
+  const { prevEp, nextEp } = useMemo(() => {
+    const list = session?.episodes || [];
+    if (!session || list.length === 0 || session.episodeNumber == null) {
+      return { prevEp: null, nextEp: null };
+    }
+    const idx = list.findIndex(
+      (e) =>
+        e.episodeNumber === session.episodeNumber &&
+        e.seasonNumber === (session.seasonNumber ?? e.seasonNumber)
+    );
+    return {
+      prevEp: idx > 0 ? list[idx - 1] : null,
+      nextEp: idx >= 0 && idx + 1 < list.length ? list[idx + 1] : null,
+    };
+  }, [session]);
+
+  const bumpHud = () => {
+    setHudVisible(true);
+    if (hudTimerRef.current !== null) {
+      window.clearTimeout(hudTimerRef.current);
+    }
+    hudTimerRef.current = window.setTimeout(() => {
+      setHudVisible(false);
+    }, 4500);
+  };
+
+  useEffect(() => {
+    if (!session) return;
+    let cancelled = false;
+    setErrorMsg(null);
+    setBuffering(true);
+    setStreams([]);
+    setSubtitles([]);
+    setActiveStreamIdx(0);
+    setActiveSubIdx(-1);
+    setCurrentSec(0);
+    setDurationSec(0);
+    progressRef.current = { currentMs: 0, durationMs: 0 };
+
+    tvApi
+      .getStreams(
+        session.sourceId,
+        session.mediaId,
+        session.mediaType,
+        session.seasonNumber ?? null,
+        session.episodeNumber ?? null
+      )
+      .then(async (res) => {
+        if (cancelled) return;
+        if (!res.streams || res.streams.length === 0) {
+          setErrorMsg(t("noPlayableStreams"));
+          setBuffering(false);
+          return;
+        }
+        // Order streams by preferred quality if specified
+        const prefQ = (prefs.preferredQuality || "").toLowerCase();
+        const sorted = res.streams.slice().sort((a, b) => {
+          if (!prefQ || prefQ === "auto") return 0;
+          const am = a.quality.toLowerCase().indexOf(prefQ) >= 0 ? 0 : 1;
+          const bm = b.quality.toLowerCase().indexOf(prefQ) >= 0 ? 0 : 1;
+          return am - bm;
+        });
+        setStreams(sorted);
+
+        const mappedSubs: Array<SubtitleTrack & { proxiedUrl: string }> = [];
+        for (let i = 0; i < (res.subtitles || []).length; i += 1) {
+          const sub = res.subtitles[i];
+          try {
+            const proxiedUrl = await tvApi.registerProxySubtitle(
+              sub.url,
+              sub.headers || {},
+              sub.format || "VTT"
+            );
+            mappedSubs.push({ ...sub, proxiedUrl });
+          } catch {
+            // Skip invalid subtitle URL
+          }
+        }
+        if (!cancelled) {
+          setSubtitles(mappedSubs);
+          if (prefs.preferredSubtitleLang !== "off" && mappedSubs.length > 0) {
+            const langMatchIdx = mappedSubs.findIndex(
+              (s) => s.language.toLowerCase().indexOf(prefs.preferredSubtitleLang.toLowerCase()) >= 0
+            );
+            setActiveSubIdx(langMatchIdx >= 0 ? langMatchIdx : 0);
+          }
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setErrorMsg(err instanceof Error ? err.message : t("playbackError"));
+          setBuffering(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session]);
+
+  useEffect(() => {
+    if (!session || streams.length === 0) return;
+    const stream = streams[activeStreamIdx] || streams[0];
+    const video = videoRef.current;
+    if (!video || !stream) return;
+
+    let cancelled = false;
+    setErrorMsg(null);
+    setBuffering(true);
+
+    const destroyPlayback = () => {
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      video.pause();
+      video.onerror = null;
+      video.onloadedmetadata = null;
+      video.removeAttribute("src");
+      video.load();
+    };
+
+    const failOrAdvance = (reason: string) => {
+      if (cancelled) return;
+      if (activeStreamIdx + 1 < streams.length) {
+        setErrorMsg(t("tryingNextServer"));
+        setActiveStreamIdx((idx) => idx + 1);
+      } else {
+        setErrorMsg(`${t("playbackError")}: ${reason}`);
+        setBuffering(false);
+      }
+    };
+
+    destroyPlayback();
+
+    tvApi
+      .registerProxyStream(stream.url, stream.headers || {})
+      .then(async (proxiedUrl) => {
+        if (cancelled) return;
+        const useHls = (await detectHlsThroughProxy(stream, proxiedUrl)) && Hls.isSupported();
+        if (cancelled) return;
+        const startSec = session.resumePositionMs > 1500 ? session.resumePositionMs / 1000 : 0;
+
+        if (useHls) {
+          const hls = new Hls({
+            enableWorker: true,
+            lowLatencyMode: false,
+            maxBufferLength: 15,
+            maxMaxBufferLength: 30,
+            backBufferLength: 10,
+            startPosition: startSec,
+          });
+          hlsRef.current = hls;
+          hls.loadSource(proxiedUrl);
+          hls.attachMedia(video);
+          hls.on(Hls.Events.MANIFEST_PARSED, () => {
+            if (!cancelled) {
+              setBuffering(false);
+              void video.play().catch(() => {});
+            }
+          });
+          hls.on(Hls.Events.ERROR, (_ev, data) => {
+            if (data.fatal) {
+              hls.destroy();
+              hlsRef.current = null;
+              failOrAdvance(data.details || "HLS fatal error");
+            }
+          });
+        } else {
+          video.src = proxiedUrl;
+          video.onloadedmetadata = () => {
+            if (startSec > 0 && Number.isFinite(video.duration)) {
+              video.currentTime = Math.min(startSec, Math.max(0, video.duration - 2));
+            }
+            setBuffering(false);
+            void video.play().catch(() => {});
+          };
+          video.onerror = () => {
+            const mediaErr = video.error?.message || `Code ${video.error?.code || "unknown"}`;
+            failOrAdvance(mediaErr);
+          };
+        }
+      })
+      .catch((err) => {
+        failOrAdvance(err instanceof Error ? err.message : "Proxy failed");
+      });
+
+    return () => {
+      cancelled = true;
+      destroyPlayback();
+    };
+  }, [session, streams, activeStreamIdx]);
+
+  useEffect(() => {
+    if (!session) return;
+    const persistNow = () => {
+      const { currentMs, durationMs } = progressRef.current;
+      if (currentMs <= 0) return;
+      const completed = durationMs > 0 && currentMs / durationMs >= 0.92;
+      void tvApi
+        .saveWatchProgress({
+          mediaId: session.mediaId,
+          sourceId: session.sourceId,
+          type: session.mediaType,
+          title: session.title,
+          posterUrl: session.posterUrl || null,
+          seasonNumber: session.seasonNumber ?? null,
+          episodeNumber: session.episodeNumber ?? null,
+          positionMs: Math.floor(currentMs),
+          durationMs: Math.floor(durationMs),
+          updatedAt: Date.now(),
+          isCompleted: completed,
+        })
+        .catch(() => {});
+    };
+
+    const timer = window.setInterval(persistNow, 10000);
+    return () => {
+      window.clearInterval(timer);
+      persistNow();
+    };
+  }, [session]);
+
+  useEffect(() => {
+    if (!session) return;
+    bumpHud();
+    const togglePlayPause = () => {
+      const v = videoRef.current;
+      if (!v) return;
+      if (v.paused) void v.play().catch(() => {});
+      else v.pause();
+      bumpHud();
+    };
+    const seekBy = (deltaSec: number) => {
+      const v = videoRef.current;
+      if (!v) return;
+      const next = Math.max(0, Math.min(v.duration || 999999, v.currentTime + deltaSec));
+      v.currentTime = next;
+      setCurrentSec(next);
+      bumpHud();
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.keyCode === TV_KEYS.BACK || e.key === "Escape" || e.key === "Backspace") {
+        e.preventDefault();
+        e.stopPropagation();
+        closePlayer();
+        return;
+      }
+      if (e.keyCode === TV_KEYS.STOP) {
+        e.preventDefault();
+        e.stopPropagation();
+        closePlayer();
+        return;
+      }
+      if (
+        e.keyCode === TV_KEYS.PLAY ||
+        e.keyCode === TV_KEYS.PAUSE ||
+        e.keyCode === TV_KEYS.PLAY_PAUSE ||
+        e.key === " "
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        togglePlayPause();
+        return;
+      }
+      if (e.keyCode === TV_KEYS.FAST_FORWARD) {
+        e.preventDefault();
+        e.stopPropagation();
+        seekBy(15);
+        return;
+      }
+      if (e.keyCode === TV_KEYS.REWIND) {
+        e.preventDefault();
+        e.stopPropagation();
+        seekBy(-15);
+        return;
+      }
+
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (hudVisible && document.activeElement?.closest(".tv-player-hud")) {
+          if (!moveSpatialFocus("left", ".tv-player-hud")) seekBy(-10);
+        } else {
+          seekBy(-10);
+        }
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (hudVisible && document.activeElement?.closest(".tv-player-hud")) {
+          if (!moveSpatialFocus("right", ".tv-player-hud")) seekBy(10);
+        } else {
+          seekBy(10);
+        }
+      } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        e.stopPropagation();
+        bumpHud();
+        const moved = moveSpatialFocus(
+          e.key === "ArrowUp" ? "up" : "down",
+          ".tv-player-hud"
+        );
+        if (!moved) {
+          const playBtn = document.querySelector<HTMLElement>("[data-tv-player-play='true']");
+          if (playBtn) setTvFocus(playBtn);
+        }
+      } else if (e.key === "Enter") {
+        if (!hudVisible) {
+          e.preventDefault();
+          e.stopPropagation();
+          togglePlayPause();
+          const playBtn = document.querySelector<HTMLElement>("[data-tv-player-play='true']");
+          if (playBtn) setTvFocus(playBtn);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
+      clearTvFocus();
+    };
+  }, [session, hudVisible, closePlayer]);
+
+  if (!session) return null;
+  const pct = durationSec > 0 ? (currentSec / durationSec) * 100 : 0;
+  const activeStream = streams[activeStreamIdx];
+
+  const handleSearchExternalSubtitles = async () => {
+    setSearchingSubs(true);
+    try {
+      const tracks = await tvApi.searchExternalSubtitles({
+        title: session.title,
+        mediaType: session.mediaType,
+        season: session.seasonNumber ?? null,
+        episode: session.episodeNumber ?? null,
+        anilistId: session.externalIds?.anilistId ?? null,
+        imdbId: session.externalIds?.imdbId ?? null,
+        lang: prefs.preferredSubtitleLang === "off" ? "tr" : prefs.preferredSubtitleLang,
+      });
+      const existingUrls = new Set(subtitles.map((s) => s.url));
+      const added: Array<SubtitleTrack & { proxiedUrl: string }> = [];
+      for (let i = 0; i < Math.min(tracks.length, 6); i += 1) {
+        const sub = tracks[i];
+        if (existingUrls.has(sub.url)) continue;
+        try {
+          const proxiedUrl = await tvApi.registerProxySubtitle(
+            sub.url,
+            sub.headers || {},
+            sub.format || "VTT"
+          );
+          added.push({ ...sub, proxiedUrl });
+        } catch {
+          // ignore
+        }
+      }
+      if (added.length > 0) {
+        setSubtitles((prev) => {
+          const next = [...prev, ...added];
+          if (activeSubIdx < 0) setActiveSubIdx(prev.length);
+          return next;
+        });
+      }
+    } finally {
+      setSearchingSubs(false);
+    }
+  };
+
+  const switchEpisode = (ep: NonNullable<typeof nextEp>) => {
+    openPlayer({
+      ...session,
+      seasonNumber: ep.seasonNumber,
+      episodeNumber: ep.episodeNumber,
+      episodeTitle: ep.title,
+      resumePositionMs: 0,
+    });
+  };
+
+  return (
+    <div className="tv-player-backdrop" onMouseMove={bumpHud}>
+      <style>{`
+        .tv-player-video::cue {
+          font-size: ${prefs.subtitleAppearance.fontSizeSp}px;
+          color: ${argbToCssColor(prefs.subtitleAppearance.textColorArgb)};
+          background-color: ${argbToCssColor(prefs.subtitleAppearance.backgroundColorArgb)};
+        }
+      `}</style>
+      <video
+        ref={videoRef}
+        className="tv-player-video"
+        playsInline
+        crossOrigin="anonymous"
+        onPlay={() => setPaused(false)}
+        onPause={() => setPaused(true)}
+        onWaiting={() => setBuffering(true)}
+        onPlaying={() => setBuffering(false)}
+        onTimeUpdate={() => {
+          const v = videoRef.current;
+          if (!v) return;
+          setCurrentSec(v.currentTime || 0);
+          progressRef.current.currentMs = (v.currentTime || 0) * 1000;
+        }}
+        onDurationChange={() => {
+          const v = videoRef.current;
+          if (!v) return;
+          const dur = Number.isFinite(v.duration) ? v.duration : 0;
+          setDurationSec(dur);
+          progressRef.current.durationMs = dur * 1000;
+        }}
+      >
+        {activeSubIdx >= 0 && subtitles[activeSubIdx] && (
+          <track
+            kind="subtitles"
+            src={subtitles[activeSubIdx].proxiedUrl}
+            srcLang={subtitles[activeSubIdx].language || "en"}
+            label={subtitles[activeSubIdx].label || "Subtitle"}
+            default
+          />
+        )}
+      </video>
+
+      {(buffering || errorMsg) && (
+        <div
+          style={{
+            position: "fixed",
+            zIndex: 51,
+            maxWidth: 680,
+            padding: "16px 24px",
+            borderRadius: 12,
+            backgroundColor: "rgba(10, 14, 23, 0.92)",
+            border: "1px solid var(--tv-border-strong)",
+            fontSize: 17,
+            color: errorMsg ? "#fda4af" : "var(--tv-text)",
+          }}
+        >
+          {errorMsg || t("buffering")}
+        </div>
+      )}
+
+      <div className={`tv-player-hud${hudVisible ? "" : " hidden"}`}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+            <button
+              type="button"
+              data-tv-focusable="true"
+              className="tv-btn"
+              onClick={closePlayer}
+            >
+              <ArrowLeft size={18} />
+              <span>{t("back")}</span>
+            </button>
+            <div>
+              <div style={{ fontSize: 22, fontWeight: 700 }}>{session.title}</div>
+              {session.episodeNumber != null && (
+                <div style={{ fontSize: 14, color: "var(--tv-text-muted)" }}>
+                  S{session.seasonNumber ?? 1}E{session.episodeNumber}
+                  {session.episodeTitle ? ` · ${session.episodeTitle}` : ""}
+                </div>
+              )}
+            </div>
+          </div>
+          {activeStream && (
+            <div style={{ fontSize: 14, color: "var(--tv-text-muted)" }}>
+              {activeStream.serverName} · {activeStream.quality}
+            </div>
+          )}
+        </div>
+
+        <div>
+          <div className="tv-seek-track">
+            <div className="tv-seek-fill" style={{ width: `${Math.min(100, pct)}%` }} />
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 14,
+              flexWrap: "wrap",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              {prevEp && (
+                <button
+                  type="button"
+                  data-tv-focusable="true"
+                  className="tv-btn"
+                  onClick={() => switchEpisode(prevEp)}
+                >
+                  <ChevronLeft size={18} />
+                  <span>{t("prevEpisode")}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-tv-focusable="true"
+                className="tv-btn"
+                onClick={() => {
+                  const v = videoRef.current;
+                  if (v) v.currentTime = Math.max(0, v.currentTime - 10);
+                  bumpHud();
+                }}
+              >
+                <RotateCcw size={18} />
+                <span>-10s</span>
+              </button>
+
+              <button
+                type="button"
+                data-tv-focusable="true"
+                data-tv-player-play="true"
+                className="tv-btn tv-btn-primary"
+                onClick={() => {
+                  const v = videoRef.current;
+                  if (!v) return;
+                  if (v.paused) void v.play().catch(() => {});
+                  else v.pause();
+                  bumpHud();
+                }}
+              >
+                {paused ? <Play size={18} /> : <Pause size={18} />}
+              </button>
+
+              <button
+                type="button"
+                data-tv-focusable="true"
+                className="tv-btn"
+                onClick={() => {
+                  const v = videoRef.current;
+                  if (v) v.currentTime = Math.min(v.duration || 999999, v.currentTime + 10);
+                  bumpHud();
+                }}
+              >
+                <RotateCw size={18} />
+                <span>+10s</span>
+              </button>
+
+              {nextEp && (
+                <button
+                  type="button"
+                  data-tv-focusable="true"
+                  className="tv-btn"
+                  onClick={() => switchEpisode(nextEp)}
+                >
+                  <span>{t("nextEpisode")}</span>
+                  <ChevronRight size={18} />
+                </button>
+              )}
+
+              {streams.length > 1 && (
+                <button
+                  type="button"
+                  data-tv-focusable="true"
+                  className="tv-btn"
+                  onClick={() => {
+                    setActiveStreamIdx((idx) => (idx + 1) % streams.length);
+                    bumpHud();
+                  }}
+                >
+                  <Server size={18} />
+                  <span>
+                    {t("servers")} ({activeStreamIdx + 1}/{streams.length})
+                  </span>
+                </button>
+              )}
+
+              {subtitles.length > 0 && (
+                <button
+                  type="button"
+                  data-tv-focusable="true"
+                  className="tv-btn"
+                  onClick={() => {
+                    setActiveSubIdx((idx) =>
+                      idx + 1 >= subtitles.length ? -1 : idx + 1
+                    );
+                    bumpHud();
+                  }}
+                >
+                  <Subtitles size={18} />
+                  <span>
+                    {activeSubIdx >= 0
+                      ? subtitles[activeSubIdx].label || subtitles[activeSubIdx].language
+                      : t("subtitleOff")}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-tv-focusable="true"
+                className="tv-btn"
+                disabled={searchingSubs}
+                onClick={() => void handleSearchExternalSubtitles()}
+              >
+                <Search size={16} />
+                <span>{t("searchExternalSubtitles")}</span>
+              </button>
+            </div>
+
+            <div className="tabular-nums" style={{ fontSize: 16, fontWeight: 600 }}>
+              {formatTime(currentSec)} / {formatTime(durationSec)}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

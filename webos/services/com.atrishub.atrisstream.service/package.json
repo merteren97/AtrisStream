@@ -1,0 +1,9 @@
+{
+  "name": "com.atrishub.atrisstream.service",
+  "version": "0.2.13",
+  "description": "AtrisStream standalone webOS Node.js 12 background service for stream proxying, BYO sources, repositories, and LAN sync",
+  "main": "index.js",
+  "scripts": {},
+  "author": "AtrisHub",
+  "license": "MIT"
+}

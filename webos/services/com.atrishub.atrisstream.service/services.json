@@ -1,0 +1,11 @@
+{
+  "id": "com.atrishub.atrisstream.service",
+  "description": "AtrisStream Standalone Backend Service",
+  "services": [
+    {
+      "name": "com.atrishub.atrisstream.service",
+      "description": "AtrisStream media proxy, source engine, library storage, and LAN sync",
+      "public": false
+    }
+  ]
+}
