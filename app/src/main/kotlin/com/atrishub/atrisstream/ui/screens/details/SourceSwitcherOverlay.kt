@@ -62,6 +62,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
@@ -102,13 +104,17 @@ fun SourceSwitcherOverlay(
         runCatching { closeFocusRequester.requestFocus() }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.78f))
-            .padding(horizontal = 48.dp, vertical = 32.dp),
-        contentAlignment = Alignment.CenterEnd
+    Dialog(
+        onDismissRequest = { if (!isSwitching) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.78f))
+                .padding(horizontal = 48.dp, vertical = 32.dp),
+            contentAlignment = Alignment.CenterEnd
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxHeight()
@@ -256,6 +262,7 @@ fun SourceSwitcherOverlay(
                 }
             }
         }
+    }
     }
 }
 

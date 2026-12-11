@@ -76,6 +76,11 @@ class AtrisRepository(
     fun observeSourceRepositories(): Flow<List<SourceRepository>> =
         sourceRepositoryDao.observeAll().map { entities -> entities.map { it.toModel() } }
 
+    fun observeSourceRepositoriesWithCache(): Flow<List<Pair<SourceRepository, String?>>> =
+        sourceRepositoryDao.observeAll().map { entities ->
+            entities.map { it.toModel() to it.cachedIndexJson }
+        }
+
     suspend fun getSourceRepositories(): List<SourceRepository> =
         sourceRepositoryDao.getAll().map { it.toModel() }
 
@@ -125,12 +130,17 @@ class AtrisRepository(
         }
         val byCanonical = watchProgressDao.getAllProgressForCanonical(canonicalId).map { it.toModel() }
         val linkedPairs = canonicalMediaDao.getLinksForCanonical(canonicalId)
-        val fromLinks = linkedPairs.flatMap { link ->
-            if (link.sourceId == sourceId && link.mediaId == mediaId) {
-                emptyList()
-            } else {
-                watchProgressDao.getAllProgressForMedia(link.sourceId, link.mediaId).map { it.toModel() }
-            }
+            .filter { !(it.sourceId == sourceId && it.mediaId == mediaId) }
+        val fromLinks = if (linkedPairs.isEmpty()) {
+            emptyList()
+        } else {
+            val allowedPairs = linkedPairs.map { it.sourceId to it.mediaId }.toSet()
+            val mediaIds = linkedPairs.map { it.mediaId }.distinct()
+            watchProgressDao.getAllProgressForMediaIds(mediaIds)
+                .asSequence()
+                .filter { (it.sourceId to it.mediaId) in allowedPairs }
+                .map { it.toModel() }
+                .toList()
         }
         return mergeCanonicalProgress(direct + byCanonical + fromLinks, canonicalId)
     }

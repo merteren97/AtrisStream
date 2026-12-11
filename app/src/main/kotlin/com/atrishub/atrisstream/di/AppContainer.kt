@@ -3,6 +3,7 @@ package com.atrishub.atrisstream.di
 import android.app.ActivityManager
 import android.content.Context
 import coil.ImageLoader
+import coil.decode.BitmapFactoryDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.atrishub.atrisstream.core.database.AtrisDatabase
@@ -24,10 +25,23 @@ class AppContainer(context: Context) {
 
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    val isLowRamDevice: Boolean =
-        (appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
+    val isLowRamDevice: Boolean = run {
+        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        if (am == null) {
+            false
+        } else {
+            val memInfo = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(memInfo)
+            am.isLowRamDevice ||
+                am.memoryClass <= 192 ||
+                (memInfo.totalMem in 1L..2_147_483_648L)
+        }
+    }
 
-    val networkClient: AtrisNetworkClient = AtrisNetworkClient()
+    val networkClient: AtrisNetworkClient = AtrisNetworkClient(
+        cacheDir = appContext.cacheDir.resolve("http_cache"),
+        cacheSizeBytes = if (isLowRamDevice) 8L * 1024 * 1024 else 14L * 1024 * 1024
+    )
 
     val database: AtrisDatabase = AtrisDatabase.getInstance(appContext)
 
@@ -42,32 +56,39 @@ class AppContainer(context: Context) {
 
     val imageLoader: ImageLoader = ImageLoader.Builder(appContext)
         .okHttpClient(networkClient.baseClient)
+        .components {
+            add(BitmapFactoryDecoder.Factory(maxParallelism = if (isLowRamDevice) 2 else 4))
+        }
         .memoryCache {
             MemoryCache.Builder(appContext)
-                .maxSizePercent(if (isLowRamDevice) 0.10 else 0.12)
+                .maxSizePercent(if (isLowRamDevice) 0.09 else 0.12)
                 .build()
         }
         .diskCache {
             DiskCache.Builder()
                 .directory(appContext.cacheDir.resolve("image_cache"))
-                .maxSizeBytes(64L * 1024 * 1024)
+                .maxSizeBytes(if (isLowRamDevice) 48L * 1024 * 1024 else 64L * 1024 * 1024)
                 .build()
         }
         .allowRgb565(true)
         .crossfade(false)
         .build()
 
-    val updateManager: AppUpdateManager = AppUpdateManager(
-        context = appContext,
-        okHttpClient = networkClient.baseClient
-    )
+    val updateManager: AppUpdateManager by lazy {
+        AppUpdateManager(
+            context = appContext,
+            okHttpClient = networkClient.baseClient
+        )
+    }
 
-    val lanPasteServer: LanPasteServer = LanPasteServer(
-        sourceManager = sourceManager,
-        repository = repository,
-        database = database,
-        context = appContext,
-        appUpdateManager = updateManager,
-        preferencesRepository = preferencesRepository
-    )
+    val lanPasteServer: LanPasteServer by lazy {
+        LanPasteServer(
+            sourceManager = sourceManager,
+            repository = repository,
+            database = database,
+            context = appContext,
+            appUpdateManager = updateManager,
+            preferencesRepository = preferencesRepository
+        )
+    }
 }

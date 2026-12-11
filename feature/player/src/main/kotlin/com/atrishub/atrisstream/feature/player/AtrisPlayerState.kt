@@ -40,9 +40,18 @@ class AtrisPlayerState(
     private val okHttpClient: OkHttpClient
 ) {
     private val appContext = context.applicationContext
-    private val isLowRam: Boolean =
-        (appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
-            ?.isLowRamDevice == true
+    private val isLowRam: Boolean = run {
+        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        if (am == null) {
+            false
+        } else {
+            val memInfo = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(memInfo)
+            am.isLowRamDevice ||
+                am.memoryClass <= 192 ||
+                (memInfo.totalMem in 1L..2_147_483_648L)
+        }
+    }
 
     private val autoMaxVideoWidth: Int = if (isLowRam) 1280 else 1920
     private val autoMaxVideoHeight: Int = if (isLowRam) 720 else 1080
@@ -50,10 +59,22 @@ class AtrisPlayerState(
 
     private val loadControl = DefaultLoadControl.Builder()
         .setAllocator(DefaultAllocator(true, 32 * 1024))
-        .setBufferDurationsMs(15_000, 25_000, 2_000, 4_000)
-        .setTargetBufferBytes(if (isLowRam) 16 * 1024 * 1024 else 24 * 1024 * 1024)
+        .setBufferDurationsMs(
+            if (isLowRam) 10_000 else 15_000,
+            if (isLowRam) 15_000 else 25_000,
+            2_000,
+            4_000
+        )
+        .setTargetBufferBytes(if (isLowRam) 12 * 1024 * 1024 else 24 * 1024 * 1024)
         .setPrioritizeTimeOverSizeThresholds(false)
         .build()
+
+    private val defaultMediaSourceFactory by lazy {
+        PlayerMediaBuilder.buildMediaSourceFactory(
+            okHttpClient = okHttpClient,
+            headers = emptyMap()
+        )
+    }
 
     private val trackSelector = DefaultTrackSelector(appContext).apply {
         setParameters(
@@ -111,6 +132,11 @@ class AtrisPlayerState(
 
     var playbackSpeed by mutableFloatStateOf(1.0f)
         private set
+
+    var aspectMode by mutableStateOf(PlayerAspectMode.FIT)
+        private set
+
+    var onPreferredSubtitleLangChanged: ((String) -> Unit)? = null
 
     val currentStream: StreamSource?
         get() = streams.getOrNull(currentStreamIndex)
@@ -289,6 +315,9 @@ class AtrisPlayerState(
      */
     fun selectTextTrack(track: PlayerTextTrack) {
         selectedTextTrackId = track.id
+        track.language?.takeIf { !track.isOff && it.isNotBlank() }?.let { lang ->
+            onPreferredSubtitleLangChanged?.invoke(lang)
+        }
         val builder = player.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
 
@@ -327,6 +356,10 @@ class AtrisPlayerState(
     fun setSpeed(speed: Float) {
         playbackSpeed = speed
         player.playbackParameters = PlaybackParameters(speed)
+    }
+
+    fun selectAspectMode(mode: PlayerAspectMode) {
+        aspectMode = mode
     }
 
     fun togglePlayPause() {
@@ -417,10 +450,14 @@ class AtrisPlayerState(
         playWhenReady: Boolean
     ) {
         isBuffering = true
-        val mediaSourceFactory = PlayerMediaBuilder.buildMediaSourceFactory(
-            okHttpClient = okHttpClient,
-            headers = stream.headers
-        )
+        val mediaSourceFactory = if (stream.headers.isEmpty()) {
+            defaultMediaSourceFactory
+        } else {
+            PlayerMediaBuilder.buildMediaSourceFactory(
+                okHttpClient = okHttpClient,
+                headers = stream.headers
+            )
+        }
         val mediaItem = PlayerMediaBuilder.buildMediaItem(
             stream = stream,
             subtitles = subtitles

@@ -56,9 +56,17 @@ enum class PlayerDrawerType {
     SUBTITLES,
     SUBTITLE_STYLE,
     ADD_SUBTITLE_URL,
+    SUBTITLE_SEARCH,
     SERVERS,
     AUDIO,
-    SPEED
+    SPEED,
+    ASPECT
+}
+
+enum class PlayerAspectMode {
+    FIT,
+    FILL,
+    ZOOM
 }
 
 /**

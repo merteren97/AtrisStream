@@ -54,7 +54,7 @@ fun SearchScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(AtrisColors.Background)
-            .padding(horizontal = 24.dp, vertical = 20.dp),
+            .padding(horizontal = 40.dp, vertical = 26.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Text(
@@ -94,8 +94,11 @@ fun SearchScreen(
             )
         }
 
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(quickTags) { tag ->
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(horizontal = 4.dp)
+        ) {
+            items(quickTags, key = { it }) { tag ->
                 TvFilterChip(
                     label = tag,
                     selected = state.query.equals(tag, ignoreCase = true),

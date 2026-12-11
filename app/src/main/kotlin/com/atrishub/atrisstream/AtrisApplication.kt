@@ -26,11 +26,13 @@ class AtrisApplication : Application(), ImageLoaderFactory {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (::container.isInitialized &&
-            (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
-        ) {
+        if (!::container.isInitialized) return
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             container.imageLoader.memoryCache?.clear()
             container.networkClient.baseClient.connectionPool.evictAll()
+            container.sourceManager.trimMemory()
+        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
+            container.imageLoader.memoryCache?.trimMemory(level)
             container.sourceManager.trimMemory()
         }
     }

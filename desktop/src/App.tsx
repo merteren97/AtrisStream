@@ -11,6 +11,7 @@ import { PlayerOverlay } from "./features/player/PlayerOverlay";
 import { useMobileSwipeBack } from "./hooks/useMobileSwipeBack";
 import { usePreferences } from "./hooks/usePreferences";
 import { useAutoUpdateCheck, useUpdaterStore } from "./hooks/useUpdater";
+import { useAutoCheckSourceRepositories } from "./hooks/useSourceUpdates";
 import { installNativeHardening } from "./lib/nativeHardening";
 import { isMobileOS, useIsMobileLayout } from "./lib/platform";
 import { api } from "./lib/tauri";
@@ -40,6 +41,7 @@ export default function App() {
   const openUpdateModal = useUpdaterStore((s) => s.openModal);
 
   useAutoUpdateCheck();
+  useAutoCheckSourceRepositories();
   useEffect(() => installNativeHardening(), []);
 
   useEffect(() => {

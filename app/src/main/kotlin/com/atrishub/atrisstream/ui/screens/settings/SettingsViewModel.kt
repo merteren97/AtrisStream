@@ -35,6 +35,9 @@ class SettingsViewModel(
     val appLanguage: StateFlow<String> = preferencesRepository.appLanguage
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "system")
 
+    val accentTheme: StateFlow<String> = preferencesRepository.accentTheme
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "cyan")
+
     val preferredQuality: StateFlow<String> = preferencesRepository.preferredQuality
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "Auto")
 
@@ -58,6 +61,10 @@ class SettingsViewModel(
 
     fun setAppLanguage(lang: String) {
         viewModelScope.launch { preferencesRepository.setAppLanguage(lang) }
+    }
+
+    fun setAccentTheme(themeId: String) {
+        viewModelScope.launch { preferencesRepository.setAccentTheme(themeId) }
     }
 
     fun setPreferredQuality(quality: String) {

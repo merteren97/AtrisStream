@@ -30,6 +30,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { usePreferences } from "../hooks/usePreferences";
+import { useSourceUpdates } from "../hooks/useSourceUpdates";
 import { getDevicePlatformInfo } from "../lib/devicePlatform";
 import { api } from "../lib/tauri";
 import { useAppStore } from "../store/appStore";
@@ -177,10 +178,11 @@ export function ResourcesPage() {
     queryFn: api.getSources,
   });
 
-  const { data: repositories = [] } = useQuery({
-    queryKey: ["sourceRepositories"],
-    queryFn: api.getSourceRepositories,
-  });
+  const {
+    repositories,
+    totalUpdates: totalRepoUpdates,
+    updateTargetById,
+  } = useSourceUpdates();
 
   const { data: pairedDevices = [] } = useQuery({
     queryKey: ["pairedDevices"],
@@ -193,11 +195,6 @@ export function ResourcesPage() {
     enabled: activeTab === "sync",
   });
 
-  const totalRepoUpdates = useMemo(
-    () => repositories.reduce((sum, r) => sum + (r.updateCount || 0), 0),
-    [repositories]
-  );
-
   const repoNameByUrl = useMemo(() => {
     const map = new Map<string, string>();
     for (const view of repositories) {
@@ -206,17 +203,7 @@ export function ResourcesPage() {
     return map;
   }, [repositories]);
 
-  const updatableSourceIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const view of repositories) {
-      for (const item of view.sources) {
-        if (item.installState === "updateAvailable") {
-          ids.add(item.id);
-        }
-      }
-    }
-    return ids;
-  }, [repositories]);
+  const [updatingAllAcrossRepos, setUpdatingAllAcrossRepos] = useState(false);
 
   const isOfficialRepoAdded = useMemo(
     () =>
@@ -595,15 +582,33 @@ export function ResourcesPage() {
     return null;
   }, [host, port, pairedDevices, discovered]);
 
-  const filteredInstalledSources = useMemo(
-    () =>
-      sources.filter(
-        (src) =>
-          categoryFilter === "ALL" ||
-          src.supportedTypes.includes(categoryFilter)
-      ),
-    [sources, categoryFilter]
-  );
+  const handleUpdateAllAcrossRepos = async () => {
+    const reposWithUpdates = repositories.filter((r) => (r.updateCount || 0) > 0);
+    if (reposWithUpdates.length === 0) return;
+    setUpdatingAllAcrossRepos(true);
+    try {
+      for (const view of reposWithUpdates) {
+        await api.updateAllSourcesFromRepo(view.repository.url);
+      }
+      invalidateSourceQueries();
+    } catch (err) {
+      setRepoFormError(String(err));
+    } finally {
+      setUpdatingAllAcrossRepos(false);
+    }
+  };
+
+  const filteredInstalledSources = useMemo(() => {
+    const filtered = sources.filter(
+      (src) =>
+        categoryFilter === "ALL" || src.supportedTypes.includes(categoryFilter)
+    );
+    return filtered.slice().sort((a, b) => {
+      const aUpd = updateTargetById.has(a.id) ? 1 : 0;
+      const bUpd = updateTargetById.has(b.id) ? 1 : 0;
+      return bUpd - aUpd;
+    });
+  }, [sources, categoryFilter, updateTargetById]);
 
   return (
     <div className="space-y-6 pb-12">
@@ -674,6 +679,42 @@ export function ResourcesPage() {
           </button>
         </div>
       </div>
+
+      {totalRepoUpdates > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/35 bg-amber-500/[0.09] px-4 py-3 shadow-[0_0_24px_rgba(245,158,11,0.08)]">
+          <div className="flex items-center gap-3">
+            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-400/20 text-amber-300">
+              <ArrowUpCircle className="h-4 w-4" />
+            </span>
+            <div>
+              <div className="text-sm font-semibold text-[#F8FAFC]">
+                {t.resources.sourceUpdatesBannerTitle} ({totalRepoUpdates})
+              </div>
+              <div className="text-xs text-amber-200/80">
+                {totalRepoUpdates} {t.resources.sourceUpdatesBannerDesc}
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleUpdateAllAcrossRepos}
+            disabled={updatingAllAcrossRepos}
+            className="inline-flex items-center gap-1.5 rounded-[10px] bg-amber-400 px-3.5 py-2 text-xs font-bold text-[#08090C] transition-opacity hover:opacity-90 disabled:opacity-50"
+          >
+            {updatingAllAcrossRepos ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <ArrowUpCircle className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {updatingAllAcrossRepos
+                ? t.resources.updatingAll
+                : t.resources.updateAllSourcesNow}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* TAB 1: INSTALLED SOURCES */}
       {activeTab === "installed" && (
@@ -780,12 +821,22 @@ export function ResourcesPage() {
                 const repoName = src.repoUrl
                   ? repoNameByUrl.get(src.repoUrl) || t.resources.repoOrigin
                   : null;
-                const hasRepoUpdate = updatableSourceIds.has(src.id);
+                const updateTarget = updateTargetById.get(src.id);
+                const hasRepoUpdate = Boolean(updateTarget);
+                const updateBusyKey = updateTarget
+                  ? `${updateTarget.repoUrl}::${updateTarget.catalogItem.id}`
+                  : "";
+                const isUpdatingSource =
+                  Boolean(updateBusyKey) && busySourceKeys[updateBusyKey] === "update";
 
                 return (
                   <div
                     key={src.id}
-                    className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-4"
+                    className={`flex flex-wrap items-center justify-between gap-4 rounded-2xl border p-4 transition-colors ${
+                      hasRepoUpdate
+                        ? "border-amber-400/35 bg-amber-500/[0.04]"
+                        : "border-white/[0.08] bg-[#111318]"
+                    }`}
                   >
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
@@ -822,14 +873,29 @@ export function ResourcesPage() {
                           playbackMode={src.playbackMode}
                           t={t}
                         />
-                        {hasRepoUpdate && (
+                        {updateTarget && (
                           <button
                             type="button"
-                            onClick={() => setActiveTab("repos")}
-                            className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/30"
+                            disabled={isUpdatingSource}
+                            onClick={() =>
+                              handleCatalogSourceAction(
+                                updateTarget.repoUrl,
+                                updateTarget.catalogItem,
+                                "update"
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-400 px-2.5 py-0.5 text-[11px] font-bold text-[#08090C] transition-opacity hover:opacity-90 disabled:opacity-50"
                           >
-                            <ArrowUpCircle className="h-3 w-3" />
-                            {t.resources.updateAvailableBadge}
+                            {isUpdatingSource ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <ArrowUpCircle className="h-3 w-3" />
+                            )}
+                            <span>
+                              {isUpdatingSource
+                                ? t.resources.updatingBtn
+                                : `${t.resources.updateBtn} → v${updateTarget.catalogItem.version}`}
+                            </span>
                           </button>
                         )}
                         {src.supportedTypes.map((st) => (

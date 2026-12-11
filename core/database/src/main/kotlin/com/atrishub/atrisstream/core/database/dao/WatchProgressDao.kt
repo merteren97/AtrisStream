@@ -45,6 +45,9 @@ interface WatchProgressDao {
     @Query("SELECT * FROM watch_progress WHERE sourceId = :sourceId AND mediaId = :mediaId ORDER BY updatedAt DESC")
     suspend fun getAllProgressForMedia(sourceId: String, mediaId: String): List<WatchProgressEntity>
 
+    @Query("SELECT * FROM watch_progress WHERE mediaId IN (:mediaIds) ORDER BY updatedAt DESC")
+    suspend fun getAllProgressForMediaIds(mediaIds: List<String>): List<WatchProgressEntity>
+
     @Query("SELECT * FROM watch_progress WHERE canonicalId = :canonicalId ORDER BY updatedAt DESC")
     suspend fun getAllProgressForCanonical(canonicalId: String): List<WatchProgressEntity>
 

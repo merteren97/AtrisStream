@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.atrishub.atrisstream.core.database.preferences.UserPreferencesRepository
 import com.atrishub.atrisstream.core.model.InstalledSource
+import com.atrishub.atrisstream.core.model.SourceRepositoryView
 import com.atrishub.atrisstream.core.sourceengine.SourceHealthResult
 import com.atrishub.atrisstream.core.sourceengine.SourceManager
 import com.atrishub.atrisstream.server.LanPasteServer
@@ -20,7 +21,13 @@ data class ResourcesUiState(
     val addFeedback: String? = null,
     val addError: String? = null,
     val testingSourceIds: Set<String> = emptySet(),
-    val healthResults: Map<String, SourceHealthResult> = emptyMap()
+    val healthResults: Map<String, SourceHealthResult> = emptyMap(),
+    val isRefreshingAllRepos: Boolean = false,
+    val refreshingRepoUrls: Set<String> = emptySet(),
+    val updatingAllRepoUrls: Set<String> = emptySet(),
+    val isUpdatingAllAcrossRepos: Boolean = false,
+    val busyCatalogKeys: Set<String> = emptySet(),
+    val repoError: String? = null
 )
 
 class ResourcesViewModel(
@@ -30,6 +37,9 @@ class ResourcesViewModel(
 ) : ViewModel() {
 
     val sources: StateFlow<List<InstalledSource>> = sourceManager.observeSources()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val repositories: StateFlow<List<SourceRepositoryView>> = sourceManager.observeSourceRepositories()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val primaryMovieSourceId: StateFlow<String> = preferencesRepository.primaryMovieSourceId
@@ -86,8 +96,112 @@ class ResourcesViewModel(
         }
     }
 
+    fun addRepositoryUrl(url: String, onSuccess: () -> Unit = {}) {
+        val trimmed = url.trim()
+        if (trimmed.isBlank()) return
+
+        _uiState.value = _uiState.value.copy(isAdding = true, repoError = null, addError = null)
+        viewModelScope.launch {
+            sourceManager.addSourceRepository(trimmed).fold(
+                onSuccess = {
+                    _uiState.value = _uiState.value.copy(isAdding = false, repoError = null)
+                    onSuccess()
+                },
+                onFailure = { err ->
+                    _uiState.value = _uiState.value.copy(
+                        isAdding = false,
+                        repoError = err.message ?: "Failed to add repository",
+                        addError = err.message ?: "Failed to add repository"
+                    )
+                }
+            )
+        }
+    }
+
+    fun refreshAllRepositories() {
+        if (_uiState.value.isRefreshingAllRepos) return
+        _uiState.value = _uiState.value.copy(isRefreshingAllRepos = true, repoError = null)
+        viewModelScope.launch {
+            sourceManager.refreshAllSourceRepositories(staleThresholdMs = 0L).onFailure { err ->
+                _uiState.value = _uiState.value.copy(repoError = err.message)
+            }
+            _uiState.value = _uiState.value.copy(isRefreshingAllRepos = false)
+        }
+    }
+
+    fun refreshRepository(repoUrl: String) {
+        if (repoUrl in _uiState.value.refreshingRepoUrls) return
+        _uiState.value = _uiState.value.copy(
+            refreshingRepoUrls = _uiState.value.refreshingRepoUrls + repoUrl,
+            repoError = null
+        )
+        viewModelScope.launch {
+            sourceManager.refreshSourceRepository(repoUrl).onFailure { err ->
+                _uiState.value = _uiState.value.copy(repoError = err.message)
+            }
+            _uiState.value = _uiState.value.copy(
+                refreshingRepoUrls = _uiState.value.refreshingRepoUrls - repoUrl
+            )
+        }
+    }
+
+    fun installOrUpdateCatalogSource(repoUrl: String, sourceId: String) {
+        val key = "$repoUrl::$sourceId"
+        if (key in _uiState.value.busyCatalogKeys) return
+        _uiState.value = _uiState.value.copy(
+            busyCatalogKeys = _uiState.value.busyCatalogKeys + key,
+            repoError = null
+        )
+        viewModelScope.launch {
+            sourceManager.installSourceFromRepo(repoUrl, sourceId).onFailure { err ->
+                _uiState.value = _uiState.value.copy(repoError = err.message)
+            }
+            _uiState.value = _uiState.value.copy(
+                busyCatalogKeys = _uiState.value.busyCatalogKeys - key
+            )
+        }
+    }
+
+    fun updateAllFromRepo(repoUrl: String) {
+        if (repoUrl in _uiState.value.updatingAllRepoUrls) return
+        _uiState.value = _uiState.value.copy(
+            updatingAllRepoUrls = _uiState.value.updatingAllRepoUrls + repoUrl,
+            repoError = null
+        )
+        viewModelScope.launch {
+            sourceManager.updateAllSourcesFromRepo(repoUrl).onFailure { err ->
+                _uiState.value = _uiState.value.copy(repoError = err.message)
+            }
+            _uiState.value = _uiState.value.copy(
+                updatingAllRepoUrls = _uiState.value.updatingAllRepoUrls - repoUrl
+            )
+        }
+    }
+
+    fun updateAllAcrossRepos() {
+        if (_uiState.value.isUpdatingAllAcrossRepos) return
+        val reposToUpdate = repositories.value.filter { it.updateCount > 0 }.map { it.repository.url }
+        if (reposToUpdate.isEmpty()) return
+
+        _uiState.value = _uiState.value.copy(isUpdatingAllAcrossRepos = true, repoError = null)
+        viewModelScope.launch {
+            for (repoUrl in reposToUpdate) {
+                sourceManager.updateAllSourcesFromRepo(repoUrl).onFailure { err ->
+                    _uiState.value = _uiState.value.copy(repoError = err.message)
+                }
+            }
+            _uiState.value = _uiState.value.copy(isUpdatingAllAcrossRepos = false)
+        }
+    }
+
+    fun removeRepository(repoUrl: String, removeInstalledSources: Boolean) {
+        viewModelScope.launch {
+            sourceManager.removeSourceRepository(repoUrl, removeInstalledSources)
+        }
+    }
+
     fun clearAddMessages() {
-        _uiState.value = _uiState.value.copy(addFeedback = null, addError = null)
+        _uiState.value = _uiState.value.copy(addFeedback = null, addError = null, repoError = null)
     }
 
     fun setSourceEnabled(id: String, enabled: Boolean) {

@@ -150,9 +150,36 @@
     <string name="resources_lan_pin">Pairing PIN: %1$s</string>
     <string name="resources_lan_pin_hint">Enter this PIN in AtrisStream Desktop to pair &amp; sync over Wi-Fi.</string>
     <string name="resources_lan_new_pin">New PIN</string>
+    <string name="resources_tab_installed">Installed (%1$d)</string>
+    <string name="resources_tab_repos">Repositories</string>
+    <string name="resources_tab_lan">LAN / Device Sync</string>
+    <string name="resources_updates_banner_title">%1$d source update(s) available</string>
+    <string name="resources_updates_banner_desc">New versions are ready from your subscribed source repositories.</string>
+    <string name="resources_update_all">Update All (%1$d)</string>
+    <string name="resources_updating">Updating…</string>
+    <string name="resources_update_action">Update</string>
+    <string name="resources_update_to_version">Update → v%1$s</string>
+    <string name="resources_install_action">Install</string>
+    <string name="resources_installing">Installing…</string>
+    <string name="resources_installed_badge">Installed</string>
+    <string name="resources_official_repo_add">Add Official Repo (AtrisStream-Sources)</string>
+    <string name="resources_official_repo_added">Official Repo Added (AtrisStream-Sources)</string>
+    <string name="resources_refresh_repos">Refresh All Repos</string>
+    <string name="resources_refresh_repo">Refresh</string>
+    <string name="resources_refreshing_repos">Refreshing…</string>
+    <string name="resources_remove_repo">Remove Repo</string>
+    <string name="resources_remove_repo_keep">Keep Sources</string>
+    <string name="resources_remove_repo_all">Remove With Sources</string>
+    <string name="resources_no_repos_title">No source repositories subscribed yet</string>
+    <string name="resources_no_repos_hint">Add the official AtrisStream-Sources community repository in one click above or enter a repo.json URL.</string>
+    <string name="resources_repo_last_synced">Last synced: %1$s</string>
+    <string name="resources_repo_never_synced">Never</string>
+    <string name="resources_nav_updates_badge">%1$d new</string>
 
     <!-- Settings & About -->
     <string name="settings_title">Settings</string>
+    <string name="settings_theme">Accent Theme</string>
+    <string name="settings_theme_desc">Choose the Obsidian accent palette and live V4 Prism icon colors.</string>
     <string name="settings_language">Language</string>
     <string name="settings_lang_system">System</string>
     <string name="settings_lang_en">English</string>

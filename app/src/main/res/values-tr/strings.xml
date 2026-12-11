@@ -150,9 +150,36 @@
     <string name="resources_lan_pin">Eşleştirme PIN: %1$s</string>
     <string name="resources_lan_pin_hint">Wi-Fi üzerinden eşleştirmek ve senkronize etmek için bu PIN\'i AtrisStream Desktop\'a girin.</string>
     <string name="resources_lan_new_pin">Yeni PIN</string>
+    <string name="resources_tab_installed">Yüklü (%1$d)</string>
+    <string name="resources_tab_repos">Depolar</string>
+    <string name="resources_tab_lan">LAN / Eşleştirme</string>
+    <string name="resources_updates_banner_title">%1$d kaynak güncellemesi mevcut</string>
+    <string name="resources_updates_banner_desc">Kayıtlı kaynak depolarınızda yeni sürümler bulundu.</string>
+    <string name="resources_update_all">Tümünü Güncelle (%1$d)</string>
+    <string name="resources_updating">Güncelleniyor…</string>
+    <string name="resources_update_action">Güncelle</string>
+    <string name="resources_update_to_version">Güncelle → v%1$s</string>
+    <string name="resources_install_action">Kur</string>
+    <string name="resources_installing">Kuruluyor…</string>
+    <string name="resources_installed_badge">Yüklü</string>
+    <string name="resources_official_repo_add">Resmi Depoyu Ekle (AtrisStream-Sources)</string>
+    <string name="resources_official_repo_added">Resmi Depo Eklendi (AtrisStream-Sources)</string>
+    <string name="resources_refresh_repos">Tüm Repoları Yenile</string>
+    <string name="resources_refresh_repo">Yenile</string>
+    <string name="resources_refreshing_repos">Yenileniyor…</string>
+    <string name="resources_remove_repo">Depoyu Kaldır</string>
+    <string name="resources_remove_repo_keep">Kaynakları Koru</string>
+    <string name="resources_remove_repo_all">Kaynaklarla Kaldır</string>
+    <string name="resources_no_repos_title">Henüz eklenmiş kaynak deposu yok</string>
+    <string name="resources_no_repos_hint">Yukarıdan tek tıkla resmi AtrisStream-Sources topluluk deposunu ekleyin veya özel bir repo.json adresi girin.</string>
+    <string name="resources_repo_last_synced">Son senkronizasyon: %1$s</string>
+    <string name="resources_repo_never_synced">Henüz yok</string>
+    <string name="resources_nav_updates_badge">%1$d yeni</string>
 
     <!-- Settings & About -->
     <string name="settings_title">Ayarlar</string>
+    <string name="settings_theme">Vurgu Teması</string>
+    <string name="settings_theme_desc">Obsidian vurgu paletini ve V4 Prism ikon renklerini seçin.</string>
     <string name="settings_language">Dil</string>
     <string name="settings_lang_system">Sistem</string>
     <string name="settings_lang_en">English</string>

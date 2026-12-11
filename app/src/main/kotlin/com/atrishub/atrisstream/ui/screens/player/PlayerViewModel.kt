@@ -10,6 +10,7 @@ import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.core.model.PlayerLaunchArgs
 import com.atrishub.atrisstream.core.model.StreamResult
 import com.atrishub.atrisstream.core.model.SubtitleAppearance
+import com.atrishub.atrisstream.core.model.SubtitleTrack
 import com.atrishub.atrisstream.core.model.WatchProgress
 import com.atrishub.atrisstream.core.model.WatchProgressPolicy
 import com.atrishub.atrisstream.core.sourceengine.SourceManager
@@ -23,13 +24,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class PlayerUiState(
     val launchArgs: PlayerLaunchArgs,
     val streamResult: StreamResult? = null,
     val isLoading: Boolean = true,
     val error: String? = null,
-    val hasNextEpisode: Boolean = false
+    val hasNextEpisode: Boolean = false,
+    val isSearchingSubtitles: Boolean = false,
+    val externalSubtitles: List<SubtitleTrack> = emptyList(),
+    val subtitleSearchLang: String = "tr"
 )
 
 class PlayerViewModel(
@@ -65,6 +70,46 @@ class PlayerViewModel(
     fun updateSubtitleAppearance(appearance: SubtitleAppearance) {
         viewModelScope.launch {
             preferencesRepository.setSubtitleAppearance(appearance)
+        }
+    }
+
+    fun rememberSubtitleLang(lang: String) {
+        val clean = lang.trim().lowercase()
+        if (clean.isEmpty() || clean == "und") return
+        viewModelScope.launch {
+            preferencesRepository.setPreferredSubtitleLang(clean)
+        }
+    }
+
+    fun searchExternalSubtitles(lang: String = _uiState.value.subtitleSearchLang) {
+        val args = _uiState.value.launchArgs
+        val baseTitle = args.title.substringBefore(" • S").trim().ifEmpty { args.title }
+        _uiState.value = _uiState.value.copy(
+            isSearchingSubtitles = true,
+            subtitleSearchLang = lang
+        )
+        viewModelScope.launch {
+            val found = runCatching {
+                val canonical = repository.findCanonicalId(args.sourceId, args.mediaId)?.let { cid ->
+                    repository.getAllCanonicalMedia().firstOrNull { it.canonicalId == cid }
+                }
+                val watchlistItem = repository.getWatchlistItem(args.sourceId, args.mediaId)
+                val extIds = canonical?.externalIds ?: watchlistItem?.externalIds
+                sourceManager.searchExternalSubtitles(
+                    title = baseTitle,
+                    mediaType = args.type,
+                    season = args.seasonNumber,
+                    episode = args.episodeNumber,
+                    anilistId = extIds?.anilistId,
+                    imdbId = extIds?.imdbId,
+                    lang = lang
+                )
+            }.getOrDefault(emptyList())
+
+            _uiState.value = _uiState.value.copy(
+                isSearchingSubtitles = false,
+                externalSubtitles = found
+            )
         }
     }
 
@@ -148,15 +193,19 @@ class PlayerViewModel(
                 val hasNext = episodeNum != null &&
                     seasonEpisodes.any { it.isReleased && it.episodeNumber > episodeNum }
 
-                val result = provider.getStreams(
+                val rawResult = provider.getStreams(
                     mediaId = args.mediaId,
                     type = args.type,
                     season = args.seasonNumber,
                     episode = args.episodeNumber
                 )
-                if (result.streams.isEmpty()) {
+                if (rawResult.streams.isEmpty()) {
                     error("No playable streams returned by source.")
                 }
+                val sniffedStreams = withContext(Dispatchers.IO) {
+                    rawResult.streams.map { sourceManager.sniffDisguisedHlsStream(it) }
+                }
+                val result = rawResult.copy(streams = sniffedStreams)
                 result to hasNext
             }.onSuccess { (result, hasNext) ->
                 _uiState.value = _uiState.value.copy(

@@ -2,6 +2,7 @@ package com.atrishub.atrisstream.core.network
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Cache
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -10,7 +11,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.logging.HttpLoggingInterceptor
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import java.io.File
 import java.io.IOException
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -29,11 +32,18 @@ data class HttpResponseData(
  */
 open class AtrisNetworkClient(
     val cookieJar: SessionCookieJar = SessionCookieJar(),
-    enableLogging: Boolean = false
+    enableLogging: Boolean = false,
+    cacheDir: File? = null,
+    cacheSizeBytes: Long = 12L * 1024 * 1024
 ) {
 
     val baseClient: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(cookieJar)
+        .apply {
+            if (cacheDir != null && cacheSizeBytes > 0L) {
+                cache(Cache(cacheDir, cacheSizeBytes))
+            }
+        }
         .connectTimeout(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .readTimeout(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .writeTimeout(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -129,6 +139,13 @@ open class AtrisNetworkClient(
         }
     }
 
+    private val headerClientCache = Collections.synchronizedMap(
+        object : LinkedHashMap<Map<String, String>, OkHttpClient>(8, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Map<String, String>, OkHttpClient>?): Boolean =
+                size > 8
+        }
+    )
+
     /**
      * Returns an [OkHttpClient] sharing [cookieJar] and base configuration,
      * merging [headers] onto each request without overriding already-set custom headers.
@@ -137,7 +154,8 @@ open class AtrisNetworkClient(
         if (headers.isEmpty()) {
             return baseClient
         }
-        return baseClient.newBuilder()
+        headerClientCache[headers]?.let { return it }
+        val derived = baseClient.newBuilder()
             .addInterceptor { chain ->
                 val original = chain.request()
                 val builder = original.newBuilder()
@@ -149,6 +167,8 @@ open class AtrisNetworkClient(
                 chain.proceed(builder.build())
             }
             .build()
+        headerClientCache[headers.toMap()] = derived
+        return derived
     }
 
     private fun executeResponse(request: Request): HttpResponseData {

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -26,7 +27,6 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tv
@@ -41,7 +41,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
@@ -51,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.atrishub.atrisstream.R
 import com.atrishub.atrisstream.ui.theme.AtrisColors
+import com.atrishub.atrisstream.ui.theme.AtrisStreamLogo
 
 data class NavDestination(
     val route: String,
@@ -75,13 +75,15 @@ val topLevelDestinations = listOf(
 @Composable
 fun TvNavigationRail(
     currentRoute: String?,
+    sourceUpdateCount: Int = 0,
+    onExpandedChange: (Boolean) -> Unit = {},
     onNavigate: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var isRailFocused by remember { mutableStateOf(false) }
     val railWidth by animateDpAsState(
-        targetValue = if (isRailFocused) 216.dp else 72.dp,
-        animationSpec = tween(durationMillis = 180),
+        targetValue = if (isRailFocused) 224.dp else 72.dp,
+        animationSpec = tween(durationMillis = 160),
         label = "railWidth"
     )
 
@@ -89,8 +91,11 @@ fun TvNavigationRail(
         modifier = modifier
             .fillMaxHeight()
             .width(railWidth)
-            .background(AtrisColors.RailSurface)
-            .onFocusChanged { isRailFocused = it.hasFocus }
+            .background(AtrisColors.RailSurface.copy(alpha = if (isRailFocused) 0.96f else 1f))
+            .onFocusChanged {
+                isRailFocused = it.hasFocus
+                onExpandedChange(it.hasFocus)
+            }
     ) {
         Column(
             modifier = Modifier
@@ -99,37 +104,23 @@ fun TvNavigationRail(
                 .padding(vertical = 20.dp, horizontal = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Brand emblem
+            // Brand emblem (V4 Prism Motion)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(AtrisColors.AccentCyan, Color(0xFF0284C7))
-                            )
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        tint = AtrisColors.PrimaryCtaInk,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
+                AtrisStreamLogo(
+                    showTile = true,
+                    modifier = Modifier.size(38.dp)
+                )
                 if (isRailFocused) {
                     Text(
                         text = "AtrisStream",
                         color = AtrisColors.TextPrimary,
-                        fontSize = 17.sp,
+                        fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Clip
@@ -141,10 +132,12 @@ fun TvNavigationRail(
 
             topLevelDestinations.forEach { dest ->
                 val selected = currentRoute == dest.route
+                val badgeCount = if (dest.route == Screen.Resources.route) sourceUpdateCount else 0
                 RailItem(
                     destination = dest,
                     selected = selected,
                     expanded = isRailFocused,
+                    badgeCount = badgeCount,
                     onClick = { onNavigate(dest.route) }
                 )
             }
@@ -165,14 +158,18 @@ private fun RailItem(
     destination: NavDestination,
     selected: Boolean,
     expanded: Boolean,
+    badgeCount: Int = 0,
     onClick: () -> Unit
 ) {
     var itemFocused by remember { mutableStateOf(false) }
+    val hasBadge = badgeCount > 0
+    val badgeText = if (badgeCount > 9) "9+" else badgeCount.toString()
 
     val bgColor by animateColorAsState(
         targetValue = when {
             itemFocused -> AtrisColors.ActiveControl
             selected -> AtrisColors.ElevatedCard
+            hasBadge -> AtrisColors.Warning.copy(alpha = 0.10f)
             else -> Color.Transparent
         },
         label = "railItemBg"
@@ -181,6 +178,7 @@ private fun RailItem(
     val contentColor = when {
         itemFocused -> AtrisColors.AccentCyan
         selected -> AtrisColors.TextPrimary
+        hasBadge -> AtrisColors.Warning
         else -> AtrisColors.TextSecondary
     }
 
@@ -193,6 +191,7 @@ private fun RailItem(
             .then(
                 when {
                     itemFocused -> Modifier.border(1.5.dp, AtrisColors.AccentCyan, RoundedCornerShape(10.dp))
+                    hasBadge && !selected -> Modifier.border(1.dp, AtrisColors.Warning.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
                     selected -> Modifier.border(1.dp, AtrisColors.CardBorder, RoundedCornerShape(10.dp))
                     else -> Modifier
                 }
@@ -204,21 +203,58 @@ private fun RailItem(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Icon(
-            imageVector = destination.icon,
-            contentDescription = stringResource(destination.labelRes),
-            tint = contentColor,
-            modifier = Modifier.size(22.dp)
-        )
+        Box(modifier = Modifier.size(26.dp), contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = destination.icon,
+                contentDescription = stringResource(destination.labelRes),
+                tint = contentColor,
+                modifier = Modifier.size(22.dp)
+            )
+            if (!expanded && hasBadge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .clip(CircleShape)
+                        .background(AtrisColors.Warning)
+                        .border(1.5.dp, AtrisColors.RailSurface, CircleShape)
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = badgeText,
+                        color = AtrisColors.PrimaryCtaInk,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+        }
         if (expanded) {
             Text(
                 text = stringResource(destination.labelRes),
                 color = contentColor,
                 fontSize = 14.sp,
-                fontWeight = if (selected || itemFocused) FontWeight.SemiBold else FontWeight.Medium,
+                fontWeight = if (selected || itemFocused || hasBadge) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
+            if (hasBadge) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(AtrisColors.Warning)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = badgeText,
+                        color = AtrisColors.PrimaryCtaInk,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
         }
     }
 }

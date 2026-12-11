@@ -99,7 +99,20 @@ class DetailsViewModel(
                     .associateBy { (it.seasonNumber ?: -1) to (it.episodeNumber ?: -1) }
                 Triple(details, latestProgress, episodeProgressMap) to (sourceMeta?.name ?: provider.manifest.name)
             }.onSuccess { (triple, resolvedSourceName) ->
-                val (details, latestProgress, episodeProgressMap) = triple
+                val (rawDetails, latestProgress, episodeProgressMap) = triple
+                val isEpisodic = rawDetails.type == MediaType.TV || rawDetails.type == MediaType.ANIME
+                val details = if (isEpisodic && rawDetails.seasons.isEmpty()) {
+                    rawDetails.copy(
+                        seasons = listOf(
+                            com.atrishub.atrisstream.core.model.Season(
+                                seasonNumber = 1,
+                                name = "Season 1"
+                            )
+                        )
+                    )
+                } else {
+                    rawDetails
+                }
                 val targetSeason = latestProgress?.seasonNumber?.let { s ->
                     details.seasons.firstOrNull { it.seasonNumber == s }
                 } ?: details.seasons.firstOrNull()
@@ -119,9 +132,7 @@ class DetailsViewModel(
 
                 if (details.sourceId == SourceManager.PENDING_SCHEDULE_SOURCE_ID) {
                     openSourceSwitcher()
-                } else if ((details.type == MediaType.TV || details.type == MediaType.ANIME) &&
-                    initialEpisodes.isEmpty() && details.seasons.isNotEmpty()
-                ) {
+                } else if (isEpisodic && initialEpisodes.isEmpty()) {
                     loadEpisodesForSeason(initialSeasonNum)
                 }
             }.onFailure { throwable ->

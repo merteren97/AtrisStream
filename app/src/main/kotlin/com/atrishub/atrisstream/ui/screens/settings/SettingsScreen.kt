@@ -4,6 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,9 +16,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -37,7 +43,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -45,8 +54,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.atrishub.atrisstream.R
+import com.atrishub.atrisstream.core.model.AtrisAccentSpec
+import com.atrishub.atrisstream.core.model.AtrisAccentThemes
 import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.ui.theme.AtrisColors
+import com.atrishub.atrisstream.ui.theme.AtrisStreamLogo
 import com.atrishub.atrisstream.ui.theme.TvFilterChip
 import com.atrishub.atrisstream.ui.theme.TvFocusButton
 import com.atrishub.atrisstream.update.UpdateUiState
@@ -70,7 +82,9 @@ private val bgOpacityOptions = listOf(
 @Composable
 fun SettingsScreen(viewModel: SettingsViewModel) {
     val context = LocalContext.current
+    val isTurkish = LocalConfiguration.current.locales[0]?.language == "tr"
     val language by viewModel.appLanguage.collectAsState()
+    val accentTheme by viewModel.accentTheme.collectAsState()
     val quality by viewModel.preferredQuality.collectAsState()
     val subtitleLang by viewModel.preferredSubtitleLang.collectAsState()
     val appearance by viewModel.subtitleAppearance.collectAsState()
@@ -90,7 +104,7 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
         modifier = Modifier
             .fillMaxSize()
             .background(AtrisColors.Background),
-        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 24.dp),
+        contentPadding = PaddingValues(horizontal = 44.dp, vertical = 28.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         item(key = "header") {
@@ -98,6 +112,32 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
                 text = stringResource(R.string.settings_title),
                 style = MaterialTheme.typography.headlineMedium
             )
+        }
+
+        // Dynamic Accent Theme Picker (6 V4 Prism Themes)
+        item(key = "accent_themes") {
+            SettingsCard(title = stringResource(R.string.settings_theme)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_theme_desc),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AtrisColors.TextSecondary
+                    )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                    ) {
+                        items(AtrisAccentThemes.ALL, key = { it.id }) { spec ->
+                            AccentThemeTile(
+                                spec = spec,
+                                isTurkish = isTurkish,
+                                selected = accentTheme == spec.id,
+                                onClick = { viewModel.setAccentTheme(spec.id) }
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         // Primary Sources
@@ -220,8 +260,11 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
         // Preferred Quality
         item(key = "quality") {
             SettingsCard(title = stringResource(R.string.settings_quality)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    qualityOptions.forEach { option ->
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp)
+                ) {
+                    items(qualityOptions, key = { it }) { option ->
                         TvFilterChip(
                             label = option,
                             selected = quality == option,
@@ -235,8 +278,11 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
         // Preferred Subtitle Language
         item(key = "sub_lang") {
             SettingsCard(title = stringResource(R.string.settings_subtitle_lang)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    subtitleLangOptions.forEach { code ->
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp)
+                ) {
+                    items(subtitleLangOptions, key = { it }) { code ->
                         val label = when (code) {
                             "tr" -> "Türkçe (tr)"
                             "en" -> "English (en)"
@@ -286,8 +332,11 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
                         style = MaterialTheme.typography.labelLarge,
                         color = AtrisColors.TextSecondary
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        fontSizes.forEach { size ->
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) {
+                        items(fontSizes, key = { it }) { size ->
                             TvFilterChip(
                                 label = "${size.toInt()}sp",
                                 selected = appearance.fontSizeSp == size,
@@ -301,8 +350,11 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
                         style = MaterialTheme.typography.labelLarge,
                         color = AtrisColors.TextSecondary
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        textColorOptions.forEach { (label, argb) ->
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) {
+                        items(textColorOptions, key = { it.first }) { (label, argb) ->
                             TvFilterChip(
                                 label = label,
                                 selected = appearance.textColorArgb == argb,
@@ -316,8 +368,11 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
                         style = MaterialTheme.typography.labelLarge,
                         color = AtrisColors.TextSecondary
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        bgOpacityOptions.forEach { (label, argb) ->
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) {
+                        items(bgOpacityOptions, key = { it.first }) { (label, argb) ->
                             TvFilterChip(
                                 label = label,
                                 selected = appearance.backgroundColorArgb == argb,
@@ -597,11 +652,26 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
             val siteUrl = stringResource(R.string.about_url)
             SettingsCard(title = stringResource(R.string.about_title)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = stringResource(R.string.about_version, viewModel.currentVersion),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = AtrisColors.AccentCyan
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        AtrisStreamLogo(
+                            showTile = true,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "AtrisStream",
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                            Text(
+                                text = stringResource(R.string.about_version, viewModel.currentVersion),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = AtrisColors.AccentCyan
+                            )
+                        }
+                    }
                     Text(
                         text = stringResource(R.string.about_description),
                         style = MaterialTheme.typography.bodyMedium
@@ -646,6 +716,88 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AccentThemeTile(
+    spec: AtrisAccentSpec,
+    isTurkish: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    val primary = Color(spec.primaryArgb.toInt())
+    val secondary = Color(spec.secondaryArgb.toInt())
+
+    Row(
+        modifier = Modifier
+            .width(220.dp)
+            .scale(if (focused) 1.04f else 1.0f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                when {
+                    focused -> AtrisColors.ActiveControl
+                    selected -> primary.copy(alpha = 0.14f)
+                    else -> AtrisColors.ElevatedCard
+                }
+            )
+            .border(
+                width = if (focused || selected) 2.dp else 1.dp,
+                color = when {
+                    focused -> primary
+                    selected -> primary.copy(alpha = 0.72f)
+                    else -> AtrisColors.CardBorder
+                },
+                shape = RoundedCornerShape(14.dp)
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .focusable()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        AtrisStreamLogo(
+            accent = spec,
+            showTile = true,
+            modifier = Modifier.size(38.dp)
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = if (isTurkish) spec.nameTr else spec.nameEn,
+                    color = AtrisColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(secondary)
+                )
+            }
+            Text(
+                text = if (isTurkish) spec.descTr else spec.descEn,
+                color = AtrisColors.TextSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

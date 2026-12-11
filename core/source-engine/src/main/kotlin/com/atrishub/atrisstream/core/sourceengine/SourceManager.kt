@@ -32,12 +32,14 @@ import com.atrishub.atrisstream.core.sourceengine.driver.JsonManifestProvider
 import com.atrishub.atrisstream.core.sourceengine.movy.MovyProvider
 import com.atrishub.atrisstream.core.sourceengine.reanime.ReAnimeProvider
 import com.atrishub.atrisstream.core.sourceengine.schedule.AnimeScheduleService
+import com.atrishub.atrisstream.core.sourceengine.subtitles.ExternalSubtitleSearch
 import com.atrishub.atrisstream.core.sourceengine.schedule.TitleMatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -63,7 +65,9 @@ class SourceManager(
 ) {
     private data class CachedProvider(
         val configKey: String,
-        val provider: MediaProvider
+        val provider: MediaProvider,
+        val isJsPlugin: Boolean = false,
+        @Volatile var lastUsedAtMs: Long = System.currentTimeMillis()
     )
 
     private val providerCache = ConcurrentHashMap<String, CachedProvider>()
@@ -117,6 +121,17 @@ class SourceManager(
     }
 
     fun observeSources(): Flow<List<InstalledSource>> = repository.observeAllSources()
+
+    fun observeSourceRepositories(): Flow<List<SourceRepositoryView>> =
+        combine(
+            repository.observeSourceRepositoriesWithCache(),
+            repository.observeAllSources()
+        ) { repos, sources ->
+            val installedMap = sources.associateBy { it.id }
+            repos.map { (repo, cachedJson) ->
+                buildRepositoryView(repo, cachedJson, installedMap)
+            }
+        }
 
     fun observeEnabledProviders(): Flow<List<MediaProvider>> =
         repository.observeEnabledSources().map { sources ->
@@ -257,6 +272,58 @@ class SourceManager(
         year = year,
         externalIds = externalIds
     )
+
+    suspend fun searchExternalSubtitles(
+        title: String,
+        mediaType: MediaType,
+        season: Int? = null,
+        episode: Int? = null,
+        anilistId: Long? = null,
+        imdbId: String? = null,
+        lang: String = "tr"
+    ): List<com.atrishub.atrisstream.core.model.SubtitleTrack> =
+        ExternalSubtitleSearch.search(
+            networkClient = networkClient,
+            title = title,
+            mediaType = mediaType,
+            season = season,
+            episode = episode,
+            anilistId = anilistId,
+            imdbId = imdbId,
+            lang = lang
+        )
+
+    fun sniffDisguisedHlsStream(stream: com.atrishub.atrisstream.core.model.StreamSource): com.atrishub.atrisstream.core.model.StreamSource {
+        if (stream.format != com.atrishub.atrisstream.core.model.StreamFormat.UNKNOWN) return stream
+        val cleanPath = stream.url.substringBefore('?').substringBefore('#').lowercase()
+        if (cleanPath.endsWith(".m3u8") || cleanPath.endsWith(".mpd") || cleanPath.endsWith(".mp4") || cleanPath.endsWith(".mkv")) {
+            return stream
+        }
+        val cleanUrl = stream.url.trim()
+        if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) return stream
+        return runCatching {
+            val reqBuilder = okhttp3.Request.Builder()
+                .url(cleanUrl)
+                .header("Range", "bytes=0-255")
+            for ((k, v) in stream.headers) {
+                if (!k.equals("X-Atris-Playlist-Xor-Key", ignoreCase = true)) {
+                    reqBuilder.header(k, v)
+                }
+            }
+            networkClient.baseClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                if (contentType.contains("mpegurl") || contentType.contains("m3u8")) {
+                    return@use stream.copy(format = com.atrishub.atrisstream.core.model.StreamFormat.HLS)
+                }
+                val preview = resp.peekBody(256).string().trimStart()
+                if (preview.startsWith("#EXTM3U")) {
+                    stream.copy(format = com.atrishub.atrisstream.core.model.StreamFormat.HLS)
+                } else {
+                    stream
+                }
+            }
+        }.getOrDefault(stream)
+    }
 
     suspend fun getSeasonalAnime(
         season: AnimeSeason,
@@ -749,6 +816,25 @@ class SourceManager(
         buildRepositoryView(repo, cachedToUse, installedMap)
     }
 
+    suspend fun refreshAllSourceRepositories(
+        staleThresholdMs: Long = 0L
+    ): Result<List<SourceRepositoryView>> = runCatching {
+        val now = System.currentTimeMillis()
+        val repos = repository.getSourceRepositories()
+        repos.map { repo ->
+            val isFresh = staleThresholdMs > 0L &&
+                repo.lastSyncedAt > 0L &&
+                (now - repo.lastSyncedAt) < staleThresholdMs
+            if (isFresh) {
+                val cached = repository.getSourceRepositoryByUrl(repo.url)?.second
+                val installedMap = repository.getAllSources().associateBy { it.id }
+                buildRepositoryView(repo, cached, installedMap)
+            } else {
+                refreshSourceRepository(repo.url).getOrThrow()
+            }
+        }
+    }
+
     suspend fun removeSourceRepository(url: String, removeInstalledSources: Boolean = false): Boolean {
         val trimmed = url.trim()
         if (removeInstalledSources) {
@@ -914,10 +1000,14 @@ class SourceManager(
     private fun buildProvider(source: InstalledSource): MediaProvider? {
         val key = "${source.driverType}:${source.version}:${source.rawConfig.orEmpty()}"
         providerCache[source.id]?.let { cached ->
-            if (cached.configKey == key) return cached.provider
+            if (cached.configKey == key) {
+                cached.lastUsedAtMs = System.currentTimeMillis()
+                return cached.provider
+            }
             (cached.provider as? Closeable)?.close()
         }
 
+        val isJs = source.driverType == SourceDriverType.JS_PLUGIN
         val created: MediaProvider? = when (source.driverType) {
             SourceDriverType.BUILTIN -> createBuiltInProvider(source.id)
             SourceDriverType.JSON_MANIFEST -> {
@@ -941,9 +1031,30 @@ class SourceManager(
         }
 
         if (created != null) {
-            providerCache[source.id] = CachedProvider(key, created)
+            providerCache[source.id] = CachedProvider(
+                configKey = key,
+                provider = created,
+                isJsPlugin = isJs,
+                lastUsedAtMs = System.currentTimeMillis()
+            )
+            if (isJs) {
+                evictExcessJsProviders(keepId = source.id)
+            }
         }
         return created
+    }
+
+    private fun evictExcessJsProviders(keepId: String) {
+        val jsEntries = providerCache.entries
+            .filter { it.value.isJsPlugin && it.key != keepId }
+            .sortedBy { it.value.lastUsedAtMs }
+        val excessCount = (jsEntries.size + 1) - MAX_CACHED_JS_PROVIDERS
+        if (excessCount <= 0) return
+        for (entry in jsEntries.take(excessCount)) {
+            if (providerCache.remove(entry.key, entry.value)) {
+                runCatching { (entry.value.provider as? Closeable)?.close() }
+            }
+        }
     }
 
     private fun createBuiltInProvider(sourceId: String): MediaProvider? = when (sourceId) {
@@ -992,6 +1103,7 @@ class SourceManager(
         const val PENDING_SCHEDULE_SOURCE_ID = "schedule_pending"
         const val MAX_REPO_INDEX_BYTES = 2 * 1024 * 1024
         const val MAX_PLUGIN_BYTES = 512 * 1024
+        private const val MAX_CACHED_JS_PROVIDERS = 3
 
         private val json = Json {
             ignoreUnknownKeys = true

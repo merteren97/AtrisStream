@@ -213,7 +213,7 @@ fun TvPosterCard(
                     Text(
                         text = topBadge,
                         color = badgeColor,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -285,6 +285,7 @@ fun TvFocusButton(
     val containerColor by animateColorAsState(
         targetValue = when {
             !enabled -> AtrisColors.Surface.copy(alpha = 0.55f)
+            isPrimary && isFocused -> AtrisColors.AccentCyan
             isPrimary -> AtrisColors.PrimaryCtaFill
             isFocused -> AtrisColors.ActiveControl
             isSaved -> AtrisColors.SavedEmeraldBg
@@ -304,6 +305,7 @@ fun TvFocusButton(
     val borderColor by animateColorAsState(
         targetValue = when {
             !enabled -> AtrisColors.CardBorder
+            isPrimary && isFocused -> Color.White
             isFocused -> AtrisColors.AccentCyan
             isPrimary -> AtrisColors.PrimaryCtaFill
             isSaved -> AtrisColors.SavedEmeraldBorder
@@ -423,7 +425,7 @@ fun TvFilterChip(
             Text(
                 text = label,
                 color = textColor,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
                 fontWeight = if (selected || isFocused) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1
             )
@@ -524,11 +526,11 @@ fun TvSectionRow(
         Text(
             text = title,
             style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.padding(horizontal = 24.dp)
+            modifier = Modifier.padding(horizontal = 40.dp)
         )
 
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 24.dp),
+            contentPadding = PaddingValues(horizontal = 40.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             items(
@@ -554,7 +556,7 @@ fun TvLoadingSkeletonRow(modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = 40.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(

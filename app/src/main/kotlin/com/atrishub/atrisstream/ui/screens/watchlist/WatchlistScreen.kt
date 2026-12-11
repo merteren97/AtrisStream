@@ -71,7 +71,7 @@ fun WatchlistScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(AtrisColors.Background)
-            .padding(horizontal = 24.dp, vertical = 20.dp),
+            .padding(horizontal = 40.dp, vertical = 26.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Row(

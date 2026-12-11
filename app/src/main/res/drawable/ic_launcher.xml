@@ -2,40 +2,92 @@
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-
-    <path
-        android:fillColor="#0B0E14"
-        android:pathData="M18,0 L90,0 C100,0 108,8 108,18 L108,90 C108,100 100,108 90,108 L18,108 C8,108 0,100 0,90 L0,18 C0,8 8,0 18,0 Z" />
-
-    <path
-        android:fillAlpha="0.16"
-        android:fillColor="#38BDF8"
-        android:pathData="M54,54 m-34,0 a34,34 0 1,0 68,0 a34,34 0 1,0 -68,0" />
-
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M54,22 A32,32 0 1,1 53.9,22 Z"
-        android:strokeWidth="3.5"
-        android:strokeColor="#38BDF8" />
-
-    <path android:pathData="M44,36 L74,54 L44,72 Z">
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <!-- Rounded Obsidian Tile (API < 26 fallback) -->
+    <path android:pathData="M224,0 L800,0 C923.7,0 1024,100.3 1024,224 L1024,800 C1024,923.7 923.7,1024 800,1024 L224,1024 C100.3,1024 0,923.7 0,800 L0,224 C0,100.3 100.3,0 224,0 Z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="74"
-                android:endY="72"
-                android:startX="44"
-                android:startY="36"
-                android:type="linear">
+                android:centerX="286.72"
+                android:centerY="225.28"
+                android:gradientRadius="839.68"
+                android:type="radial">
                 <item
-                    android:color="#38BDF8"
+                    android:color="#FF161F33"
                     android:offset="0.0" />
                 <item
-                    android:color="#818CF8"
+                    android:color="#FF0A0D14"
+                    android:offset="0.68" />
+                <item
+                    android:color="#FF05070C"
                     android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
+    <group
+        android:translateX="178"
+        android:translateY="206"
+        android:scaleX="0.90"
+        android:scaleY="0.90">
+        <group
+            android:translateX="-394"
+            android:translateY="-1205">
+            <group
+                android:translateX="0"
+                android:translateY="1559"
+                android:scaleX="0.1"
+                android:scaleY="-0.1">
+                <path android:pathData="M8730,2659 l0,-675 -38,-57 c-21,-31 -56,-86 -77,-122 -40,-68 -48,-81 -192,-305 -49,-77 -109,-173 -132,-213 -24,-41 -84,-136 -134,-212 -51,-76 -119,-182 -152,-235 -33,-53 -90,-143 -126,-199 -37,-57 -85,-134 -108,-172 -23,-38 -70,-113 -104,-166 -34,-53 -113,-177 -176,-275 -113,-177 -193,-303 -265,-418 -21,-33 -91,-143 -155,-245 -167,-263 -337,-533 -495,-786 -28,-43 -89,-140 -137,-214 -47,-75 -96,-155 -108,-178 -12,-23 -30,-48 -41,-54 -11,-7 -20,-17 -20,-23 0,-5 -30,-57 -66,-115 -37,-58 -105,-168 -152,-245 -47,-77 -111,-178 -142,-225 -32,-47 -88,-134 -125,-195 -38,-60 -102,-160 -142,-222 -65,-99 -78,-113 -107,-119 -47,-8 -1383,-1 -1392,8 -4,4 4,25 18,45 14,21 60,94 102,163 43,69 87,139 98,155 11,17 71,113 134,215 62,102 145,235 184,295 181,282 326,511 401,635 46,74 124,198 174,275 50,77 115,181 145,230 29,50 83,135 120,190 58,88 174,273 254,405 15,25 59,95 99,156 40,60 86,131 102,158 112,177 363,572 431,678 35,54 71,112 80,130 9,18 67,110 129,203 157,239 210,328 197,333 -6,2 -48,26 -94,54 -46,28 -126,75 -178,103 -235,129 -301,166 -395,220 -155,91 -222,128 -330,184 -55,29 -101,54 -104,57 -2,2 43,26 100,53 57,27 216,103 353,170 137,66 250,121 252,121 2,0 108,51 236,114 128,62 361,175 518,251 440,212 959,464 1235,599 277,136 295,144 313,145 9,1 12,-140 12,-675z">
+                    <aapt:attr name="android:fillColor">
+                        <gradient
+                            android:endX="8742"
+                            android:endY="-1082"
+                            android:startX="3940"
+                            android:startY="3334"
+                            android:type="linear">
+                            <item
+                                android:color="#FFFFFFFF"
+                                android:offset="0.0" />
+                            <item
+                                android:color="#FFDCE8F8"
+                                android:offset="1.0" />
+                        </gradient>
+                    </aapt:attr>
+                </path>
+            </group>
+            <path
+                android:fillAlpha="0.54"
+                android:fillColor="#5865F2"
+                android:pathData="M846,1538 C846,1516 870,1502 889,1513 L1106,1638 C1125,1649 1125,1677 1106,1688 L889,1813 C870,1824 846,1810 846,1788 Z" />
+            <path android:pathData="M760,1582 C760,1560 784,1546 803,1557 L1020,1682 C1039,1693 1039,1721 1020,1732 L803,1857 C784,1868 760,1854 760,1832 Z">
+                <aapt:attr name="android:fillColor">
+                    <gradient
+                        android:endX="1034"
+                        android:endY="1862"
+                        android:startX="760"
+                        android:startY="1552"
+                        android:type="linear">
+                        <item
+                            android:color="#FF7DD3FC"
+                            android:offset="0.0" />
+                        <item
+                            android:color="#FF38BDF8"
+                            android:offset="0.5" />
+                        <item
+                            android:color="#FF4F46E5"
+                            android:offset="1.0" />
+                    </gradient>
+                </aapt:attr>
+            </path>
+            <path
+                android:fillColor="#00000000"
+                android:pathData="M808,1634 L934,1707 L808,1780"
+                android:strokeAlpha="0.48"
+                android:strokeColor="#FFFFFFFF"
+                android:strokeLineCap="round"
+                android:strokeLineJoin="round"
+                android:strokeWidth="22" />
+        </group>
+    </group>
 </vector>

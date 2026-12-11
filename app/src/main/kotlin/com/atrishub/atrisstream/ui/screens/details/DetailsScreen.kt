@@ -38,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +48,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -285,6 +288,12 @@ private fun DetailsContent(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val playCtaFocus = remember { FocusRequester() }
+
+    LaunchedEffect(details.id) {
+        runCatching { playCtaFocus.requestFocus() }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         // Full-bleed backdrop
         val backdrop = details.backdropUrl ?: details.posterUrl
@@ -323,7 +332,7 @@ private fun DetailsContent(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp),
+            contentPadding = PaddingValues(horizontal = 44.dp, vertical = 28.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             item(key = "top_back") {
@@ -433,6 +442,7 @@ private fun DetailsContent(
                                 text = mainCta.label,
                                 icon = Icons.Default.PlayArrow,
                                 isPrimary = true,
+                                modifier = Modifier.focusRequester(playCtaFocus),
                                 onClick = onPlayMain
                             )
                             val partialLatest = state.latestProgress
@@ -585,7 +595,7 @@ private fun EpisodeRowCard(
                         val thumbRequest = remember(thumbUrl) {
                             ImageRequest.Builder(context)
                                 .data(thumbUrl)
-                                .size(400, 225)
+                                .size(224, 128)
                                 .precision(Precision.INEXACT)
                                 .build()
                         }
@@ -648,7 +658,7 @@ private fun EpisodeRowCard(
                                 Text(
                                     text = stringResource(R.string.details_episode_upcoming),
                                     color = AtrisColors.TextSecondary,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }

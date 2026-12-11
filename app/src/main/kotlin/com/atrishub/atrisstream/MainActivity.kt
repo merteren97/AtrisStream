@@ -37,12 +37,13 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val appLanguage by container.preferencesRepository.appLanguage.collectAsState(initial = "system")
+            val accentTheme by container.preferencesRepository.accentTheme.collectAsState(initial = "cyan")
             val localizedContext = remember(appLanguage, this) {
                 LocaleHelper.localizedContext(this, appLanguage)
             }
 
             CompositionLocalProvider(LocalContext provides localizedContext) {
-                AtrisStreamTheme {
+                AtrisStreamTheme(accentThemeId = accentTheme) {
                     AtrisApp(container = container)
                 }
             }

@@ -108,7 +108,7 @@ fun HomeScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 24.dp, end = 24.dp, top = 20.dp),
+                        .padding(start = 40.dp, end = 40.dp, top = 26.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -117,7 +117,10 @@ fun HomeScreen(
                         style = MaterialTheme.typography.labelLarge,
                         color = AtrisColors.TextSecondary
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) {
                         items(state.providers, key = { it.manifest.id }) { provider ->
                             TvFilterChip(
                                 label = provider.manifest.name,
@@ -168,7 +171,7 @@ fun HomeScreen(
                     onDetails = {
                         onOpenDetails(featured.sourceId, featured.id, featured.type)
                     },
-                    modifier = Modifier.padding(horizontal = 24.dp)
+                    modifier = Modifier.padding(horizontal = 40.dp)
                 )
             }
         }
@@ -213,7 +216,7 @@ fun HomeScreen(
 
         // Loading skeletons
         if (state.isLoading) {
-            items(2) {
+            items(2, key = { "home_skel_$it" }) {
                 TvLoadingSkeletonRow()
             }
         }
@@ -224,7 +227,7 @@ fun HomeScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp),
+                        .padding(horizontal = 40.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     TvErrorBanner(message = err, onRetry = { viewModel.retry() })
@@ -240,7 +243,7 @@ fun HomeScreen(
                         text = stringResource(R.string.home_empty),
                         style = MaterialTheme.typography.bodyLarge,
                         color = AtrisColors.TextSecondary,
-                        modifier = Modifier.padding(horizontal = 24.dp)
+                        modifier = Modifier.padding(horizontal = 40.dp)
                     )
                 }
             } else {

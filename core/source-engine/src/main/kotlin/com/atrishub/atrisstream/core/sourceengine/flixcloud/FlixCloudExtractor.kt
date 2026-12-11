@@ -111,7 +111,7 @@ class FlixCloudExtractor(
                 ?: throw IllegalStateException("FlixCloud API missing $kField")
         )
 
-        val resolvedUrl = decryptM3u8Payload(
+        val decrypted = decryptM3u8PayloadWithPlaylistKey(
             wPayloadBase64 = wPayload,
             seed = seed,
             frag1 = frag1,
@@ -123,15 +123,18 @@ class FlixCloudExtractor(
 
         val subtitles = parseSubtitles(pageData["subtitles"] as? JsonArray ?: apiJson["subtitles"] as? JsonArray)
 
+        val streamHeaders = buildMap {
+            put("Referer", "$BASE_URL/")
+            put("Origin", BASE_URL)
+            decrypted.playlistXorKeyHex?.let { put("X-Atris-Playlist-Xor-Key", it) }
+        }
+
         val stream = StreamSource(
-            url = resolvedUrl,
+            url = decrypted.url,
             quality = "Auto",
             format = StreamFormat.HLS,
             serverName = serverName,
-            headers = mapOf(
-                "Referer" to "$BASE_URL/",
-                "Origin" to BASE_URL
-            )
+            headers = streamHeaders
         )
         return StreamResult(streams = listOf(stream), subtitles = subtitles)
     }
@@ -152,6 +155,11 @@ class FlixCloudExtractor(
         )
     }
 
+    internal data class DecryptedPlaylistResult(
+        val url: String,
+        val playlistXorKeyHex: String? = null
+    )
+
     internal fun decryptM3u8Payload(
         wPayloadBase64: String,
         seed: String,
@@ -160,7 +168,25 @@ class FlixCloudExtractor(
         frag3: ByteArray,
         iv: ByteArray,
         mCipherBytes: ByteArray
-    ): String {
+    ): String = decryptM3u8PayloadWithPlaylistKey(
+        wPayloadBase64 = wPayloadBase64,
+        seed = seed,
+        frag1 = frag1,
+        frag2 = frag2,
+        frag3 = frag3,
+        iv = iv,
+        mCipherBytes = mCipherBytes
+    ).url
+
+    internal fun decryptM3u8PayloadWithPlaylistKey(
+        wPayloadBase64: String,
+        seed: String,
+        frag1: ByteArray,
+        frag2: ByteArray,
+        frag3: ByteArray,
+        iv: ByteArray,
+        mCipherBytes: ByteArray
+    ): DecryptedPlaylistResult {
         val wasmBytes = decodeBase64(wPayloadBase64)
         val vm = TinyWasmVm(wasmBytes)
         val len = frag1.size
@@ -175,6 +201,22 @@ class FlixCloudExtractor(
             vm.call("_r", 1000, 1000 + len, 1000 + 2 * len, 1000 + 3 * len, len)
         }
         val oBytes = vm.readMemory(1000 + 3 * len, len)
+
+        val playlistXorKeyHex = if (vm.hasExport("_c")) {
+            val ptr = vm.call("_c")
+            if (ptr > 0) {
+                val keyBytes = vm.readMemory(ptr, 32)
+                if (keyBytes.size == 32) {
+                    keyBytes.joinToString("") { "%02x".format(it) }
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+        } else {
+            null
+        }
 
         val seedBytes = seed.toByteArray(StandardCharsets.UTF_8)
         val hBytes = pbkdf2HmacSha256(
@@ -191,13 +233,19 @@ class FlixCloudExtractor(
             .toString(StandardCharsets.UTF_8)
             .trim()
 
-        if (plainText.startsWith("{")) {
+        val resolvedUrl = if (plainText.startsWith("{")) {
             val obj = runCatching { json.parseToJsonElement(plainText).jsonObject }.getOrNull()
-            obj?.str("url")?.let { return it }
-            obj?.str("m3u8")?.let { return it }
-            obj?.str("source")?.let { return it }
+            obj?.str("url")
+                ?: obj?.str("m3u8")
+                ?: obj?.str("source")
+                ?: plainText
+        } else {
+            plainText
         }
-        return plainText
+        return DecryptedPlaylistResult(
+            url = resolvedUrl,
+            playlistXorKeyHex = playlistXorKeyHex
+        )
     }
 
     internal fun parseSubtitles(arr: JsonArray?): List<SubtitleTrack> {

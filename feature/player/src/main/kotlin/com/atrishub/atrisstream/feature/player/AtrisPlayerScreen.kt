@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,6 +42,7 @@ import androidx.compose.ui.input.key.nativeKeyCode
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -50,11 +52,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.atrishub.atrisstream.core.model.PlayerLaunchArgs
 import com.atrishub.atrisstream.core.model.StreamResult
 import com.atrishub.atrisstream.core.model.SubtitleAppearance
+import com.atrishub.atrisstream.core.model.SubtitleTrack
 import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 
@@ -72,9 +76,15 @@ fun AtrisPlayerScreen(
     streamError: String?,
     okHttpClient: OkHttpClient,
     subtitleAppearance: SubtitleAppearance,
+    accentColor: Color = Color(0xFF38BDF8),
     preferredQuality: String = "Auto",
     preferredSubtitleLang: String = "tr",
     hasNextEpisode: Boolean = false,
+    isSearchingSubtitles: Boolean = false,
+    externalSubtitleResults: List<SubtitleTrack> = emptyList(),
+    externalSubtitleSearchLang: String = "tr",
+    onSearchExternalSubtitles: (String) -> Unit = {},
+    onRememberSubtitleLang: (String) -> Unit = {},
     onUpdateSubtitleAppearance: (SubtitleAppearance) -> Unit,
     onProgressUpdate: (positionMs: Long, durationMs: Long) -> Unit,
     onRetryLoadStreams: () -> Unit,
@@ -90,6 +100,7 @@ fun AtrisPlayerScreen(
     val latestProgressCallback by rememberUpdatedState(onProgressUpdate)
     val latestOnPlaybackEnded by rememberUpdatedState(onPlaybackEnded)
     val latestOnBack by rememberUpdatedState(onBack)
+    val latestOnRememberSubtitleLang by rememberUpdatedState(onRememberSubtitleLang)
     val latestIsLoading by rememberUpdatedState(isLoadingStreams)
     val latestStreamResult by rememberUpdatedState(streamResult)
 
@@ -145,16 +156,29 @@ fun AtrisPlayerScreen(
         }
     }
 
-    // Smooth UI position ticker + periodic 5s progress reporting
-    LaunchedEffect(playerState) {
+    // Smart position ticker: 500ms only while playing & HUD visible; 5s background progress sync while HUD hidden
+    LaunchedEffect(playerState, playerState.isPlaying, isHudVisible) {
+        if (isHudVisible) {
+            playerState.syncPositions()
+        }
+        if (!playerState.isPlaying) return@LaunchedEffect
+
         var tickCount = 0
         while (true) {
-            playerState.syncPositions()
-            tickCount++
-            if (tickCount % 10 == 0 && !latestIsLoading && latestStreamResult != null && playerState.durationMs > 0L) {
-                latestProgressCallback(playerState.currentPositionMs, playerState.durationMs)
+            if (isHudVisible) {
+                delay(500L)
+                playerState.syncPositions()
+                tickCount++
+                if (tickCount % 10 == 0 && !latestIsLoading && latestStreamResult != null && playerState.durationMs > 0L) {
+                    latestProgressCallback(playerState.currentPositionMs, playerState.durationMs)
+                }
+            } else {
+                delay(5_000L)
+                playerState.syncPositions()
+                if (!latestIsLoading && latestStreamResult != null && playerState.durationMs > 0L) {
+                    latestProgressCallback(playerState.currentPositionMs, playerState.durationMs)
+                }
             }
-            delay(500L)
         }
     }
 
@@ -185,14 +209,18 @@ fun AtrisPlayerScreen(
         }
     }
 
-    // Wire playback-ended callback, report final progress & release ExoPlayer on dispose
+    // Wire playback-ended callback, remember subtitle language, report final progress & release ExoPlayer on dispose
     DisposableEffect(playerState) {
+        playerState.onPreferredSubtitleLangChanged = { lang ->
+            latestOnRememberSubtitleLang(lang)
+        }
         playerState.onPlaybackEnded = { pos, dur ->
             if (!latestIsLoading && latestStreamResult != null) {
                 latestOnPlaybackEnded(pos, dur)
             }
         }
         onDispose {
+            playerState.onPreferredSubtitleLangChanged = null
             playerState.onPlaybackEnded = null
             playerState.syncPositions()
             if (!latestIsLoading && latestStreamResult != null && playerState.durationMs > 0L) {
@@ -202,6 +230,7 @@ fun AtrisPlayerScreen(
         }
     }
 
+    CompositionLocalProvider(LocalPlayerAccentColor provides accentColor) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -229,8 +258,9 @@ fun AtrisPlayerScreen(
                     }
                     AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
                         if (!isHudVisible && activeDrawer == PlayerDrawerType.NONE) {
-                            playerState.seekBy(-10_000L)
-                            seekFeedbackDeltaMs = -10_000L
+                            val step = seekStepMs(event.nativeKeyEvent.repeatCount)
+                            playerState.seekBy(-step)
+                            seekFeedbackDeltaMs = -step
                             true
                         } else {
                             wakeHud()
@@ -239,8 +269,9 @@ fun AtrisPlayerScreen(
                     }
                     AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
                         if (!isHudVisible && activeDrawer == PlayerDrawerType.NONE) {
-                            playerState.seekBy(10_000L)
-                            seekFeedbackDeltaMs = 10_000L
+                            val step = seekStepMs(event.nativeKeyEvent.repeatCount)
+                            playerState.seekBy(step)
+                            seekFeedbackDeltaMs = step
                             true
                         } else {
                             wakeHud()
@@ -264,7 +295,7 @@ fun AtrisPlayerScreen(
                                 wakeHud()
                                 true
                             }
-                            isHudVisible && playerState.isPlaying -> {
+                            isHudVisible -> {
                                 isHudVisible = false
                                 runCatching { rootFocusRequester.requestFocus() }
                                 true
@@ -293,6 +324,12 @@ fun AtrisPlayerScreen(
                 null
             )
         }
+        val targetResizeMode = when (playerState.aspectMode) {
+            PlayerAspectMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+            PlayerAspectMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            PlayerAspectMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        }
+        val lastAppliedSubtitleAppearance = remember { arrayOfNulls<SubtitleAppearance>(1) }
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
@@ -306,10 +343,17 @@ fun AtrisPlayerScreen(
                 if (playerView.player !== playerState.player) {
                     playerView.player = playerState.player
                 }
+                if (playerView.resizeMode != targetResizeMode) {
+                    playerView.resizeMode = targetResizeMode
+                }
                 playerView.keepScreenOn = playerState.isPlaying
-                playerView.subtitleView?.let { subView ->
-                    subView.setStyle(captionStyle)
-                    subView.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleAppearance.fontSizeSp)
+                if (lastAppliedSubtitleAppearance[0] != subtitleAppearance) {
+                    lastAppliedSubtitleAppearance[0] = subtitleAppearance
+                    playerView.subtitleView?.let { subView ->
+                        subView.setStyle(captionStyle)
+                        subView.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleAppearance.fontSizeSp)
+                        subView.setBottomPaddingFraction((subtitleAppearance.bottomOffsetPct / 100f).coerceIn(0.02f, 0.25f))
+                    }
                 }
             },
             modifier = Modifier.fillMaxSize()
@@ -393,6 +437,10 @@ fun AtrisPlayerScreen(
                 drawerType = activeDrawer,
                 playerState = playerState,
                 subtitleAppearance = subtitleAppearance,
+                isSearchingSubtitles = isSearchingSubtitles,
+                externalSubtitleResults = externalSubtitleResults,
+                externalSubtitleSearchLang = externalSubtitleSearchLang,
+                onSearchExternalSubtitles = onSearchExternalSubtitles,
                 onUpdateSubtitleAppearance = onUpdateSubtitleAppearance,
                 onChangeDrawer = {
                     activeDrawer = it
@@ -404,6 +452,7 @@ fun AtrisPlayerScreen(
                 }
             )
         }
+    }
     }
 }
 
@@ -423,35 +472,41 @@ private fun PlayerErrorCard(
         modifier = modifier
             .widthIn(max = 480.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xEE181A24))
-            .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(16.dp))
+            .background(Color(0xF0111318))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Text(
-            text = "Playback Error",
-            color = Color.White,
+            text = stringResource(R.string.player_error_title),
+            color = Color(0xFFF8FAFC),
             fontSize = 20.sp,
             fontWeight = FontWeight.Bold
         )
         Text(
             text = message,
-            color = Color.White.copy(alpha = 0.8f),
+            color = Color(0xFF8B95A7),
             fontSize = 14.sp,
             textAlign = TextAlign.Center
         )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TvPlayerButton(
                 onClick = onRetry,
-                label = "Retry",
+                label = stringResource(R.string.player_error_retry),
                 isHighlighted = true,
                 modifier = Modifier.focusRequester(retryFocus)
             )
             TvPlayerButton(
                 onClick = onBack,
-                label = "Back"
+                label = stringResource(R.string.player_error_back)
             )
         }
     }
+}
+
+private fun seekStepMs(repeatCount: Int): Long = when {
+    repeatCount >= 16 -> 60_000L
+    repeatCount >= 6 -> 30_000L
+    else -> 10_000L
 }

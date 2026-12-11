@@ -148,10 +148,17 @@ class ReAnimeProvider(
         val animeObj = animeRoot["anime"] as? JsonObject ?: animeRoot["data"] as? JsonObject ?: animeRoot
 
         val anilistId = animeObj.int("anilist_id")
+            ?: animeObj.str("anilist_id")?.toIntOrNull()
             ?: animeObj.int("anilistId")
+            ?: animeObj.str("anilistId")?.toIntOrNull()
             ?: animeObj.int("id")
+            ?: animeObj.str("id")?.toIntOrNull()
             ?: throw IllegalStateException("ReAnime missing anilist_id for $mediaId")
-        val malId = animeObj.int("mal_id") ?: animeObj.int("malId") ?: 0
+        val malId = animeObj.int("mal_id")
+            ?: animeObj.str("mal_id")?.toIntOrNull()
+            ?: animeObj.int("malId")
+            ?: animeObj.str("malId")?.toIntOrNull()
+            ?: 0
 
         val flixUrl = "$SITE_URL/api/flix/$anilistId/$epNum?mal=$malId"
         val flixBody = networkClient.getText(flixUrl, SITE_HEADERS)
@@ -272,8 +279,14 @@ class ReAnimeProvider(
             obj.str("title_japanese")
         ) + synonyms).filter { it.isNotBlank() && !it.equals(title, ignoreCase = true) }.distinct()
 
-        val anilistId = obj.int("anilist_id")?.toLong() ?: obj.int("anilistId")?.toLong()
-        val malId = obj.int("mal_id")?.toLong() ?: obj.int("malId")?.toLong()
+        val anilistId = obj.int("anilist_id")?.toLong()
+            ?: obj.str("anilist_id")?.toLongOrNull()
+            ?: obj.int("anilistId")?.toLong()
+            ?: obj.str("anilistId")?.toLongOrNull()
+        val malId = obj.int("mal_id")?.toLong()
+            ?: obj.str("mal_id")?.toLongOrNull()
+            ?: obj.int("malId")?.toLong()
+            ?: obj.str("malId")?.toLongOrNull()
         val externalIds = if (anilistId != null || malId != null) {
             ExternalIds(anilistId = anilistId, malId = malId)
         } else {

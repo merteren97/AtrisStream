@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -38,18 +39,20 @@ import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +72,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.nativeKeyCode
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,11 +80,12 @@ import androidx.compose.ui.unit.sp
 import com.atrishub.atrisstream.core.model.PlayerLaunchArgs
 import com.atrishub.atrisstream.core.model.StreamSource
 import com.atrishub.atrisstream.core.model.SubtitleAppearance
+import com.atrishub.atrisstream.core.model.SubtitleTrack
 
-private val AccentColor = Color(0xFF7C4DFF)
-private val PanelBackground = Color(0xE612131A)
-private val PillBackground = Color(0x99242634)
-private val FocusedBackground = Color(0xFFFFFFFF)
+internal val LocalPlayerAccentColor = compositionLocalOf { Color(0xFF38BDF8) }
+private val PanelBackground = Color(0xF00B0C10)
+private val PillBackground = Color(0xCC171A21)
+private val FocusedBackground = Color(0xFFF8FAFC)
 
 /**
  * TV D-pad focusable icon/text button with crisp focus highlight.
@@ -95,12 +100,13 @@ fun TvPlayerButton(
     onFocused: () -> Unit = {}
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    val accentColor = LocalPlayerAccentColor.current
     val bgColor = when {
         isFocused -> FocusedBackground
-        isHighlighted -> AccentColor.copy(alpha = 0.35f)
+        isHighlighted -> accentColor.copy(alpha = 0.24f)
         else -> PillBackground
     }
-    val contentColor = if (isFocused) Color.Black else Color.White
+    val contentColor = if (isFocused) Color(0xFF090B10) else Color(0xFFF8FAFC)
 
     Row(
         modifier = modifier
@@ -109,7 +115,11 @@ fun TvPlayerButton(
             .background(bgColor)
             .border(
                 width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) Color.White else Color.White.copy(alpha = 0.14f),
+                color = when {
+                    isFocused -> accentColor
+                    isHighlighted -> accentColor.copy(alpha = 0.55f)
+                    else -> Color.White.copy(alpha = 0.14f)
+                },
                 shape = RoundedCornerShape(10.dp)
             )
             .onFocusChanged {
@@ -179,7 +189,7 @@ fun PlayerTopBar(
             TvPlayerButton(
                 onClick = onBack,
                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                label = "Back",
+                label = stringResource(R.string.player_error_back),
                 onFocused = onUserInteraction
             )
 
@@ -235,6 +245,7 @@ fun PlayerSeekBar(
     modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    val accentColor = LocalPlayerAccentColor.current
     val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
     val buffered = if (durationMs > 0L) (bufferedPositionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
 
@@ -250,15 +261,20 @@ fun PlayerSeekBar(
                 .focusable()
                 .onKeyEvent { event ->
                     if (event.type == KeyEventType.KeyDown) {
+                        val step = when {
+                            event.nativeKeyEvent.repeatCount >= 16 -> 60_000L
+                            event.nativeKeyEvent.repeatCount >= 6 -> 30_000L
+                            else -> 10_000L
+                        }
                         when (event.key.nativeKeyCode) {
                             AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
                                 onUserInteraction()
-                                onSeekBy(-10_000L)
+                                onSeekBy(-step)
                                 true
                             }
                             AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
                                 onUserInteraction()
-                                onSeekBy(10_000L)
+                                onSeekBy(step)
                                 true
                             }
                             else -> false
@@ -289,7 +305,7 @@ fun PlayerSeekBar(
                     modifier = Modifier
                         .fillMaxWidth(progress)
                         .fillMaxHeight()
-                        .background(if (isFocused) Color.White else AccentColor)
+                        .background(if (isFocused) Color.White else accentColor)
                 )
             }
 
@@ -304,7 +320,7 @@ fun PlayerSeekBar(
                             .size(16.dp)
                             .clip(CircleShape)
                             .background(Color.White)
-                            .border(2.dp, AccentColor, CircleShape)
+                            .border(2.dp, accentColor, CircleShape)
                     )
                     if (progress < 0.99f) {
                         Spacer(modifier = Modifier.weight((1f - progress).coerceAtLeast(0.01f)))
@@ -390,7 +406,9 @@ fun PlayerBottomBar(
                         playerState.togglePlayPause()
                     },
                     icon = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    label = if (playerState.isPlaying) "Pause" else "Play",
+                    label = stringResource(
+                        if (playerState.isPlaying) R.string.player_pause else R.string.player_play
+                    ),
                     isHighlighted = true,
                     onFocused = onUserInteraction,
                     modifier = Modifier.focusRequester(playPauseFocusRequester)
@@ -410,7 +428,7 @@ fun PlayerBottomBar(
                             onNextEpisode()
                         },
                         icon = Icons.Rounded.SkipNext,
-                        label = "Next",
+                        label = stringResource(R.string.player_next),
                         onFocused = onUserInteraction
                     )
                 }
@@ -424,30 +442,31 @@ fun PlayerBottomBar(
                 TvPlayerButton(
                     onClick = { onOpenDrawer(PlayerDrawerType.QUALITY) },
                     icon = Icons.Rounded.HighQuality,
-                    label = "Quality",
+                    label = stringResource(R.string.player_quality),
                     isHighlighted = activeDrawer == PlayerDrawerType.QUALITY,
                     onFocused = onUserInteraction
                 )
                 TvPlayerButton(
                     onClick = { onOpenDrawer(PlayerDrawerType.SUBTITLES) },
                     icon = Icons.Rounded.Subtitles,
-                    label = "Subtitles",
+                    label = stringResource(R.string.player_subtitles),
                     isHighlighted = activeDrawer == PlayerDrawerType.SUBTITLES ||
                         activeDrawer == PlayerDrawerType.SUBTITLE_STYLE ||
-                        activeDrawer == PlayerDrawerType.ADD_SUBTITLE_URL,
+                        activeDrawer == PlayerDrawerType.ADD_SUBTITLE_URL ||
+                        activeDrawer == PlayerDrawerType.SUBTITLE_SEARCH,
                     onFocused = onUserInteraction
                 )
                 TvPlayerButton(
                     onClick = { onOpenDrawer(PlayerDrawerType.SERVERS) },
                     icon = Icons.Rounded.Dns,
-                    label = "Servers",
+                    label = stringResource(R.string.player_servers),
                     isHighlighted = activeDrawer == PlayerDrawerType.SERVERS,
                     onFocused = onUserInteraction
                 )
                 TvPlayerButton(
                     onClick = { onOpenDrawer(PlayerDrawerType.AUDIO) },
                     icon = Icons.Rounded.Audiotrack,
-                    label = "Audio",
+                    label = stringResource(R.string.player_audio),
                     isHighlighted = activeDrawer == PlayerDrawerType.AUDIO,
                     onFocused = onUserInteraction
                 )
@@ -456,6 +475,13 @@ fun PlayerBottomBar(
                     icon = Icons.Rounded.Speed,
                     label = "${playerState.playbackSpeed}x",
                     isHighlighted = activeDrawer == PlayerDrawerType.SPEED,
+                    onFocused = onUserInteraction
+                )
+                TvPlayerButton(
+                    onClick = { onOpenDrawer(PlayerDrawerType.ASPECT) },
+                    icon = Icons.Rounded.AspectRatio,
+                    label = stringResource(R.string.player_aspect),
+                    isHighlighted = activeDrawer == PlayerDrawerType.ASPECT,
                     onFocused = onUserInteraction
                 )
             }
@@ -512,6 +538,10 @@ fun PlayerSideDrawer(
     drawerType: PlayerDrawerType,
     playerState: AtrisPlayerState,
     subtitleAppearance: SubtitleAppearance,
+    isSearchingSubtitles: Boolean = false,
+    externalSubtitleResults: List<SubtitleTrack> = emptyList(),
+    externalSubtitleSearchLang: String = "tr",
+    onSearchExternalSubtitles: (String) -> Unit = {},
     onUpdateSubtitleAppearance: (SubtitleAppearance) -> Unit,
     onChangeDrawer: (PlayerDrawerType) -> Unit,
     onClose: () -> Unit,
@@ -540,13 +570,15 @@ fun PlayerSideDrawer(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val title = when (drawerType) {
-                PlayerDrawerType.QUALITY -> "Video Quality"
-                PlayerDrawerType.SUBTITLES -> "Subtitles"
-                PlayerDrawerType.SUBTITLE_STYLE -> "Subtitle Style"
-                PlayerDrawerType.ADD_SUBTITLE_URL -> "Add Subtitle URL"
-                PlayerDrawerType.SERVERS -> "Select Server"
-                PlayerDrawerType.AUDIO -> "Audio Track"
-                PlayerDrawerType.SPEED -> "Playback Speed"
+                PlayerDrawerType.QUALITY -> stringResource(R.string.player_drawer_quality)
+                PlayerDrawerType.SUBTITLES -> stringResource(R.string.player_drawer_subtitles)
+                PlayerDrawerType.SUBTITLE_STYLE -> stringResource(R.string.player_drawer_subtitle_style)
+                PlayerDrawerType.ADD_SUBTITLE_URL -> stringResource(R.string.player_drawer_add_subtitle)
+                PlayerDrawerType.SUBTITLE_SEARCH -> stringResource(R.string.player_drawer_search_subtitles)
+                PlayerDrawerType.SERVERS -> stringResource(R.string.player_drawer_servers)
+                PlayerDrawerType.AUDIO -> stringResource(R.string.player_drawer_audio)
+                PlayerDrawerType.SPEED -> stringResource(R.string.player_drawer_speed)
+                PlayerDrawerType.ASPECT -> stringResource(R.string.player_drawer_aspect)
                 PlayerDrawerType.NONE -> ""
             }
             Text(
@@ -584,23 +616,33 @@ fun PlayerSideDrawer(
             PlayerDrawerType.SUBTITLES -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TvPlayerButton(
+                        onClick = {
+                            onSearchExternalSubtitles(externalSubtitleSearchLang)
+                            onChangeDrawer(PlayerDrawerType.SUBTITLE_SEARCH)
+                        },
+                        icon = Icons.Rounded.Search,
+                        label = stringResource(R.string.player_sub_search),
+                        modifier = Modifier.weight(1f)
+                    )
+                    TvPlayerButton(
                         onClick = { onChangeDrawer(PlayerDrawerType.ADD_SUBTITLE_URL) },
                         icon = Icons.Rounded.Add,
-                        label = "Add URL",
+                        label = stringResource(R.string.player_sub_add_url),
                         modifier = Modifier.weight(1f)
                     )
                     TvPlayerButton(
                         onClick = { onChangeDrawer(PlayerDrawerType.SUBTITLE_STYLE) },
                         icon = Icons.Rounded.Tune,
-                        label = "Style",
+                        label = stringResource(R.string.player_sub_style),
                         modifier = Modifier.weight(1f)
                     )
                 }
+                val externalLabel = stringResource(R.string.player_sub_external)
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     itemsIndexed(playerState.textTracks) { index, track ->
                         DrawerOptionRow(
                             label = track.label,
-                            subtitle = if (track.isExternal) "External" else track.language?.uppercase(),
+                            subtitle = if (track.isExternal) externalLabel else track.language?.uppercase(),
                             isSelected = track.id == playerState.selectedTextTrackId,
                             onClick = {
                                 playerState.selectTextTrack(track)
@@ -608,6 +650,66 @@ fun PlayerSideDrawer(
                             },
                             modifier = if (index == 0) Modifier.focusRequester(firstItemFocus) else Modifier
                         )
+                    }
+                }
+            }
+
+            PlayerDrawerType.SUBTITLE_SEARCH -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("tr" to "TR", "en" to "EN", "all" to "*").forEach { (code, shortLabel) ->
+                        TvPlayerButton(
+                            onClick = { onSearchExternalSubtitles(code) },
+                            label = shortLabel,
+                            isHighlighted = externalSubtitleSearchLang == code,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                when {
+                    isSearchingSubtitles -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = LocalPlayerAccentColor.current,
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Text(
+                                text = stringResource(R.string.player_sub_searching),
+                                color = Color.White.copy(alpha = 0.8f),
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+                    externalSubtitleResults.isEmpty() -> {
+                        Text(
+                            text = stringResource(R.string.player_sub_search_empty),
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 14.sp
+                        )
+                    }
+                    else -> {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            itemsIndexed(externalSubtitleResults) { index, track ->
+                                DrawerOptionRow(
+                                    label = track.label,
+                                    subtitle = "${track.language.uppercase()} • ${track.format.name}",
+                                    isSelected = false,
+                                    onClick = {
+                                        playerState.addExternalSubtitle(
+                                            url = track.url,
+                                            label = track.label,
+                                            language = track.language
+                                        )
+                                        onClose()
+                                    },
+                                    modifier = if (index == 0) Modifier.focusRequester(firstItemFocus) else Modifier
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -650,7 +752,7 @@ fun PlayerSideDrawer(
             PlayerDrawerType.AUDIO -> {
                 if (playerState.audioTracks.isEmpty()) {
                     Text(
-                        text = "No alternate audio tracks available.",
+                        text = stringResource(R.string.player_no_audio_tracks),
                         color = Color.White.copy(alpha = 0.7f),
                         fontSize = 14.sp
                     )
@@ -689,6 +791,28 @@ fun PlayerSideDrawer(
                 }
             }
 
+            PlayerDrawerType.ASPECT -> {
+                val aspectOptions = listOf(
+                    PlayerAspectMode.FIT to stringResource(R.string.player_aspect_fit),
+                    PlayerAspectMode.FILL to stringResource(R.string.player_aspect_fill),
+                    PlayerAspectMode.ZOOM to stringResource(R.string.player_aspect_zoom)
+                )
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(aspectOptions) { index, (mode, label) ->
+                        DrawerOptionRow(
+                            label = label,
+                            subtitle = null,
+                            isSelected = playerState.aspectMode == mode,
+                            onClick = {
+                                playerState.selectAspectMode(mode)
+                                onClose()
+                            },
+                            modifier = if (index == 0) Modifier.focusRequester(firstItemFocus) else Modifier
+                        )
+                    }
+                }
+            }
+
             PlayerDrawerType.NONE -> Unit
         }
     }
@@ -703,12 +827,13 @@ private fun DrawerOptionRow(
     modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    val accentColor = LocalPlayerAccentColor.current
     val bgColor = when {
-        isFocused -> Color.White
-        isSelected -> AccentColor.copy(alpha = 0.35f)
+        isFocused -> FocusedBackground
+        isSelected -> accentColor.copy(alpha = 0.24f)
         else -> PillBackground
     }
-    val textColor = if (isFocused) Color.Black else Color.White
+    val textColor = if (isFocused) Color(0xFF090B10) else Color(0xFFF8FAFC)
 
     Row(
         modifier = modifier
@@ -717,7 +842,11 @@ private fun DrawerOptionRow(
             .background(bgColor)
             .border(
                 width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) Color.White else Color.White.copy(alpha = 0.12f),
+                color = when {
+                    isFocused -> accentColor
+                    isSelected -> accentColor.copy(alpha = 0.55f)
+                    else -> Color.White.copy(alpha = 0.12f)
+                },
                 shape = RoundedCornerShape(10.dp)
             )
             .onFocusChanged { isFocused = it.isFocused }
@@ -751,7 +880,7 @@ private fun DrawerOptionRow(
         if (isSelected) {
             Icon(
                 imageVector = Icons.Rounded.Check,
-                contentDescription = "Selected",
+                contentDescription = stringResource(R.string.player_selected),
                 tint = textColor,
                 modifier = Modifier.size(18.dp)
             )
@@ -764,46 +893,54 @@ private fun AddSubtitleUrlContent(
     onAdd: (url: String, label: String) -> Unit,
     onCancel: () -> Unit
 ) {
+    val defaultExternalLabel = stringResource(R.string.player_sub_external)
     var urlText by remember { mutableStateOf("") }
-    var labelText by remember { mutableStateOf("External") }
+    var labelText by remember(defaultExternalLabel) { mutableStateOf(defaultExternalLabel) }
+    val urlFocus = remember { FocusRequester() }
+    val accentColor = LocalPlayerAccentColor.current
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = Color.White,
         unfocusedTextColor = Color.White,
-        focusedBorderColor = Color.White,
-        unfocusedBorderColor = Color.White.copy(alpha = 0.4f),
-        focusedLabelColor = Color.White,
+        focusedBorderColor = accentColor,
+        unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+        focusedLabelColor = accentColor,
         unfocusedLabelColor = Color.White.copy(alpha = 0.7f)
     )
+
+    LaunchedEffect(Unit) {
+        runCatching { urlFocus.requestFocus() }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedTextField(
             value = urlText,
             onValueChange = { urlText = it },
-            label = { Text("Subtitle URL (.srt / .vtt)") },
+            label = { Text(stringResource(R.string.player_sub_url_label)) },
             singleLine = true,
             colors = fieldColors,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(urlFocus)
         )
         OutlinedTextField(
             value = labelText,
             onValueChange = { labelText = it },
-            label = { Text("Label") },
+            label = { Text(stringResource(R.string.player_sub_name_label)) },
             singleLine = true,
             colors = fieldColors,
             modifier = Modifier.fillMaxWidth()
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(
+            TvPlayerButton(
                 onClick = { if (urlText.isNotBlank()) onAdd(urlText, labelText) },
-                enabled = urlText.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = AccentColor),
+                icon = Icons.Rounded.Add,
+                label = stringResource(R.string.player_sub_add_load),
+                isHighlighted = urlText.isNotBlank(),
                 modifier = Modifier.weight(1f)
-            ) {
-                Text("Add & Load")
-            }
+            )
             TvPlayerButton(
                 onClick = onCancel,
-                label = "Cancel"
+                label = stringResource(R.string.player_sub_cancel)
             )
         }
     }
@@ -821,12 +958,13 @@ private fun SubtitleStyleContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF1F222E))
+                .background(Color(0xFF111318))
+                .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(10.dp))
                 .padding(16.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "Sample Subtitle Preview",
+                text = stringResource(R.string.player_sub_preview),
                 color = Color(appearance.textColorArgb),
                 fontSize = appearance.fontSizeSp.sp,
                 modifier = Modifier
@@ -836,14 +974,18 @@ private fun SubtitleStyleContent(
         }
 
         // Font size controls
-        Text("Font Size: ${appearance.fontSizeSp.toInt()}sp", color = Color.White, fontSize = 14.sp)
+        Text(
+            text = stringResource(R.string.player_sub_font_size, appearance.fontSizeSp.toInt()),
+            color = Color.White,
+            fontSize = 14.sp
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TvPlayerButton(
                 onClick = {
                     val next = (appearance.fontSizeSp - 2f).coerceAtLeast(14f)
                     onUpdate(appearance.copy(fontSizeSp = next))
                 },
-                label = "Smaller (-)",
+                label = stringResource(R.string.player_sub_smaller),
                 modifier = Modifier
                     .weight(1f)
                     .focusRequester(firstFocusRequester)
@@ -853,47 +995,72 @@ private fun SubtitleStyleContent(
                     val next = (appearance.fontSizeSp + 2f).coerceAtMost(36f)
                     onUpdate(appearance.copy(fontSizeSp = next))
                 },
-                label = "Larger (+)",
+                label = stringResource(R.string.player_sub_larger),
                 modifier = Modifier.weight(1f)
             )
         }
 
         // Background opacity presets
-        Text("Background", color = Color.White, fontSize = 14.sp)
+        Text(stringResource(R.string.player_sub_background), color = Color.White, fontSize = 14.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TvPlayerButton(
                 onClick = { onUpdate(appearance.copy(backgroundColorArgb = 0x00000000L)) },
-                label = "None",
+                label = stringResource(R.string.player_sub_bg_none),
                 isHighlighted = appearance.backgroundColorArgb == 0x00000000L,
                 modifier = Modifier.weight(1f)
             )
             TvPlayerButton(
                 onClick = { onUpdate(appearance.copy(backgroundColorArgb = 0x80000000L)) },
-                label = "Semi",
+                label = stringResource(R.string.player_sub_bg_semi),
                 isHighlighted = appearance.backgroundColorArgb == 0x80000000L,
                 modifier = Modifier.weight(1f)
             )
             TvPlayerButton(
                 onClick = { onUpdate(appearance.copy(backgroundColorArgb = 0xE6000000L)) },
-                label = "Solid",
+                label = stringResource(R.string.player_sub_bg_solid),
                 isHighlighted = appearance.backgroundColorArgb == 0xE6000000L,
                 modifier = Modifier.weight(1f)
             )
         }
 
         // Text color presets
-        Text("Text Color", color = Color.White, fontSize = 14.sp)
+        Text(stringResource(R.string.player_sub_text_color), color = Color.White, fontSize = 14.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TvPlayerButton(
                 onClick = { onUpdate(appearance.copy(textColorArgb = 0xFFFFFFFFL)) },
-                label = "White",
+                label = stringResource(R.string.player_sub_color_white),
                 isHighlighted = appearance.textColorArgb == 0xFFFFFFFFL,
                 modifier = Modifier.weight(1f)
             )
             TvPlayerButton(
                 onClick = { onUpdate(appearance.copy(textColorArgb = 0xFFFFEB3BL)) },
-                label = "Yellow",
+                label = stringResource(R.string.player_sub_color_yellow),
                 isHighlighted = appearance.textColorArgb == 0xFFFFEB3BL,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // Bottom vertical offset
+        Text(
+            text = stringResource(R.string.player_sub_bottom_offset, appearance.bottomOffsetPct.toInt()),
+            color = Color.White,
+            fontSize = 14.sp
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TvPlayerButton(
+                onClick = {
+                    val next = (appearance.bottomOffsetPct - 2f).coerceAtLeast(2f)
+                    onUpdate(appearance.copy(bottomOffsetPct = next))
+                },
+                label = "↓ (-2%)",
+                modifier = Modifier.weight(1f)
+            )
+            TvPlayerButton(
+                onClick = {
+                    val next = (appearance.bottomOffsetPct + 2f).coerceAtMost(24f)
+                    onUpdate(appearance.copy(bottomOffsetPct = next))
+                },
+                label = "↑ (+2%)",
                 modifier = Modifier.weight(1f)
             )
         }

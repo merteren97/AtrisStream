@@ -31,6 +31,10 @@ class UserPreferencesRepository(
         prefs[KEY_APP_LANGUAGE] ?: DEFAULT_APP_LANGUAGE
     }
 
+    val accentTheme: Flow<String> = dataStore.data.map { prefs ->
+        prefs[KEY_ACCENT_THEME] ?: DEFAULT_ACCENT_THEME
+    }
+
     val preferredQuality: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_PREFERRED_QUALITY] ?: DEFAULT_PREFERRED_QUALITY
     }
@@ -45,7 +49,8 @@ class UserPreferencesRepository(
             fontSizeSp = prefs[KEY_SUBTITLE_FONT_SIZE_SP] ?: defaults.fontSizeSp,
             textColorArgb = prefs[KEY_SUBTITLE_TEXT_COLOR_ARGB] ?: defaults.textColorArgb,
             backgroundColorArgb = prefs[KEY_SUBTITLE_BG_COLOR_ARGB] ?: defaults.backgroundColorArgb,
-            edgeType = prefs[KEY_SUBTITLE_EDGE_TYPE] ?: defaults.edgeType
+            edgeType = prefs[KEY_SUBTITLE_EDGE_TYPE] ?: defaults.edgeType,
+            bottomOffsetPct = prefs[KEY_SUBTITLE_BOTTOM_OFFSET_PCT] ?: defaults.bottomOffsetPct
         )
     }
 
@@ -78,6 +83,12 @@ class UserPreferencesRepository(
         }
     }
 
+    suspend fun setAccentTheme(themeId: String) {
+        dataStore.edit { prefs ->
+            prefs[KEY_ACCENT_THEME] = themeId
+        }
+    }
+
     suspend fun setPreferredQuality(quality: String) {
         dataStore.edit { prefs ->
             prefs[KEY_PREFERRED_QUALITY] = quality
@@ -96,6 +107,7 @@ class UserPreferencesRepository(
             prefs[KEY_SUBTITLE_TEXT_COLOR_ARGB] = appearance.textColorArgb
             prefs[KEY_SUBTITLE_BG_COLOR_ARGB] = appearance.backgroundColorArgb
             prefs[KEY_SUBTITLE_EDGE_TYPE] = appearance.edgeType
+            prefs[KEY_SUBTITLE_BOTTOM_OFFSET_PCT] = appearance.bottomOffsetPct
         }
     }
 
@@ -125,6 +137,7 @@ class UserPreferencesRepository(
 
     private companion object {
         const val DEFAULT_APP_LANGUAGE = "system"
+        const val DEFAULT_ACCENT_THEME = "cyan"
         const val DEFAULT_PREFERRED_QUALITY = "Auto"
         const val DEFAULT_PREFERRED_SUBTITLE_LANG = "tr"
         const val DEFAULT_PRIMARY_MOVIE_SOURCE_ID = "builtin_movy_sx"
@@ -133,12 +146,14 @@ class UserPreferencesRepository(
         const val DEFAULT_TRACK_SERIES_NEW_EPISODES = true
 
         val KEY_APP_LANGUAGE = stringPreferencesKey("app_language")
+        val KEY_ACCENT_THEME = stringPreferencesKey("accent_theme")
         val KEY_PREFERRED_QUALITY = stringPreferencesKey("preferred_quality")
         val KEY_PREFERRED_SUBTITLE_LANG = stringPreferencesKey("preferred_subtitle_lang")
         val KEY_SUBTITLE_FONT_SIZE_SP = floatPreferencesKey("subtitle_font_size_sp")
         val KEY_SUBTITLE_TEXT_COLOR_ARGB = longPreferencesKey("subtitle_text_color_argb")
         val KEY_SUBTITLE_BG_COLOR_ARGB = longPreferencesKey("subtitle_bg_color_argb")
         val KEY_SUBTITLE_EDGE_TYPE = intPreferencesKey("subtitle_edge_type")
+        val KEY_SUBTITLE_BOTTOM_OFFSET_PCT = floatPreferencesKey("subtitle_bottom_offset_pct")
         val KEY_PRIMARY_MOVIE_SOURCE_ID = stringPreferencesKey("primary_movie_source_id")
         val KEY_PRIMARY_TV_SOURCE_ID = stringPreferencesKey("primary_tv_source_id")
         val KEY_PRIMARY_ANIME_SOURCE_ID = stringPreferencesKey("primary_anime_source_id")

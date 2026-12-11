@@ -418,7 +418,8 @@ data class SubtitleAppearance(
     val fontSizeSp: Float = 20f,
     val textColorArgb: Long = 0xFFFFFFFFL,
     val backgroundColorArgb: Long = 0x80000000L,
-    val edgeType: Int = 1
+    val edgeType: Int = 1,
+    val bottomOffsetPct: Float = 8f
 )
 
 /**

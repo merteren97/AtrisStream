@@ -14,10 +14,12 @@ import {
 } from "lucide-react";
 import { AtrisStreamLogo } from "./AtrisStreamLogo";
 import { usePreferences } from "../hooks/usePreferences";
+import { useSourceUpdates } from "../hooks/useSourceUpdates";
 import { useAppStore, type NavRoute } from "../store/appStore";
 
 export function Sidebar() {
   const { prefs, t } = usePreferences();
+  const { totalUpdates } = useSourceUpdates();
   const route = useAppStore((s) => s.route);
   const collapsed = useAppStore((s) => s.sidebarCollapsed);
   const navigate = useAppStore((s) => s.navigate);
@@ -85,19 +87,29 @@ export function Sidebar() {
         {items.map((item) => {
           const Icon = item.icon;
           const active = route === item.id;
+          const badgeCount = item.id === "resources" ? totalUpdates : 0;
+          const hasBadge = badgeCount > 0;
+          const badgeText = badgeCount > 9 ? "9+" : String(badgeCount);
+          const tooltip = hasBadge
+            ? `${item.label} (${badgeCount})`
+            : collapsed
+              ? item.label
+              : undefined;
           return (
             <button
               key={item.id}
               onClick={() => navigate(item.id)}
-              title={collapsed ? item.label : undefined}
+              title={tooltip}
               className={`group flex items-center rounded-[10px] text-sm font-medium transition-all ${
                 collapsed
-                  ? "mx-auto h-10 w-11 justify-center gap-0 px-0"
+                  ? "relative mx-auto h-10 w-11 justify-center gap-0 px-0"
                   : "w-full gap-3 px-3 py-2.5"
               } ${
                 active
                   ? "text-[#F8FAFC]"
-                  : "text-[#8B95A7] hover:bg-[#171A21] hover:text-[#F8FAFC]"
+                  : hasBadge
+                    ? "bg-amber-500/[0.08] text-amber-200 hover:bg-amber-500/[0.14] hover:text-[#F8FAFC]"
+                    : "text-[#8B95A7] hover:bg-[#171A21] hover:text-[#F8FAFC]"
               }`}
               style={
                 active
@@ -105,16 +117,42 @@ export function Sidebar() {
                       backgroundColor: "rgba(var(--accent-rgb), 0.12)",
                       boxShadow: "inset 0 0 0 1px rgba(var(--accent-rgb), 0.32)",
                     }
-                  : undefined
+                  : hasBadge
+                    ? {
+                        boxShadow: "inset 0 0 0 1px rgba(245, 158, 11, 0.30)",
+                      }
+                    : undefined
               }
             >
-              <Icon
-                className={`h-5 w-5 shrink-0 transition-transform group-hover:scale-105 ${
-                  active ? "" : "text-[#8B95A7] group-hover:text-[#F8FAFC]"
-                }`}
-                style={active ? { color: "var(--accent-ice)" } : undefined}
-              />
-              {!collapsed && <span className="truncate">{item.label}</span>}
+              <span className="relative inline-flex shrink-0">
+                <Icon
+                  className={`h-5 w-5 shrink-0 transition-transform group-hover:scale-105 ${
+                    active
+                      ? ""
+                      : hasBadge
+                        ? "text-amber-300"
+                        : "text-[#8B95A7] group-hover:text-[#F8FAFC]"
+                  }`}
+                  style={active ? { color: "var(--accent-ice)" } : undefined}
+                />
+                {collapsed && hasBadge && (
+                  <span className="absolute -top-1.5 -right-2 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-bold leading-none text-[#08090C] tabular-nums ring-2 ring-[#0B0C10]">
+                    {badgeText}
+                  </span>
+                )}
+              </span>
+              {!collapsed && (
+                <>
+                  <span className="min-w-0 flex-1 truncate text-left">
+                    {item.label}
+                  </span>
+                  {hasBadge && (
+                    <span className="inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-amber-400 px-1.5 text-[11px] font-bold leading-none text-[#08090C] tabular-nums shadow-[0_0_10px_rgba(245,158,11,0.35)]">
+                      {badgeText}
+                    </span>
+                  )}
+                </>
+              )}
             </button>
           );
         })}

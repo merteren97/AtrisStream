@@ -1,6 +1,9 @@
 package com.atrishub.atrisstream.ui
 
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -86,7 +90,14 @@ fun AtrisApp(container: AppContainer) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val isPlayerRoute = currentRoute?.startsWith("player/") == true
+    val isDetailsRoute = currentRoute?.startsWith("details/") == true
+    val showNavRail = !isPlayerRoute && !isDetailsRoute
+    var isRailExpanded by remember { mutableStateOf(false) }
     val updateState by container.updateManager.state.collectAsState()
+    val sourceRepositories by container.sourceManager.observeSourceRepositories().collectAsState(initial = emptyList())
+    val sourceUpdateCount = remember(sourceRepositories) {
+        sourceRepositories.sumOf { it.updateCount }
+    }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(container.updateManager) {
@@ -96,28 +107,21 @@ fun AtrisApp(container: AppContainer) {
         }
     }
 
-    Row(
+    LaunchedEffect(container.sourceManager) {
+        delay(4_500L)
+        container.sourceManager.refreshAllSourceRepositories(staleThresholdMs = 15L * 60_000L)
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(AtrisColors.Background)
     ) {
-        if (!isPlayerRoute) {
-            TvNavigationRail(
-                currentRoute = currentRoute,
-                onNavigate = { route ->
-                    if (currentRoute != route) {
-                        val keepState = !container.isLowRamDevice
-                        navController.navigate(route) {
-                            popUpTo(Screen.Home.route) { saveState = keepState }
-                            launchSingleTop = true
-                            restoreState = keepState
-                        }
-                    }
-                }
-            )
-        }
-
-        Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = if (showNavRail) 72.dp else 0.dp)
+        ) {
             NavHost(
                 navController = navController,
                 startDestination = Screen.Home.route
@@ -326,6 +330,38 @@ fun AtrisApp(container: AppContainer) {
                     )
                 }
             }
+        }
+
+        AnimatedVisibility(
+            visible = showNavRail && isRailExpanded,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.48f))
+            )
+        }
+
+        if (showNavRail) {
+            TvNavigationRail(
+                currentRoute = currentRoute,
+                sourceUpdateCount = sourceUpdateCount,
+                onExpandedChange = { isRailExpanded = it },
+                onNavigate = { route ->
+                    if (currentRoute != route) {
+                        val keepState = !container.isLowRamDevice
+                        navController.navigate(route) {
+                            popUpTo(Screen.Home.route) { saveState = keepState }
+                            launchSingleTop = true
+                            restoreState = keepState
+                        }
+                    }
+                },
+                modifier = Modifier.align(Alignment.CenterStart)
+            )
         }
     }
 
