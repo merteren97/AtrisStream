@@ -3311,7 +3311,7 @@ function startHttpRpcServer(runtime, port) {
 function registerLunaService(runtime) {
   try {
     const Service = require("webos-service");
-    const service = new Service("com.atrishub.atrisstream.service");
+    const service = new Service("com.atrishub.atrisstream.webos.service");
     const initPromise = runtime.initialize(8787);
     for (let i = 0; i < RPC_METHODS.length; i += 1) {
       const method = RPC_METHODS[i];

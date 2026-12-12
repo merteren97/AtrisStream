@@ -45,7 +45,7 @@ interface WebOsBridge {
   };
 }
 
-const SERVICE_URI = "luna://com.atrishub.atrisstream.service";
+const SERVICE_URI = "luna://com.atrishub.atrisstream.webos.service";
 const DEV_RPC_BASE =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_WEBOS_RPC_URL ||
   "http://127.0.0.1:8789";

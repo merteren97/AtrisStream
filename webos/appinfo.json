@@ -17,5 +17,6 @@
     "time.query",
     "application.operation",
     "network.operation"
-  ]
+  ],
+  "requiredACG": []
 }

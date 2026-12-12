@@ -1,9 +1,9 @@
 {
-  "id": "com.atrishub.atrisstream.service",
+  "id": "com.atrishub.atrisstream.webos.service",
   "description": "AtrisStream Standalone Backend Service",
   "services": [
     {
-      "name": "com.atrishub.atrisstream.service",
+      "name": "com.atrishub.atrisstream.webos.service",
       "description": "AtrisStream media proxy, source engine, library storage, and LAN sync",
       "public": false
     }

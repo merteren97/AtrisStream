@@ -10,7 +10,7 @@ const rootDir = path.resolve(import.meta.dirname, "..");
 const bundlePath = path.join(
   rootDir,
   "services",
-  "com.atrishub.atrisstream.service",
+  "com.atrishub.atrisstream.webos.service",
   "index.js"
 );
 

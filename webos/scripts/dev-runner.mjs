@@ -8,7 +8,7 @@ execSync("npm run build:service", { cwd: rootDir, stdio: "inherit" });
 const serviceEntry = path.join(
   rootDir,
   "services",
-  "com.atrishub.atrisstream.service",
+  "com.atrishub.atrisstream.webos.service",
   "index.js"
 );
 

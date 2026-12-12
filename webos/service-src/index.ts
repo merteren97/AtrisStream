@@ -130,7 +130,7 @@ function registerLunaService(runtime: ServiceRuntime): boolean {
       ) => void;
     };
 
-    const service = new Service("com.atrishub.atrisstream.service");
+    const service = new Service("com.atrishub.atrisstream.webos.service");
     const initPromise = runtime.initialize(8787);
 
     for (let i = 0; i < RPC_METHODS.length; i += 1) {

@@ -215,7 +215,7 @@ jobs:
           - platform: macos-latest
             target: aarch64-apple-darwin
             label: macos-arm64
-          - platform: macos-latest
+          - platform: macos-15-intel
             target: x86_64-apple-darwin
             label: macos-x64
           - platform: ubuntu-22.04
@@ -668,7 +668,7 @@ jobs:
           CLEAN_VER="${CLEAN_VER%%-*}"
           node -e '
             const fs = require("fs");
-            for (const p of ["dist/appinfo.json", "services/com.atrishub.atrisstream.service/package.json"]) {
+            for (const p of ["dist/appinfo.json", "services/com.atrishub.atrisstream.webos.service/package.json"]) {
               const obj = JSON.parse(fs.readFileSync(p, "utf8"));
               obj.version = process.argv[1];
               fs.writeFileSync(p, JSON.stringify(obj, null, 2) + "\n");
@@ -680,7 +680,7 @@ jobs:
         run: |
           set -euo pipefail
           npm install -g @webos-tools/cli
-          ares-package dist services/com.atrishub.atrisstream.service -o build
+          ares-package dist services/com.atrishub.atrisstream.webos.service -o build
           IPK_PATH="$(find build -maxdepth 1 -type f -name '*.ipk' | head -n 1)"
           test -n "$IPK_PATH"
           mkdir -p ../release-assets

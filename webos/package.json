@@ -4,15 +4,15 @@
   "version": "0.2.13",
   "type": "module",
   "scripts": {
-    "build:service": "esbuild service-src/index.ts --bundle --platform=node --target=node12 --format=cjs --outfile=services/com.atrishub.atrisstream.service/index.js --external:webos-service",
-    "dev:service": "npm run build:service && node services/com.atrishub.atrisstream.service/index.js --dev-port 8789",
+    "build:service": "esbuild service-src/index.ts --bundle --platform=node --target=node12 --format=cjs --outfile=services/com.atrishub.atrisstream.webos.service/index.js --external:webos-service",
+    "dev:service": "npm run build:service && node services/com.atrishub.atrisstream.webos.service/index.js --dev-port 8789",
     "dev:ui": "vite --port 5174",
     "dev": "node scripts/dev-runner.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.service.json",
     "build:ui": "vite build",
     "build": "npm run build:service && npm run typecheck && npm run build:ui && node scripts/prepare-dist.mjs",
     "test:service": "npm run build:service && node --test service-tests/*.test.mjs",
-    "package:ipk": "npm run build && ares-package dist services/com.atrishub.atrisstream.service -o build"
+    "package:ipk": "npm run build && ares-package dist services/com.atrishub.atrisstream.webos.service -o build"
   },
   "dependencies": {
     "hls.js": "^1.5.20",
