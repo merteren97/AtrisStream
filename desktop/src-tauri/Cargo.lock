@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "atris-stream-desktop"
-version = "0.2.16"
+version = "0.2.17"
 dependencies = [
  "atris-core",
  "atris-proxy",

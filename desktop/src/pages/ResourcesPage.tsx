@@ -229,6 +229,8 @@ export function ResourcesPage() {
     queryClient.invalidateQueries({ queryKey: ["sources"] });
     queryClient.invalidateQueries({ queryKey: ["sourceRepositories"] });
     queryClient.invalidateQueries({ queryKey: ["home"] });
+    queryClient.invalidateQueries({ queryKey: ["search"] });
+    queryClient.invalidateQueries({ queryKey: ["sourceSwitchCandidates"] });
   };
 
   // Direct source mutations

@@ -6,7 +6,7 @@ export type DefaultCategoryOption = "HOME" | CategoryOrderItem;
 export const DEFAULT_CATEGORY_ORDER: CategoryOrderItem[] = ["MOVIE", "TV", "ANIME"];
 
 export function getEffectiveCategoryOrder(
-  sources: InstalledSource[],
+  _sources: InstalledSource[],
   configuredOrder?: CategoryOrderItem[] | null
 ): CategoryOrderItem[] {
   const result: CategoryOrderItem[] = [];
@@ -22,17 +22,6 @@ export function getEffectiveCategoryOrder(
   if (Array.isArray(configuredOrder) && configuredOrder.length > 0) {
     for (let i = 0; i < configuredOrder.length; i += 1) {
       pushUnique(configuredOrder[i]);
-    }
-  } else {
-    const enabledSorted = sources
-      .filter((s) => s.enabled)
-      .slice()
-      .sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0));
-    for (let i = 0; i < enabledSorted.length; i += 1) {
-      const types = enabledSorted[i].supportedTypes || [];
-      for (let j = 0; j < types.length; j += 1) {
-        pushUnique(types[j]);
-      }
     }
   }
 

@@ -49,6 +49,7 @@ open class AtrisNetworkClient(
         .writeTimeout(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
+        .addInterceptor(PlaylistXorDecryptInterceptor())
         .addNetworkInterceptor(
             Interceptor { chain ->
                 val request = chain.request()

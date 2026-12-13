@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Loader2, Search as SearchIcon } from "lucide-react";
 import { MediaCardView } from "../components/MediaCardView";
@@ -13,6 +13,28 @@ export function SearchPage() {
   const activeSourceId = useAppStore((s) => s.activeSourceId);
   const openDetails = useAppStore((s) => s.openDetails);
 
+  const { data: sources = [] } = useQuery({
+    queryKey: ["sources"],
+    queryFn: api.getSources,
+  });
+
+  const enabledSources = useMemo(
+    () => sources.filter((s) => s.enabled),
+    [sources]
+  );
+
+  const effectiveActiveSourceId = useMemo(() => {
+    if (!activeSourceId) return null;
+    return enabledSources.some((s) => s.id === activeSourceId)
+      ? activeSourceId
+      : null;
+  }, [activeSourceId, enabledSources]);
+
+  const enabledSourcesKey = useMemo(
+    () => enabledSources.map((s) => s.id).join(","),
+    [enabledSources]
+  );
+
   const [debouncedQuery, setDebouncedQuery] = useState(searchQuery.trim());
 
   useEffect(() => {
@@ -23,9 +45,10 @@ export function SearchPage() {
   }, [searchQuery]);
 
   const { data: results = [], isFetching } = useQuery({
-    queryKey: ["search", debouncedQuery, activeSourceId],
-    queryFn: () => api.searchMedia(debouncedQuery, 1, activeSourceId),
-    enabled: debouncedQuery.length >= 2,
+    queryKey: ["search", debouncedQuery, effectiveActiveSourceId, enabledSourcesKey],
+    queryFn: () => api.searchMedia(debouncedQuery, 1, effectiveActiveSourceId),
+    enabled: debouncedQuery.length >= 2 && enabledSources.length > 0,
+    staleTime: 0,
   });
 
   const nonEmptyGroups = results.filter((g) => g.result.items.length > 0);

@@ -90,7 +90,7 @@ export function SourceSwitcherSheet({
   useEffect(() => {
     if (!open) return;
     setSearchInput(title);
-    setDebouncedQuery(title);
+    setDebouncedQuery(title.trim());
     setSwitchError(null);
   }, [open, title, currentSourceId, currentMediaId]);
 
@@ -147,6 +147,7 @@ export function SourceSwitcherSheet({
         uniqueAltTitles
       ),
     enabled: open && Boolean(selectedTargetSourceId) && debouncedQuery.length >= 1,
+    staleTime: 0,
   });
 
   const switchMutation = useMutation({

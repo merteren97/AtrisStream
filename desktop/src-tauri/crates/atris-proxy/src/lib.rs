@@ -431,6 +431,15 @@ async fn proxy_media_url(
         reqwest::header::CONTENT_LENGTH,
     ] {
         if let Some(val) = resp.headers().get(&header_name) {
+            if header_name == reqwest::header::CONTENT_TYPE {
+                if let Ok(ct_str) = val.to_str() {
+                    let normalized = normalize_media_content_type(ct_str);
+                    if let Ok(ax_val) = HeaderValue::from_str(normalized) {
+                        builder = builder.header(header::CONTENT_TYPE, ax_val);
+                    }
+                    continue;
+                }
+            }
             if let (Ok(ax_name), Ok(ax_val)) = (
                 HeaderName::from_bytes(header_name.as_str().as_bytes()),
                 HeaderValue::from_bytes(val.as_bytes()),
@@ -536,6 +545,16 @@ fn build_rewritten_hls_response(
     builder
         .body(Body::from(rewritten))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn normalize_media_content_type(content_type: &str) -> &str {
+    // Disguised HLS segments (e.g. FlixCloud `seg-*.png` served as `image/png`) are rejected
+    // by iOS AVPlayer / CoreMedia unless normalized to a binary media content type.
+    if content_type.trim().to_ascii_lowercase().starts_with("image/") {
+        "application/octet-stream"
+    } else {
+        content_type
+    }
 }
 
 fn should_sniff_hls_payload(content_type: Option<&str>, content_length: Option<u64>) -> bool {
@@ -1234,5 +1253,8 @@ mod tests {
         assert!(looks_like_hls_magic(b"#EXTM3U\n#EXT-X-VERSION:6\n/w/tok/v0\n"));
         assert!(looks_like_hls_magic(b"\xEF\xBB\xBF  #EXTM3U\n"));
         assert!(!looks_like_hls_magic(&[0x47, 0x40, 0x11, 0x10]));
+        assert_eq!(normalize_media_content_type("image/png"), "application/octet-stream");
+        assert_eq!(normalize_media_content_type("IMAGE/JPEG"), "application/octet-stream");
+        assert_eq!(normalize_media_content_type("video/mp2t"), "video/mp2t");
     }
 }

@@ -26,13 +26,13 @@ class CategoryOrderPolicyTest {
     )
 
     @Test
-    fun `unset custom order derives order from enabled sources by addedAt ascending`() {
+    fun `unset custom order defaults to movie tv anime regardless of source install order`() {
         val sources = listOf(
             source("movy", listOf(MediaType.MOVIE, MediaType.TV), addedAt = 200L),
             source("reanime", listOf(MediaType.ANIME), addedAt = 100L)
         )
         assertEquals(
-            listOf("ANIME", "MOVIE", "TV"),
+            listOf("MOVIE", "TV", "ANIME"),
             CategoryOrderPolicy.resolveOrder(sources, null)
         )
     }

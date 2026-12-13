@@ -728,9 +728,17 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           }
         });
 
+        const needsLocalProxy = Object.keys(activeStream.headers ?? {}).some((k) =>
+          k.toLowerCase().startsWith("x-atris-")
+        );
+        const mpvStreamUrl = needsLocalProxy
+          ? await api.registerProxyStream(activeStream.url, activeStream.headers)
+          : activeStream.url;
+        if (cancelled) return;
+
         await api.mpvLoad({
-          url: activeStream.url,
-          headers: activeStream.headers,
+          url: mpvStreamUrl,
+          headers: needsLocalProxy ? {} : activeStream.headers,
           resumePositionMs: session.resumePositionMs,
           subtitles: initialSubs,
           subtitleAppearance: subtitleAppearanceRef.current,

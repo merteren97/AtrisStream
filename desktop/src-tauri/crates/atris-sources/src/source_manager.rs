@@ -208,20 +208,42 @@ impl SourceManager {
             None => self.storage.get_enabled_sources()?,
         };
 
-        let mut results = Vec::new();
-        for src in targets {
+        let mut join_set = tokio::task::JoinSet::new();
+        for (idx, src) in targets.into_iter().enumerate() {
             let Ok(provider) = self.build_provider(&src).await else {
                 continue;
             };
-            if let Ok(paged) = provider.search(query, page).await {
-                results.push(SourceSearchResult {
-                    source_id: src.id,
-                    source_name: src.name,
-                    result: paged,
-                });
+            let q = query.to_string();
+            let src_id = src.id;
+            let src_name = src.name;
+            join_set.spawn(async move {
+                let res = tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    provider.search(&q, page),
+                )
+                .await;
+                match res {
+                    Ok(Ok(paged)) => Some((
+                        idx,
+                        SourceSearchResult {
+                            source_id: src_id,
+                            source_name: src_name,
+                            result: paged,
+                        },
+                    )),
+                    _ => None,
+                }
+            });
+        }
+
+        let mut indexed = Vec::new();
+        while let Some(joined) = join_set.join_next().await {
+            if let Ok(Some(item)) = joined {
+                indexed.push(item);
             }
         }
-        Ok(results)
+        indexed.sort_by_key(|(idx, _)| *idx);
+        Ok(indexed.into_iter().map(|(_, r)| r).collect())
     }
 
     pub async fn get_details(
@@ -335,6 +357,37 @@ impl SourceManager {
                         if let Ok(Ok(paged)) = tokio::time::timeout(
                             std::time::Duration::from_secs(8),
                             provider.search(fb, 1),
+                        )
+                        .await
+                        {
+                            paged_items = paged
+                                .items
+                                .into_iter()
+                                .filter(|c| c.r#type == media_type)
+                                .collect();
+                        }
+                    }
+                }
+
+                // If still empty on a long/punctuated title, retry with a concise 4-word sanitized query
+                if paged_items.is_empty() {
+                    let base_for_short = fb_title.as_deref().unwrap_or(&q_title);
+                    let short_words: Vec<&str> = base_for_short
+                        .split(|c: char| !c.is_alphanumeric())
+                        .filter(|w| !w.is_empty())
+                        .take(4)
+                        .collect();
+                    let short_query = short_words.join(" ");
+                    if short_words.len() >= 2
+                        && !short_query.eq_ignore_ascii_case(&q_title)
+                        && fb_title
+                            .as_deref()
+                            .map(|f| !short_query.eq_ignore_ascii_case(f))
+                            .unwrap_or(true)
+                    {
+                        if let Ok(Ok(paged)) = tokio::time::timeout(
+                            std::time::Duration::from_secs(8),
+                            provider.search(&short_query, 1),
                         )
                         .await
                         {

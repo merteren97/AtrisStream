@@ -11,10 +11,10 @@ function isCategoryType(value: unknown): value is CategoryType {
 /**
  * Resolves the display order of main media categories ("MOVIE", "TV", "ANIME").
  * - If `categoryOrder` is explicitly configured, validates and completes it with any missing categories.
- * - Otherwise, orders categories by first-seen `supportedTypes` across enabled sources sorted by `addedAt` ASC.
+ * - Otherwise, defaults to Movies -> Series -> Anime (`["MOVIE", "TV", "ANIME"]`).
  */
 export function resolveCategoryOrder(
-  sources: InstalledSource[],
+  _sources: InstalledSource[],
   categoryOrder?: CategoryType[] | null
 ): CategoryType[] {
   const result: CategoryType[] = [];
@@ -31,19 +31,6 @@ export function resolveCategoryOrder(
     for (const item of categoryOrder) {
       if (isCategoryType(item)) {
         pushUnique(item);
-      }
-    }
-  } else {
-    const enabledSorted = sources
-      .filter((s) => s.enabled)
-      .slice()
-      .sort((a, b) => (a.addedAt ?? 0) - (b.addedAt ?? 0));
-
-    for (const src of enabledSorted) {
-      for (const mediaType of src.supportedTypes) {
-        if (isCategoryType(mediaType)) {
-          pushUnique(mediaType);
-        }
       }
     }
   }
