@@ -290,21 +290,6 @@ ${onCreateOverride}
         }
     }
 
-    private fun escapeJsString(value: String): String {
-        val sb = StringBuilder(value.length + 16)
-        for (ch in value) {
-            when (ch) {
-                '\\\\' -> sb.append("\\\\\\\\")
-                '"' -> sb.append("\\\\\"")
-                '\\n' -> sb.append("\\\\n")
-                '\\r' -> sb.append("\\\\r")
-                '\\t' -> sb.append("\\\\t")
-                else -> sb.append(ch)
-            }
-        }
-        return sb.toString()
-    }
-
     internal fun dispatchAndroidUpdateEvent(
         stage: String,
         downloadedBytes: Long,
@@ -312,10 +297,21 @@ ${onCreateOverride}
         percent: Double,
         error: String? = null
     ) {
-        val errJson = if (error != null) "\\"\${escapeJsString(error)}\\"" else "null"
-        val totalJson = if (totalBytes > 0L) totalBytes.toString() else "null"
-        val pct = percent.coerceIn(0.0, 100.0)
-        val payload = "{\\"stage\\":\\"\${escapeJsString(stage)}\\",\\"downloadedBytes\\":$downloadedBytes,\\"totalBytes\\":$totalJson,\\"percent\\":$pct,\\"error\\":$errJson}"
+        val payload = org.json.JSONObject().apply {
+            put("stage", stage)
+            put("downloadedBytes", downloadedBytes)
+            if (totalBytes > 0L) {
+                put("totalBytes", totalBytes)
+            } else {
+                put("totalBytes", org.json.JSONObject.NULL)
+            }
+            put("percent", percent.coerceIn(0.0, 100.0))
+            if (error != null) {
+                put("error", error)
+            } else {
+                put("error", org.json.JSONObject.NULL)
+            }
+        }.toString()
         atrisWebView?.post {
             atrisWebView?.evaluateJavascript(
                 "window.__atrisAndroidUpdateProgress && window.__atrisAndroidUpdateProgress($payload);",
