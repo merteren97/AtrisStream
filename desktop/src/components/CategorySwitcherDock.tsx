@@ -1,5 +1,9 @@
+import { useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Film, Flame, Sparkles, Tv } from "lucide-react";
 import { usePreferences } from "../hooks/usePreferences";
+import { categoryToRoute, resolveCategoryOrder } from "../lib/categories";
+import { api } from "../lib/tauri";
 import { useAppStore, type NavRoute } from "../store/appStore";
 
 interface CategorySwitcherDockProps {
@@ -7,8 +11,24 @@ interface CategorySwitcherDockProps {
 }
 
 export function CategorySwitcherDock({ activeRoute }: CategorySwitcherDockProps) {
-  const { t } = usePreferences();
+  const { prefs, t } = usePreferences();
   const navigate = useAppStore((s) => s.navigate);
+
+  const { data: sources = [] } = useQuery({
+    queryKey: ["sources"],
+    queryFn: api.getSources,
+  });
+
+  const orderedCategories = useMemo(
+    () => resolveCategoryOrder(sources, prefs.categoryOrder),
+    [sources, prefs.categoryOrder]
+  );
+
+  const categoryMeta = {
+    MOVIE: { label: t.home.categoryMovies, icon: Film },
+    TV: { label: t.home.categorySeries, icon: Tv },
+    ANIME: { label: t.home.categoryAnime, icon: Flame },
+  } as const;
 
   const categories: {
     id: Extract<NavRoute, "home" | "movies" | "series" | "anime">;
@@ -16,9 +36,11 @@ export function CategorySwitcherDock({ activeRoute }: CategorySwitcherDockProps)
     icon: typeof Sparkles;
   }[] = [
     { id: "home", label: t.home.categoryAll, icon: Sparkles },
-    { id: "movies", label: t.home.categoryMovies, icon: Film },
-    { id: "series", label: t.home.categorySeries, icon: Tv },
-    { id: "anime", label: t.home.categoryAnime, icon: Flame },
+    ...orderedCategories.map((cat) => ({
+      id: categoryToRoute(cat),
+      label: categoryMeta[cat].label,
+      icon: categoryMeta[cat].icon,
+    })),
   ];
 
   return (

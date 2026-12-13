@@ -51,7 +51,8 @@ class AppContainer(context: Context) {
 
     val sourceManager: SourceManager = SourceManager(
         networkClient = networkClient,
-        repository = repository
+        repository = repository,
+        preferencesRepository = preferencesRepository
     )
 
     val imageLoader: ImageLoader = ImageLoader.Builder(appContext)

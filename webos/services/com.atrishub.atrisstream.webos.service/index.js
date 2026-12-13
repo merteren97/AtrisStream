@@ -444,7 +444,7 @@ async function fetchWeeklyAnimeSchedule(storage) {
 // service-src/lanSync.ts
 var http2 = __toESM(require("http"), 1);
 var os = __toESM(require("os"), 1);
-var APP_VERSION = "0.2.13";
+var APP_VERSION = "0.2.14";
 function listLocalIpv4Addresses() {
   const ifaces = os.networkInterfaces();
   const out = [];
@@ -784,6 +784,7 @@ function validateHttpUrl(raw) {
 // service-src/sourceEngine.ts
 var MAX_REPO_BYTES = 2 * 1024 * 1024;
 var MAX_PLUGIN_BYTES = 512 * 1024;
+var OFFICIAL_REPO_URL = "https://raw.githubusercontent.com/merteren97/AtrisStream-Sources/main/repo.json";
 function sha256Hex(text) {
   return crypto.createHash("sha256").update(text, "utf8").digest("hex");
 }
@@ -1429,6 +1430,30 @@ var SourceEngine = class {
     this.pluginCache.delete("open_cinema_demo");
     return this.storage.getAllSources();
   }
+  async seedDefaultRepositoryIfNeeded() {
+    if (this.storage.isDefaultRepoSeeded()) return;
+    if (this.storage.getRepositories().length === 0) {
+      try {
+        await this.addSourceRepository(OFFICIAL_REPO_URL);
+      } catch (err) {
+        const now = Date.now();
+        this.storage.upsertRepository(
+          {
+            url: OFFICIAL_REPO_URL,
+            name: "AtrisStream-Sources",
+            description: null,
+            homepage: null,
+            version: null,
+            addedAt: now,
+            lastSyncedAt: 0,
+            lastError: err instanceof Error ? err.message : String(err)
+          },
+          null
+        );
+      }
+    }
+    this.storage.setDefaultRepoSeeded(true);
+  }
   getSourceRepositories() {
     const repos = this.storage.getRepositories();
     const out = [];
@@ -1854,7 +1879,10 @@ var DEFAULT_PREFERENCES = {
   primaryTvSourceId: null,
   primaryAnimeSourceId: null,
   trackSeriesNewEpisodes: true,
-  lastPastedSourceUrl: null
+  lastPastedSourceUrl: null,
+  categoryOrder: null,
+  defaultCategory: null,
+  hasSeenCategoryOrderHint: false
 };
 function generatePin() {
   const num = crypto2.randomInt ? crypto2.randomInt(1e5, 1e6) : Math.floor(1e5 + Math.random() * 9e5);
@@ -1903,7 +1931,8 @@ var ServiceStorage = class {
       preferences: {
         ...DEFAULT_PREFERENCES,
         subtitleAppearance: { ...DEFAULT_PREFERENCES.subtitleAppearance }
-      }
+      },
+      defaultRepoSeeded: false
     };
   }
   loadFromDisk() {
@@ -1933,7 +1962,8 @@ var ServiceStorage = class {
             ...base.preferences.subtitleAppearance,
             ...((_a = parsed.preferences) == null ? void 0 : _a.subtitleAppearance) || {}
           }
-        }
+        },
+        defaultRepoSeeded: Boolean(parsed.defaultRepoSeeded)
       };
     } catch {
       return this.createEmptyState();
@@ -1943,6 +1973,13 @@ var ServiceStorage = class {
     const tmpPath = `${this.filePath}.${process.pid}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(this.state), "utf8");
     fs.renameSync(tmpPath, this.filePath);
+  }
+  isDefaultRepoSeeded() {
+    return Boolean(this.state.defaultRepoSeeded);
+  }
+  setDefaultRepoSeeded(seeded) {
+    this.state.defaultRepoSeeded = seeded;
+    this.flush();
   }
   getAllSources() {
     return this.state.sources.slice();
@@ -2276,7 +2313,8 @@ var ServiceStorage = class {
   getPreferences() {
     return {
       ...this.state.preferences,
-      subtitleAppearance: { ...this.state.preferences.subtitleAppearance }
+      subtitleAppearance: { ...this.state.preferences.subtitleAppearance },
+      categoryOrder: Array.isArray(this.state.preferences.categoryOrder) ? [...this.state.preferences.categoryOrder] : null
     };
   }
   savePreferences(prefs) {
@@ -2960,6 +2998,7 @@ var ServiceRuntime = class {
   async initialize(syncPort = 8787) {
     await this.proxy.ensureStarted();
     await this.lanSync.startServer(syncPort);
+    await this.sourceEngine.seedDefaultRepositoryIfNeeded();
   }
   async shutdown() {
     await this.proxy.stop();
@@ -2970,7 +3009,7 @@ var ServiceRuntime = class {
       case "ping":
         return {
           ok: true,
-          version: "0.2.13",
+          version: "0.2.14",
           proxyPort: this.proxy.getPort(),
           syncServer: this.lanSync.getServerInfo()
         };

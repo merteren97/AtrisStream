@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ChevronLeft } from "lucide-react";
+import { CategoryOrderHintModal } from "./components/CategoryOrderHintModal";
 import { MobileBottomNav } from "./components/MobileBottomNav";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
@@ -12,6 +13,7 @@ import { useMobileSwipeBack } from "./hooks/useMobileSwipeBack";
 import { usePreferences } from "./hooks/usePreferences";
 import { useAutoUpdateCheck, useUpdaterStore } from "./hooks/useUpdater";
 import { useAutoCheckSourceRepositories } from "./hooks/useSourceUpdates";
+import { defaultCategoryToRoute } from "./lib/categories";
 import { installNativeHardening } from "./lib/nativeHardening";
 import { isMobileOS, useIsMobileLayout } from "./lib/platform";
 import { api } from "./lib/tauri";
@@ -28,7 +30,7 @@ const isTauriEnv = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 export default function App() {
-  const { t } = usePreferences();
+  const { prefs, t, isLoading: prefsLoading, savePreferences } = usePreferences();
   const queryClient = useQueryClient();
   const mobileOS = isMobileOS();
   const isMobileLayout = useIsMobileLayout();
@@ -37,8 +39,41 @@ export default function App() {
   const goBackFromDetails = useAppStore((s) => s.goBackFromDetails);
   const playerSession = useAppStore((s) => s.playerSession);
   const [isFrameEdgeVisible, setIsFrameEdgeVisible] = useState(!mobileOS);
+  const [hintDismissedLocally, setHintDismissedLocally] = useState(false);
+  const hasAppliedDefaultCategoryRef = useRef(false);
   const updateInfo = useUpdaterStore((s) => s.updateInfo);
   const openUpdateModal = useUpdaterStore((s) => s.openModal);
+
+  const { data: sources = [], isLoading: sourcesLoading } = useQuery({
+    queryKey: ["sources"],
+    queryFn: api.getSources,
+  });
+  const enabledSources = sources.filter((s) => s.enabled);
+
+  useEffect(() => {
+    if (prefsLoading || hasAppliedDefaultCategoryRef.current) return;
+    hasAppliedDefaultCategoryRef.current = true;
+    const targetRoute = defaultCategoryToRoute(prefs.defaultCategory);
+    if (targetRoute !== "home" && route === "home") {
+      navigate(targetRoute);
+    }
+  }, [prefsLoading, prefs.defaultCategory, route, navigate]);
+
+  const showCategoryOrderHint =
+    !prefsLoading &&
+    !sourcesLoading &&
+    !hintDismissedLocally &&
+    enabledSources.length > 0 &&
+    !prefs.hasSeenCategoryOrderHint &&
+    !prefs.categoryOrder;
+
+  const dismissCategoryOrderHint = (openSettings: boolean) => {
+    setHintDismissedLocally(true);
+    void savePreferences({ ...prefs, hasSeenCategoryOrderHint: true }).catch(() => {});
+    if (openSettings) {
+      navigate("settings");
+    }
+  };
 
   useAutoUpdateCheck();
   useAutoCheckSourceRepositories();
@@ -258,6 +293,11 @@ export default function App() {
       </div>
 
       {playerSession && <PlayerOverlay session={playerSession} />}
+      <CategoryOrderHintModal
+        open={showCategoryOrderHint}
+        onDismiss={() => dismissCategoryOrderHint(false)}
+        onOpenSettings={() => dismissCategoryOrderHint(true)}
+      />
       <UpdateModal />
       {swipeBack.active && (
         <div

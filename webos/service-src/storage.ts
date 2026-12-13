@@ -32,6 +32,7 @@ interface PersistedState {
   syncServerPin: string;
   authorizedSyncTokens: string[];
   preferences: AppPreferences;
+  defaultRepoSeeded?: boolean;
 }
 
 const DEFAULT_PREFERENCES: AppPreferences = {
@@ -50,6 +51,9 @@ const DEFAULT_PREFERENCES: AppPreferences = {
   primaryAnimeSourceId: null,
   trackSeriesNewEpisodes: true,
   lastPastedSourceUrl: null,
+  categoryOrder: null,
+  defaultCategory: null,
+  hasSeenCategoryOrderHint: false,
 };
 
 function generatePin(): string {
@@ -114,6 +118,7 @@ export class ServiceStorage {
         ...DEFAULT_PREFERENCES,
         subtitleAppearance: { ...DEFAULT_PREFERENCES.subtitleAppearance },
       },
+      defaultRepoSeeded: false,
     };
   }
 
@@ -149,6 +154,7 @@ export class ServiceStorage {
             ...(parsed.preferences?.subtitleAppearance || {}),
           },
         },
+        defaultRepoSeeded: Boolean(parsed.defaultRepoSeeded),
       };
     } catch {
       return this.createEmptyState();
@@ -159,6 +165,15 @@ export class ServiceStorage {
     const tmpPath = `${this.filePath}.${process.pid}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(this.state), "utf8");
     fs.renameSync(tmpPath, this.filePath);
+  }
+
+  isDefaultRepoSeeded(): boolean {
+    return Boolean(this.state.defaultRepoSeeded);
+  }
+
+  setDefaultRepoSeeded(seeded: boolean): void {
+    this.state.defaultRepoSeeded = seeded;
+    this.flush();
   }
 
   getAllSources(): InstalledSource[] {
@@ -563,6 +578,9 @@ export class ServiceStorage {
     return {
       ...this.state.preferences,
       subtitleAppearance: { ...this.state.preferences.subtitleAppearance },
+      categoryOrder: Array.isArray(this.state.preferences.categoryOrder)
+        ? [...this.state.preferences.categoryOrder]
+        : null,
     };
   }
 

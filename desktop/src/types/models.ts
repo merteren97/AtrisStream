@@ -314,6 +314,9 @@ export interface SubtitleAppearance {
   verticalOffsetPct?: number;
 }
 
+export type CategoryType = "MOVIE" | "TV" | "ANIME";
+export type DefaultCategory = "HOME" | CategoryType;
+
 export interface AppPreferences {
   playerEngine: PlayerEngine;
   hardwareDecoding: boolean;
@@ -327,6 +330,9 @@ export interface AppPreferences {
   primaryTvSourceId?: string | null;
   primaryAnimeSourceId?: string | null;
   trackSeriesNewEpisodes?: boolean;
+  categoryOrder?: CategoryType[] | null;
+  defaultCategory?: DefaultCategory | null;
+  hasSeenCategoryOrderHint?: boolean;
 }
 
 export interface PlayerCapabilities {

@@ -339,6 +339,111 @@ impl AtrisStorage {
             )?;
         }
 
+        // One-time migration: v3_remove_builtin_sources_remap_ids
+        let v3_applied: Option<String> = conn
+            .query_row(
+                "SELECT value FROM schema_meta WHERE key = 'v3_remove_builtin_sources_remap_ids' LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if v3_applied.is_none() {
+            const LEGACY_SOURCE_ID_MAP: [(&str, &str); 3] = [
+                ("builtin_movy_sx", "movy"),
+                ("builtin_reanime", "reanime"),
+                ("builtin_animex", "animex"),
+            ];
+
+            for (old_id, new_id) in LEGACY_SOURCE_ID_MAP {
+                conn.execute(
+                    "UPDATE OR IGNORE watchlist
+                     SET key_id = ?2 || ':' || media_id,
+                         source_id = ?2
+                     WHERE source_id = ?1",
+                    params![old_id, new_id],
+                )?;
+                conn.execute("DELETE FROM watchlist WHERE source_id = ?1", params![old_id])?;
+
+                conn.execute(
+                    "UPDATE OR IGNORE watch_progress
+                     SET key_id = CASE
+                             WHEN key_id LIKE (?1 || ':%') THEN ?2 || substr(key_id, length(?1) + 1)
+                             ELSE key_id
+                         END,
+                         source_id = ?2
+                     WHERE source_id = ?1",
+                    params![old_id, new_id],
+                )?;
+                conn.execute(
+                    "DELETE FROM watch_progress WHERE source_id = ?1",
+                    params![old_id],
+                )?;
+
+                conn.execute(
+                    "UPDATE OR IGNORE media_source_links
+                     SET source_id = ?2
+                     WHERE source_id = ?1",
+                    params![old_id, new_id],
+                )?;
+                conn.execute(
+                    "DELETE FROM media_source_links WHERE source_id = ?1",
+                    params![old_id],
+                )?;
+
+                conn.execute(
+                    "UPDATE canonical_media
+                     SET preferred_source_id = ?2
+                     WHERE preferred_source_id = ?1",
+                    params![old_id, new_id],
+                )?;
+            }
+
+            let raw_prefs: Option<String> = conn
+                .query_row(
+                    "SELECT json FROM preferences WHERE id = 1 LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(json_str) = raw_prefs {
+                if let Ok(mut prefs) = serde_json::from_str::<AppPreferences>(&json_str) {
+                    let mut changed = false;
+                    for slot in [
+                        &mut prefs.primary_movie_source_id,
+                        &mut prefs.primary_tv_source_id,
+                        &mut prefs.primary_anime_source_id,
+                    ] {
+                        if let Some(id) = slot.as_deref() {
+                            let remapped = match id {
+                                "builtin_movy_sx" => Some("movy"),
+                                "builtin_reanime" => Some("reanime"),
+                                "builtin_animex" => Some("animex"),
+                                _ => None,
+                            };
+                            if let Some(new_id) = remapped {
+                                *slot = Some(new_id.to_string());
+                                changed = true;
+                            }
+                        }
+                    }
+                    if changed {
+                        if let Ok(updated_json) = serde_json::to_string(&prefs) {
+                            conn.execute(
+                                "INSERT OR REPLACE INTO preferences (id, json) VALUES (1, ?1)",
+                                params![updated_json],
+                            )?;
+                        }
+                    }
+                }
+            }
+
+            conn.execute("DELETE FROM installed_sources WHERE is_built_in = 1", [])?;
+            conn.execute(
+                "INSERT INTO schema_meta (key, value) VALUES ('v3_remove_builtin_sources_remap_ids', '1')",
+                [],
+            )?;
+        }
+
         // Idempotent cleanup: deduplicate any existing watchlist rows sharing the same canonical_id.
         deduplicate_watchlist_by_canonical_id_conn(&conn)?;
 
@@ -524,6 +629,27 @@ impl AtrisStorage {
             params![repo_url],
         )?;
         Ok(affected)
+    }
+
+    pub fn is_default_repo_seeded(&self) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let val: Option<String> = conn
+            .query_row(
+                "SELECT value FROM schema_meta WHERE key = 'default_repo_seeded' LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(matches!(val.as_deref(), Some("1") | Some("true")))
+    }
+
+    pub fn set_default_repo_seeded(&self, seeded: bool) -> Result<(), StorageError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('default_repo_seeded', ?1)",
+            params![if seeded { "1" } else { "0" }],
+        )?;
+        Ok(())
     }
 
     // -------------------------------------------------------------------------
@@ -2835,8 +2961,129 @@ mod tests {
 
         let items = storage.get_watchlist().unwrap();
         assert_eq!(items.len(), 1);
+        assert_eq!(items[0].source_id, "reanime");
         assert_eq!(items[0].known_episode_count, 0);
         assert!(!items[0].has_new_episode);
+    }
+
+    #[test]
+    fn v3_migration_remaps_builtin_ids_handles_conflicts_and_deletes_builtins() {
+        let storage = AtrisStorage::open_in_memory().unwrap();
+        {
+            let conn = storage.lock().unwrap();
+            conn.execute(
+                "DELETE FROM schema_meta WHERE key = 'v3_remove_builtin_sources_remap_ids'",
+                [],
+            )
+            .unwrap();
+
+            // Installed sources: one legacy built-in, one user plugin
+            conn.execute(
+                "INSERT INTO installed_sources (id, name, version, base_url, driver_type, enabled, is_built_in, supported_types, languages, added_at)
+                 VALUES ('builtin_movy_sx', 'Movy', '1.0', 'https://movy.sx', 'BUILTIN', 1, 1, '[\"MOVIE\"]', '[\"tr\"]', 100)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO installed_sources (id, name, version, base_url, driver_type, enabled, is_built_in, supported_types, languages, added_at)
+                 VALUES ('custom_src', 'Custom', '1.0', 'https://example.com', 'JSON_MANIFEST', 1, 0, '[\"MOVIE\"]', '[\"en\"]', 100)",
+                [],
+            )
+            .unwrap();
+
+            // Watchlist: non-conflicting + conflicting pair
+            conn.execute(
+                "INSERT INTO watchlist (key_id, media_id, source_id, type, title, added_at)
+                 VALUES ('builtin_movy_sx:550', '550', 'builtin_movy_sx', 'MOVIE', 'Fight Club', 100)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO watchlist (key_id, media_id, source_id, type, title, added_at)
+                 VALUES ('reanime:solo', 'solo', 'reanime', 'ANIME', 'Solo New', 200)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO watchlist (key_id, media_id, source_id, type, title, added_at)
+                 VALUES ('builtin_reanime:solo', 'solo', 'builtin_reanime', 'ANIME', 'Solo Old', 100)",
+                [],
+            )
+            .unwrap();
+
+            // Watch progress: non-conflicting + conflicting pair
+            conn.execute(
+                "INSERT INTO watch_progress (key_id, media_id, source_id, type, title, season_number, episode_number, position_ms, duration_ms, updated_at, is_completed)
+                 VALUES ('builtin_movy_sx:550:s1:e1', '550', 'builtin_movy_sx', 'TV', 'Show', 1, 1, 5000, 10000, 100, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO watch_progress (key_id, media_id, source_id, type, title, season_number, episode_number, position_ms, duration_ms, updated_at, is_completed)
+                 VALUES ('animex:10:s1:e2', '10', 'animex', 'ANIME', 'New', 1, 2, 9000, 10000, 200, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO watch_progress (key_id, media_id, source_id, type, title, season_number, episode_number, position_ms, duration_ms, updated_at, is_completed)
+                 VALUES ('builtin_animex:10:s1:e2', '10', 'builtin_animex', 'ANIME', 'Old', 1, 2, 1000, 10000, 100, 0)",
+                [],
+            )
+            .unwrap();
+
+            // Canonical media & links
+            conn.execute(
+                "INSERT INTO canonical_media (canonical_id, media_type, primary_title, preferred_source_id, preferred_media_id, updated_at)
+                 VALUES ('cm1', 'ANIME', 'Solo', 'builtin_reanime', 'solo', 100)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO media_source_links (source_id, media_id, canonical_id, media_type, source_title, match_kind, episode_offset, linked_at)
+                 VALUES ('builtin_animex', '10', 'cm1', 'ANIME', 'Solo', 'manual', 0, 100)",
+                [],
+            )
+            .unwrap();
+
+            // Preferences
+            conn.execute(
+                "INSERT OR REPLACE INTO preferences (id, json) VALUES (1, ?1)",
+                params![r#"{"playerEngine":"libmpv","hardwareDecoding":true,"preferredQuality":"Auto","preferredSubtitleLang":"tr","language":"tr","subtitleAppearance":{"fontSizeSp":20.0,"textColorArgb":4294967295,"backgroundColorArgb":2147483648,"edgeType":1},"primaryMovieSourceId":"builtin_movy_sx","primaryTvSourceId":"builtin_movy_sx","primaryAnimeSourceId":"builtin_reanime"}"#],
+            )
+            .unwrap();
+        }
+
+        storage.init_schema().unwrap();
+        // Idempotent second run
+        storage.init_schema().unwrap();
+
+        assert!(storage.get_source_by_id("builtin_movy_sx").unwrap().is_none());
+        assert!(storage.get_source_by_id("custom_src").unwrap().is_some());
+
+        let wl = storage.get_watchlist().unwrap();
+        assert_eq!(wl.len(), 2);
+        assert!(wl.iter().any(|w| w.source_id == "movy" && w.media_id == "550"));
+        assert!(wl.iter().any(|w| w.source_id == "reanime" && w.media_id == "solo" && w.title == "Solo New"));
+
+        let wp_movy = storage
+            .get_latest_progress_for_media("movy", "550")
+            .unwrap()
+            .unwrap();
+        assert_eq!(wp_movy.position_ms, 5000);
+        let wp_animex = storage
+            .get_latest_progress_for_media("animex", "10")
+            .unwrap()
+            .unwrap();
+        assert_eq!(wp_animex.position_ms, 9000);
+
+        let prefs = storage.get_preferences().unwrap();
+        assert_eq!(prefs.primary_movie_source_id.as_deref(), Some("movy"));
+        assert_eq!(prefs.primary_tv_source_id.as_deref(), Some("movy"));
+        assert_eq!(prefs.primary_anime_source_id.as_deref(), Some("reanime"));
+
+        assert!(!storage.is_default_repo_seeded().unwrap());
+        storage.set_default_repo_seeded(true).unwrap();
+        assert!(storage.is_default_repo_seeded().unwrap());
     }
 
     #[test]
@@ -3020,7 +3267,7 @@ mod tests {
         storage.init_schema().unwrap();
 
         let inv = storage
-            .get_watchlist_item("builtin_movy_sx", "invincible")
+            .get_watchlist_item("movy", "invincible")
             .unwrap()
             .unwrap();
         assert!(!inv.has_new_episode);
@@ -3030,7 +3277,7 @@ mod tests {
         assert_eq!(inv.last_checked_at, 0);
 
         let percy = storage
-            .get_watchlist_item("builtin_movy_sx", "percy")
+            .get_watchlist_item("movy", "percy")
             .unwrap()
             .unwrap();
         assert_eq!(percy.last_watched_episode, Some(4));

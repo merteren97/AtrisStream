@@ -69,6 +69,25 @@ val topLevelDestinations = listOf(
     NavDestination(Screen.Settings.route, R.string.nav_settings, Icons.Default.Settings)
 )
 
+private val categoryDestinationsByKey = mapOf(
+    "MOVIE" to NavDestination(Screen.Movies.route, R.string.nav_movies, Icons.Default.Movie),
+    "TV" to NavDestination(Screen.Series.route, R.string.nav_series, Icons.Default.Tv),
+    "ANIME" to NavDestination(Screen.Anime.route, R.string.nav_anime, Icons.Default.AutoAwesome)
+)
+
+private fun buildOrderedDestinations(categoryOrder: List<String>): List<NavDestination> {
+    val orderedCategories = CategoryOrderPolicy.resolveOrder(emptyList(), categoryOrder)
+        .mapNotNull { categoryDestinationsByKey[it] }
+    return listOf(NavDestination(Screen.Home.route, R.string.nav_home, Icons.Default.Home)) +
+        orderedCategories +
+        listOf(
+            NavDestination(Screen.Search.route, R.string.nav_search, Icons.Default.Search),
+            NavDestination(Screen.Watchlist.route, R.string.nav_watchlist, Icons.Default.Bookmark),
+            NavDestination(Screen.Resources.route, R.string.nav_resources, Icons.Default.Extension),
+            NavDestination(Screen.Settings.route, R.string.nav_settings, Icons.Default.Settings)
+        )
+}
+
 /**
  * Collapsible left-edge TV Navigation Rail. Expands smoothly when any rail item receives D-pad focus.
  */
@@ -76,10 +95,12 @@ val topLevelDestinations = listOf(
 fun TvNavigationRail(
     currentRoute: String?,
     sourceUpdateCount: Int = 0,
+    categoryOrder: List<String> = CategoryOrderPolicy.DEFAULT_ORDER,
     onExpandedChange: (Boolean) -> Unit = {},
     onNavigate: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val destinations = remember(categoryOrder) { buildOrderedDestinations(categoryOrder) }
     var isRailFocused by remember { mutableStateOf(false) }
     val railWidth by animateDpAsState(
         targetValue = if (isRailFocused) 224.dp else 72.dp,
@@ -130,7 +151,7 @@ fun TvNavigationRail(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            topLevelDestinations.forEach { dest ->
+            destinations.forEach { dest ->
                 val selected = currentRoute == dest.route
                 val badgeCount = if (dest.route == Screen.Resources.route) sourceUpdateCount else 0
                 RailItem(

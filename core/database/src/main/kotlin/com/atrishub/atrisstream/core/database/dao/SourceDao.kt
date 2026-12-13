@@ -32,4 +32,7 @@ interface SourceDao {
 
     @Query("DELETE FROM installed_sources WHERE repoUrl = :repoUrl AND isBuiltIn = 0")
     suspend fun deleteByRepoUrl(repoUrl: String)
+
+    @Query("DELETE FROM installed_sources WHERE isBuiltIn = 1")
+    suspend fun deleteAllBuiltIns()
 }

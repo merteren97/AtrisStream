@@ -1,10 +1,11 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Film, Flame, Info, Play, RefreshCw, Sparkles, Tv } from "lucide-react";
+import { Film, Flame, Info, Play, RefreshCw, Server, Sparkles, Tv } from "lucide-react";
 import { CategorySwitcherDock } from "../components/CategorySwitcherDock";
 import { HorizontalRow } from "../components/HorizontalRow";
 import { MediaCardView } from "../components/MediaCardView";
 import { usePreferences } from "../hooks/usePreferences";
+import { resolveCategoryOrder } from "../lib/categories";
 import {
   formatNewEpisodeBadge,
   formatWatchedSubtitle,
@@ -34,18 +35,49 @@ export function HomePage() {
   const queryClient = useQueryClient();
   const activeSourceId = useAppStore((s) => s.activeSourceId);
   const navigate = useAppStore((s) => s.navigate);
+  const openReposTab = useAppStore((s) => s.openReposTab);
   const openDetails = useAppStore((s) => s.openDetails);
   const openPlayer = useAppStore((s) => s.openPlayer);
 
-  const { data: sources = [] } = useQuery({
+  const { data: sources = [], isLoading: loadingSources } = useQuery({
     queryKey: ["sources"],
     queryFn: api.getSources,
   });
 
-  const homeSourceId =
-    activeSourceId ??
-    prefs.primaryMovieSourceId ??
-    sources.find((s) => s.enabled)?.id;
+  const homeSourceId = useMemo(() => {
+    const enabledSources = sources.filter((s) => s.enabled);
+    if (activeSourceId) return activeSourceId;
+    if (
+      prefs.primaryMovieSourceId &&
+      enabledSources.some((s) => s.id === prefs.primaryMovieSourceId)
+    ) {
+      return prefs.primaryMovieSourceId;
+    }
+
+    const orderedCategories = resolveCategoryOrder(sources, prefs.categoryOrder);
+    for (const cat of orderedCategories) {
+      const preferredId =
+        cat === "MOVIE"
+          ? prefs.primaryMovieSourceId
+          : cat === "TV"
+            ? prefs.primaryTvSourceId
+            : prefs.primaryAnimeSourceId;
+      if (preferredId && enabledSources.some((s) => s.id === preferredId)) {
+        return preferredId;
+      }
+      const matching = enabledSources.find((s) => s.supportedTypes.includes(cat));
+      if (matching) return matching.id;
+    }
+
+    return enabledSources[0]?.id;
+  }, [
+    sources,
+    activeSourceId,
+    prefs.primaryMovieSourceId,
+    prefs.primaryTvSourceId,
+    prefs.primaryAnimeSourceId,
+    prefs.categoryOrder,
+  ]);
 
   const {
     data: homeSections = [],
@@ -354,23 +386,46 @@ export function HomePage() {
           );
         })}
 
-      {/* Empty state */}
-      {!loadingHome && homeSections.length === 0 && (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-[#111318] p-12 text-center">
+      {/* Zero-sources onboarding or empty state */}
+      {!loadingSources && sources.length === 0 ? (
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-[#111318] p-10 text-center sm:p-12">
+          <span className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--accent-ice)]/30 bg-[var(--accent-ice)]/10 text-[var(--accent-ice)]">
+            <Server className="h-6 w-6" />
+          </span>
           <p className="text-lg font-semibold text-[#F8FAFC]">
-            {t.home.emptyTitle}
+            {t.home.noSourcesTitle}
           </p>
-          <p className="mt-1 max-w-md text-sm text-[#8B95A7]">
-            {t.home.emptyHint}
+          <p className="mt-1.5 max-w-md text-sm text-[#8B95A7]">
+            {t.home.noSourcesHint}
           </p>
           <button
-            onClick={() => refetchHome()}
-            className="btn-obsidian-primary mt-4 flex items-center gap-2 px-4 py-2 text-sm"
+            type="button"
+            onClick={openReposTab}
+            className="btn-obsidian-primary mt-5 flex min-h-[44px] items-center gap-2 px-5 py-2.5 text-sm font-semibold"
           >
-            <RefreshCw className="h-4 w-4" />
-            <span>{t.common.retry}</span>
+            <Server className="h-4 w-4" />
+            <span>{t.home.installSourcesBtn}</span>
           </button>
         </div>
+      ) : (
+        !loadingHome &&
+        homeSections.length === 0 && (
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-[#111318] p-12 text-center">
+            <p className="text-lg font-semibold text-[#F8FAFC]">
+              {t.home.emptyTitle}
+            </p>
+            <p className="mt-1 max-w-md text-sm text-[#8B95A7]">
+              {t.home.emptyHint}
+            </p>
+            <button
+              onClick={() => refetchHome()}
+              className="btn-obsidian-primary mt-4 flex items-center gap-2 px-4 py-2 text-sm"
+            >
+              <RefreshCw className="h-4 w-4" />
+              <span>{t.common.retry}</span>
+            </button>
+          </div>
+        )
       )}
     </div>
   );

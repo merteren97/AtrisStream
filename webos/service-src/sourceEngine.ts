@@ -29,6 +29,8 @@ import {
 
 const MAX_REPO_BYTES = 2 * 1024 * 1024;
 const MAX_PLUGIN_BYTES = 512 * 1024;
+const OFFICIAL_REPO_URL =
+  "https://raw.githubusercontent.com/merteren97/AtrisStream-Sources/main/repo.json";
 
 interface RepoEntryDto {
   id?: string;
@@ -842,6 +844,31 @@ export class SourceEngine {
     });
     this.pluginCache.delete("open_cinema_demo");
     return this.storage.getAllSources();
+  }
+
+  async seedDefaultRepositoryIfNeeded(): Promise<void> {
+    if (this.storage.isDefaultRepoSeeded()) return;
+    if (this.storage.getRepositories().length === 0) {
+      try {
+        await this.addSourceRepository(OFFICIAL_REPO_URL);
+      } catch (err) {
+        const now = Date.now();
+        this.storage.upsertRepository(
+          {
+            url: OFFICIAL_REPO_URL,
+            name: "AtrisStream-Sources",
+            description: null,
+            homepage: null,
+            version: null,
+            addedAt: now,
+            lastSyncedAt: 0,
+            lastError: err instanceof Error ? err.message : String(err),
+          },
+          null
+        );
+      }
+    }
+    this.storage.setDefaultRepoSeeded(true);
   }
 
   getSourceRepositories(): SourceRepositoryView[] {

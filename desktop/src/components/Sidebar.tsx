@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   Bookmark,
@@ -15,6 +16,8 @@ import {
 import { AtrisStreamLogo } from "./AtrisStreamLogo";
 import { usePreferences } from "../hooks/usePreferences";
 import { useSourceUpdates } from "../hooks/useSourceUpdates";
+import { categoryToRoute, resolveCategoryOrder } from "../lib/categories";
+import { api } from "../lib/tauri";
 import { useAppStore, type NavRoute } from "../store/appStore";
 
 export function Sidebar() {
@@ -34,11 +37,28 @@ export function Sidebar() {
       });
   }, []);
 
+  const { data: sources = [] } = useQuery({
+    queryKey: ["sources"],
+    queryFn: api.getSources,
+  });
+
+  const orderedCategories = useMemo(
+    () => resolveCategoryOrder(sources, prefs.categoryOrder),
+    [sources, prefs.categoryOrder]
+  );
+
+  const categoryNavMeta = {
+    MOVIE: { id: "movies" as NavRoute, label: t.nav.movies, icon: Film },
+    TV: { id: "series" as NavRoute, label: t.nav.series, icon: Tv },
+    ANIME: { id: "anime" as NavRoute, label: t.nav.anime, icon: Sparkles },
+  } as const;
+
   const items: { id: NavRoute; label: string; icon: typeof Home }[] = [
     { id: "home", label: t.nav.home, icon: Home },
-    { id: "movies", label: t.nav.movies, icon: Film },
-    { id: "series", label: t.nav.series, icon: Tv },
-    { id: "anime", label: t.nav.anime, icon: Sparkles },
+    ...orderedCategories.map((cat) => ({
+      ...categoryNavMeta[cat],
+      id: categoryToRoute(cat) as NavRoute,
+    })),
     { id: "search", label: t.nav.search, icon: Search },
     { id: "watchlist", label: t.nav.watchlist, icon: Bookmark },
     { id: "resources", label: t.nav.resources, icon: Server },

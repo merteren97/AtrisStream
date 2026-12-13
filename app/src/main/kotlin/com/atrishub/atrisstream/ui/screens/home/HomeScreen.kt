@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.MaterialTheme
@@ -77,7 +78,8 @@ import com.atrishub.atrisstream.ui.theme.TvSectionRow
 fun HomeScreen(
     viewModel: HomeViewModel,
     onOpenDetails: (sourceId: String, mediaId: String, type: MediaType) -> Unit,
-    onPlayDirect: (PlayerLaunchArgs) -> Unit
+    onPlayDirect: (PlayerLaunchArgs) -> Unit,
+    onNavigateToResources: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsState()
     val continueWatching by viewModel.continueWatching.collectAsState()
@@ -137,17 +139,44 @@ fun HomeScreen(
         // Empty sources state
         if (!state.isLoading && state.providers.isEmpty()) {
             item(key = "no_sources") {
+                val installFocusRequester = remember { FocusRequester() }
+                LaunchedEffect(Unit) {
+                    runCatching { installFocusRequester.requestFocus() }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(32.dp),
+                        .padding(horizontal = 44.dp, vertical = 48.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = stringResource(R.string.no_sources_enabled),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = AtrisColors.TextSecondary
-                    )
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 560.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(AtrisColors.Surface)
+                            .border(1.dp, AtrisColors.CardBorder, RoundedCornerShape(16.dp))
+                            .padding(28.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        horizontalAlignment = Alignment.Start
+                    ) {
+                        Text(
+                            text = stringResource(R.string.home_no_sources_title),
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = AtrisColors.TextPrimary
+                        )
+                        Text(
+                            text = stringResource(R.string.home_no_sources_desc),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AtrisColors.TextSecondary
+                        )
+                        TvFocusButton(
+                            text = stringResource(R.string.home_install_sources),
+                            icon = Icons.Default.Download,
+                            modifier = Modifier.focusRequester(installFocusRequester),
+                            onClick = onNavigateToResources
+                        )
+                    }
                 }
             }
         }

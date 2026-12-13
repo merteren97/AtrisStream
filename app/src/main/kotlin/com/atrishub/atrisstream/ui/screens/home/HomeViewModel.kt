@@ -12,12 +12,14 @@ import com.atrishub.atrisstream.core.model.WatchProgress
 import com.atrishub.atrisstream.core.model.WatchlistItem
 import com.atrishub.atrisstream.core.model.WatchlistTrackingPolicy
 import com.atrishub.atrisstream.core.sourceengine.SourceManager
+import com.atrishub.atrisstream.ui.navigation.CategoryOrderPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -54,7 +56,25 @@ class HomeViewModel(
 
     init {
         viewModelScope.launch {
-            sourceManager.observeEnabledProviders().collectLatest { providers ->
+            combine(
+                sourceManager.observeEnabledProviders(),
+                sourceManager.observeSources(),
+                preferencesRepository.categoryOrder
+            ) { providers, allSources, customOrder ->
+                val enabledSources = allSources.filter { it.enabled }
+                val effectiveOrder = CategoryOrderPolicy.resolveOrder(enabledSources, customOrder)
+                val addedAtById = enabledSources.associate { it.id to it.addedAt }
+                providers.sortedWith(
+                    compareBy<MediaProvider>(
+                        { provider ->
+                            provider.manifest.supportedTypes
+                                .mapNotNull { type -> effectiveOrder.indexOf(type.name).takeIf { it >= 0 } }
+                                .minOrNull() ?: Int.MAX_VALUE
+                        },
+                        { provider -> addedAtById[provider.manifest.id] ?: Long.MAX_VALUE }
+                    )
+                )
+            }.collectLatest { providers ->
                 val currentSelected = _uiState.value.selectedSourceId
                 val nextSelected = providers.firstOrNull { it.manifest.id == currentSelected }?.manifest?.id
                     ?: providers.firstOrNull()?.manifest?.id

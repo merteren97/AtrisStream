@@ -11,8 +11,10 @@ import com.atrishub.atrisstream.core.sourceengine.SourceManager
 import com.atrishub.atrisstream.update.AppUpdateManager
 import com.atrishub.atrisstream.update.UpdateReleaseInfo
 import com.atrishub.atrisstream.update.UpdateUiState
+import com.atrishub.atrisstream.ui.navigation.CategoryOrderPolicy
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -48,16 +50,29 @@ class SettingsViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SubtitleAppearance())
 
     val primaryMovieSourceId: StateFlow<String> = preferencesRepository.primaryMovieSourceId
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "builtin_movy_sx")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
 
     val primaryTvSourceId: StateFlow<String> = preferencesRepository.primaryTvSourceId
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "builtin_movy_sx")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
 
     val primaryAnimeSourceId: StateFlow<String> = preferencesRepository.primaryAnimeSourceId
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "builtin_reanime")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
 
     val trackSeriesNewEpisodes: StateFlow<Boolean> = preferencesRepository.trackSeriesNewEpisodes
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    val categoryOrder: StateFlow<List<String>?> = preferencesRepository.categoryOrder
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val effectiveCategoryOrder: StateFlow<List<String>> = combine(
+        enabledSources,
+        categoryOrder
+    ) { sources, custom ->
+        CategoryOrderPolicy.resolveOrder(sources, custom)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CategoryOrderPolicy.DEFAULT_ORDER)
+
+    val defaultCategory: StateFlow<String?> = preferencesRepository.defaultCategory
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun setAppLanguage(lang: String) {
         viewModelScope.launch { preferencesRepository.setAppLanguage(lang) }
@@ -93,6 +108,30 @@ class SettingsViewModel(
 
     fun setTrackSeriesNewEpisodes(enabled: Boolean) {
         viewModelScope.launch { preferencesRepository.setTrackSeriesNewEpisodes(enabled) }
+    }
+
+    fun moveCategoryUp(category: String) {
+        val current = effectiveCategoryOrder.value.toMutableList()
+        val idx = current.indexOf(category)
+        if (idx <= 0) return
+        current[idx] = current[idx - 1].also { current[idx - 1] = current[idx] }
+        viewModelScope.launch { preferencesRepository.setCategoryOrder(current) }
+    }
+
+    fun moveCategoryDown(category: String) {
+        val current = effectiveCategoryOrder.value.toMutableList()
+        val idx = current.indexOf(category)
+        if (idx < 0 || idx >= current.lastIndex) return
+        current[idx] = current[idx + 1].also { current[idx + 1] = current[idx] }
+        viewModelScope.launch { preferencesRepository.setCategoryOrder(current) }
+    }
+
+    fun resetCategoryOrder() {
+        viewModelScope.launch { preferencesRepository.setCategoryOrder(null) }
+    }
+
+    fun setDefaultCategory(category: String?) {
+        viewModelScope.launch { preferencesRepository.setDefaultCategory(category) }
     }
 
     fun setAutoCheckUpdates(enabled: Boolean) {

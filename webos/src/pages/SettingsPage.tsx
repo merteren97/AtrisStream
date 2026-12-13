@@ -1,3 +1,9 @@
+import { ArrowDown, ArrowUp, RotateCcw } from "lucide-react";
+import {
+  CategoryOrderItem,
+  DefaultCategoryOption,
+  getEffectiveCategoryOrder,
+} from "../lib/categoryOrder";
 import { translate } from "../lib/i18n";
 import { ACCENT_THEMES } from "../lib/themes";
 import { useTvStore } from "../store/tvStore";
@@ -44,6 +50,23 @@ export function SettingsPage() {
   const tvSources = sourcesFor("TV");
   const animeSources = sourcesFor("ANIME");
   const appearance = prefs.subtitleAppearance;
+  const effectiveCategoryOrder = getEffectiveCategoryOrder(sources, prefs.categoryOrder);
+  const categoryLabel = (cat: CategoryOrderItem) =>
+    cat === "MOVIE" ? t("movies") : cat === "TV" ? t("series") : t("anime");
+  const startupOptions: Array<{ id: DefaultCategoryOption; label: string }> = [
+    { id: "HOME", label: t("home") },
+    ...effectiveCategoryOrder.map((cat) => ({ id: cat, label: categoryLabel(cat) })),
+  ];
+
+  const moveCategory = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= effectiveCategoryOrder.length) return;
+    const next = effectiveCategoryOrder.slice();
+    const tmp = next[idx];
+    next[idx] = next[target];
+    next[target] = tmp;
+    void updatePreferences({ categoryOrder: next });
+  };
 
   return (
     <div>
@@ -369,11 +392,104 @@ export function SettingsPage() {
           </div>
         </section>
 
-        {/* 6. Version & Platform */}
+        {/* 6. Category & Tab Order */}
+        <section className="tv-panel" style={{ display: "grid", gap: 14 }}>
+          <div>
+            <h2 style={{ fontSize: 19, fontWeight: 700, marginBottom: 4 }}>
+              {t("categoryOrderTitle")}
+            </h2>
+            <p style={{ fontSize: 13, color: "var(--tv-text-muted)" }}>
+              {t("categoryOrderDesc")}
+            </p>
+          </div>
+
+          <div style={{ display: "grid", gap: 10 }}>
+            {effectiveCategoryOrder.map((cat, idx) => (
+              <div
+                key={cat}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  padding: "10px 14px",
+                  borderRadius: 10,
+                  border: "1px solid var(--tv-border)",
+                  backgroundColor: "var(--tv-bg-base)",
+                }}
+              >
+                <div className="tabular-nums" style={{ fontSize: 15, fontWeight: 600 }}>
+                  {idx + 1}. {categoryLabel(cat)}
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    type="button"
+                    data-tv-focusable="true"
+                    className="tv-btn"
+                    disabled={idx === 0}
+                    aria-label={t("moveUp")}
+                    onClick={() => moveCategory(idx, -1)}
+                  >
+                    <ArrowUp size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    data-tv-focusable="true"
+                    className="tv-btn"
+                    disabled={idx === effectiveCategoryOrder.length - 1}
+                    aria-label={t("moveDown")}
+                    onClick={() => moveCategory(idx, 1)}
+                  >
+                    <ArrowDown size={16} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div>
+            <button
+              type="button"
+              data-tv-focusable="true"
+              className="tv-btn"
+              disabled={!prefs.categoryOrder}
+              onClick={() => void updatePreferences({ categoryOrder: null })}
+            >
+              <RotateCcw size={16} />
+              <span>{t("resetInstallOrder")}</span>
+            </button>
+          </div>
+
+          <div>
+            <div style={{ fontSize: 14, fontWeight: 600, color: "var(--tv-text-muted)", marginBottom: 8 }}>
+              {t("defaultStartupTabTitle")}
+            </div>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+              {startupOptions.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-tv-focusable="true"
+                  className={`tv-btn${
+                    (prefs.defaultCategory || "HOME") === opt.id ? " tv-btn-primary" : ""
+                  }`}
+                  onClick={() =>
+                    void updatePreferences({
+                      defaultCategory: opt.id === "HOME" ? null : opt.id,
+                    })
+                  }
+                >
+                  <span>{opt.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* 7. Version & Platform */}
         <section className="tv-panel">
           <h2 style={{ fontSize: 18, fontWeight: 700, marginBottom: 6 }}>{t("appVersionTitle")}</h2>
           <div className="tabular-nums" style={{ fontSize: 14, color: "var(--accent)" }}>
-            AtrisStream webOS TV v0.2.13 · webOS Hub 2.0S (Chromium 94 / Node 12 Standalone)
+            AtrisStream webOS TV v0.2.14 · webOS Hub 2.0S (Chromium 94 / Node 12 Standalone)
           </div>
         </section>
       </div>

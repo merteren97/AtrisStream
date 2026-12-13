@@ -9,6 +9,7 @@ import {
   Film,
   Flame,
   Loader2,
+  Server,
   Sparkles,
   Tv,
   X,
@@ -37,6 +38,7 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
   const isMobile = useIsMobileLayout();
   const activeSourceId = useAppStore((s) => s.activeSourceId);
   const openDetails = useAppStore((s) => s.openDetails);
+  const openReposTab = useAppStore((s) => s.openReposTab);
 
   const [animeTab, setAnimeTab] = useState<AnimeSubTab>("explore");
   const [sourceSheetOpen, setSourceSheetOpen] = useState(false);
@@ -48,7 +50,7 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
     }
   }, [mediaType]);
 
-  const { data: sources = [] } = useQuery({
+  const { data: sources = [], isLoading: loadingSources } = useQuery({
     queryKey: ["sources"],
     queryFn: api.getSources,
   });
@@ -376,7 +378,27 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
           )}
 
           {/* Media Grid */}
-          {items.length === 0 && isFetching ? (
+          {!loadingSources && sources.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-[#111318] p-10 text-center sm:p-12">
+              <span className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--accent-ice)]/30 bg-[var(--accent-ice)]/10 text-[var(--accent-ice)]">
+                <Server className="h-6 w-6" />
+              </span>
+              <p className="text-lg font-semibold text-[#F8FAFC]">
+                {t.browse.noSourcesTitle}
+              </p>
+              <p className="mt-1.5 max-w-md text-sm text-[#8B95A7]">
+                {t.browse.noSourcesHint}
+              </p>
+              <button
+                type="button"
+                onClick={openReposTab}
+                className="btn-obsidian-primary mt-5 flex min-h-[44px] items-center gap-2 px-5 py-2.5 text-sm font-semibold"
+              >
+                <Server className="h-4 w-4" />
+                <span>{t.browse.installSourcesBtn}</span>
+              </button>
+            </div>
+          ) : items.length === 0 && isFetching ? (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
               {Array.from({ length: 12 }).map((_, idx) => (
                 <div

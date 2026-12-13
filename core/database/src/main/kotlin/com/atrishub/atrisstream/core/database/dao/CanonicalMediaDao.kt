@@ -35,4 +35,7 @@ interface CanonicalMediaDao {
 
     @Query("UPDATE media_source_links SET canonicalId = :targetCanonicalId WHERE canonicalId = :oldCanonicalId")
     suspend fun reassignLinks(oldCanonicalId: String, targetCanonicalId: String)
+
+    @Query("DELETE FROM media_source_links WHERE sourceId = :sourceId AND mediaId = :mediaId")
+    suspend fun deleteLink(sourceId: String, mediaId: String)
 }

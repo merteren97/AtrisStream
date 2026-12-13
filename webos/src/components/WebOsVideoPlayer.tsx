@@ -67,8 +67,10 @@ export function WebOsVideoPlayer() {
 
   const [streams, setStreams] = useState<StreamSource[]>([]);
   const [subtitles, setSubtitles] = useState<Array<SubtitleTrack & { proxiedUrl: string }>>([]);
+  const [hlsSubtitles, setHlsSubtitles] = useState<Array<{ id: number; label: string; language: string }>>([]);
   const [activeStreamIdx, setActiveStreamIdx] = useState(0);
   const [activeSubIdx, setActiveSubIdx] = useState<number>(-1);
+  const [activeHlsSubIdx, setActiveHlsSubIdx] = useState<number>(-1);
   const [searchingSubs, setSearchingSubs] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [paused, setPaused] = useState(false);
@@ -110,8 +112,10 @@ export function WebOsVideoPlayer() {
     setBuffering(true);
     setStreams([]);
     setSubtitles([]);
+    setHlsSubtitles([]);
     setActiveStreamIdx(0);
     setActiveSubIdx(-1);
+    setActiveHlsSubIdx(-1);
     setCurrentSec(0);
     setDurationSec(0);
     progressRef.current = { currentMs: 0, durationMs: 0 };
@@ -192,6 +196,8 @@ export function WebOsVideoPlayer() {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
+      setHlsSubtitles([]);
+      setActiveHlsSubIdx(-1);
       video.pause();
       video.onerror = null;
       video.onloadedmetadata = null;
@@ -238,6 +244,28 @@ export function WebOsVideoPlayer() {
               void video.play().catch(() => {});
             }
           });
+          hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_ev, data) => {
+            if (cancelled) return;
+            const tracks = (data.subtitleTracks || []).map((tr, idx) => ({
+              id: typeof tr.id === "number" ? tr.id : idx,
+              label: tr.name || tr.lang || `Track ${idx + 1}`,
+              language: tr.lang || "",
+            }));
+            setHlsSubtitles(tracks);
+            if (prefs.preferredSubtitleLang !== "off" && tracks.length > 0) {
+              setActiveSubIdx((prevExt) => {
+                if (prevExt >= 0) return prevExt;
+                const langMatchIdx = tracks.findIndex(
+                  (tr) =>
+                    tr.language.toLowerCase().indexOf(prefs.preferredSubtitleLang.toLowerCase()) >= 0
+                );
+                if (langMatchIdx >= 0) {
+                  setActiveHlsSubIdx(langMatchIdx);
+                }
+                return prevExt;
+              });
+            }
+          });
           hls.on(Hls.Events.ERROR, (_ev, data) => {
             if (data.fatal) {
               hls.destroy();
@@ -269,6 +297,16 @@ export function WebOsVideoPlayer() {
       destroyPlayback();
     };
   }, [session, streams, activeStreamIdx]);
+
+  useEffect(() => {
+    const hls = hlsRef.current;
+    if (!hls) return;
+    if (activeSubIdx < 0 && activeHlsSubIdx >= 0 && hlsSubtitles[activeHlsSubIdx]) {
+      hls.subtitleTrack = hlsSubtitles[activeHlsSubIdx].id;
+    } else {
+      hls.subtitleTrack = -1;
+    }
+  }, [activeSubIdx, activeHlsSubIdx, hlsSubtitles]);
 
   useEffect(() => {
     if (!session) return;
@@ -647,15 +685,33 @@ export function WebOsVideoPlayer() {
                 </button>
               )}
 
-              {subtitles.length > 0 && (
+              {(subtitles.length > 0 || hlsSubtitles.length > 0) && (
                 <button
                   type="button"
                   data-tv-focusable="true"
                   className="tv-btn"
                   onClick={() => {
-                    setActiveSubIdx((idx) =>
-                      idx + 1 >= subtitles.length ? -1 : idx + 1
-                    );
+                    if (activeSubIdx >= 0) {
+                      if (activeSubIdx + 1 < subtitles.length) {
+                        setActiveSubIdx(activeSubIdx + 1);
+                      } else if (hlsSubtitles.length > 0) {
+                        setActiveSubIdx(-1);
+                        setActiveHlsSubIdx(0);
+                      } else {
+                        setActiveSubIdx(-1);
+                        setActiveHlsSubIdx(-1);
+                      }
+                    } else if (activeHlsSubIdx >= 0) {
+                      if (activeHlsSubIdx + 1 < hlsSubtitles.length) {
+                        setActiveHlsSubIdx(activeHlsSubIdx + 1);
+                      } else {
+                        setActiveHlsSubIdx(-1);
+                      }
+                    } else if (subtitles.length > 0) {
+                      setActiveSubIdx(0);
+                    } else if (hlsSubtitles.length > 0) {
+                      setActiveHlsSubIdx(0);
+                    }
                     bumpHud();
                   }}
                 >
@@ -663,6 +719,8 @@ export function WebOsVideoPlayer() {
                   <span>
                     {activeSubIdx >= 0
                       ? subtitles[activeSubIdx].label || subtitles[activeSubIdx].language
+                      : activeHlsSubIdx >= 0 && hlsSubtitles[activeHlsSubIdx]
+                      ? `${hlsSubtitles[activeHlsSubIdx].label} (HLS)`
                       : t("subtitleOff")}
                   </span>
                 </button>

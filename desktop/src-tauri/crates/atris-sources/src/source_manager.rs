@@ -26,6 +26,9 @@ use tokio::sync::RwLock;
 
 pub const MAX_REPO_INDEX_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_PLUGIN_BYTES: usize = 512 * 1024;
+pub const OFFICIAL_REPO_URL: &str =
+    "https://raw.githubusercontent.com/merteren97/AtrisStream-Sources/main/repo.json";
+pub const OFFICIAL_REPO_NAME: &str = "AtrisStream-Sources";
 
 struct CachedProvider {
     config_key: String,
@@ -48,67 +51,24 @@ impl SourceManager {
     }
 
     pub async fn initialize(&self) -> Result<(), SourceError> {
-        let builtins = [
-            InstalledSource {
-                id: movy::SOURCE_ID.to_string(),
-                name: "Movy.sx (TR)".to_string(),
-                version: "1.0.0".to_string(),
-                base_url: movy::SITE_URL.to_string(),
-                manifest_url: None,
-                driver_type: SourceDriverType::BUILTIN,
-                enabled: true,
-                is_built_in: true,
-                supported_types: vec![MediaType::MOVIE, MediaType::TV, MediaType::ANIME],
-                languages: vec!["tr".to_string(), "en".to_string()],
-                raw_config: None,
-                added_at: now_ms(),
-                repo_url: None,
-                sha256: None,
-                status: None,
-                playback_mode: None,
-            },
-            InstalledSource {
-                id: reanime::SOURCE_ID.to_string(),
-                name: "ReAnime (Anime)".to_string(),
-                version: "1.0.0".to_string(),
-                base_url: reanime::SITE_URL.to_string(),
-                manifest_url: None,
-                driver_type: SourceDriverType::BUILTIN,
-                enabled: true,
-                is_built_in: true,
-                supported_types: vec![MediaType::ANIME],
-                languages: vec!["en".to_string(), "ja".to_string()],
-                raw_config: None,
-                added_at: now_ms(),
-                repo_url: None,
-                sha256: None,
-                status: None,
-                playback_mode: None,
-            },
-            InstalledSource {
-                id: animex::SOURCE_ID.to_string(),
-                name: "AnimeX (Anime)".to_string(),
-                version: "1.0.0".to_string(),
-                base_url: animex::SITE_URL.to_string(),
-                manifest_url: None,
-                driver_type: SourceDriverType::BUILTIN,
-                enabled: true,
-                is_built_in: true,
-                supported_types: vec![MediaType::ANIME],
-                languages: vec!["en".to_string(), "ja".to_string()],
-                raw_config: None,
-                added_at: now_ms(),
-                repo_url: None,
-                sha256: None,
-                status: None,
-                playback_mode: None,
-            },
-        ];
-
-        for builtin in builtins {
-            if self.storage.get_source_by_id(&builtin.id)?.is_none() {
-                self.storage.upsert_source(&builtin)?;
-            }
+        if !self.storage.is_default_repo_seeded()?
+            && self.storage.get_source_repositories()?.is_empty()
+        {
+            let now = now_ms();
+            let stub = SourceRepository {
+                url: OFFICIAL_REPO_URL.to_string(),
+                name: OFFICIAL_REPO_NAME.to_string(),
+                description: None,
+                homepage: None,
+                version: None,
+                added_at: now,
+                last_synced_at: 0,
+                last_error: None,
+            };
+            self.storage.upsert_source_repository(&stub, None)?;
+            self.storage.set_default_repo_seeded(true)?;
+            // Best-effort initial index fetch; offline startup never fails.
+            let _ = self.refresh_source_repository(OFFICIAL_REPO_URL).await;
         }
         Ok(())
     }
@@ -557,7 +517,12 @@ impl SourceManager {
         let prefs = self.storage.get_preferences().unwrap_or_default();
         let target_pref = preferred_source_id
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| prefs.primary_anime_source_id.clone());
+            .or_else(|| {
+                prefs
+                    .primary_anime_source_id
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+            });
 
         // 1. Check if already linked to a canonical media entry with a real preferred source
         if !item.external_ids.is_empty() {
@@ -581,7 +546,9 @@ impl SourceManager {
             .filter(|s| s.supported_types.contains(&MediaType::ANIME))
             .collect();
         // Sort preferred source first
-        anime_sources.sort_by_key(|s| if s.id == target_pref { 0 } else { 1 });
+        if let Some(ref pref) = target_pref {
+            anime_sources.sort_by_key(|s| if s.id == *pref { 0 } else { 1 });
+        }
 
         let mut query_titles = vec![item.title.clone()];
         for t in [
@@ -603,7 +570,7 @@ impl SourceManager {
         }
 
         // Fast exact path if preferred source is AnimeX and we have anilist_id
-        if target_pref == animex::SOURCE_ID {
+        if target_pref.as_deref() == Some(animex::SOURCE_ID) {
             if let Some(aid) = item.external_ids.anilist_id {
                 if anime_sources.iter().any(|s| s.id == animex::SOURCE_ID) {
                     return self
@@ -696,8 +663,8 @@ impl SourceManager {
 
         // Prioritize preferred source if high-confidence match exists, else overall best
         candidates.sort_by(|a, b| {
-            let a_pref = a.card.source_id == target_pref;
-            let b_pref = b.card.source_id == target_pref;
+            let a_pref = target_pref.as_deref() == Some(a.card.source_id.as_str());
+            let b_pref = target_pref.as_deref() == Some(b.card.source_id.as_str());
             b.is_exact_id_match
                 .cmp(&a.is_exact_id_match)
                 .then_with(|| {
@@ -710,7 +677,10 @@ impl SourceManager {
 
         let auto_match = candidates
             .iter()
-            .find(|c| c.card.source_id == target_pref && (c.is_exact_id_match || c.match_score >= 0.85))
+            .find(|c| {
+                target_pref.as_deref() == Some(c.card.source_id.as_str())
+                    && (c.is_exact_id_match || c.match_score >= 0.85)
+            })
             .or_else(|| {
                 candidates
                     .first()
@@ -1345,12 +1315,6 @@ impl SourceManager {
         }
 
         if let Some(existing) = self.storage.get_source_by_id(&parsed.id)? {
-            if existing.is_built_in {
-                return Err(SourceError::InvalidArgument(format!(
-                    "Cannot overwrite built-in source '{}'",
-                    parsed.id
-                )));
-            }
             parsed.enabled = existing.enabled;
         }
 
@@ -1550,12 +1514,9 @@ impl SourceManager {
     }
 
     pub async fn remove_source(&self, id: &str) -> Result<bool, SourceError> {
-        let Some(existing) = self.storage.get_source_by_id(id)? else {
+        let Some(_existing) = self.storage.get_source_by_id(id)? else {
             return Ok(false);
         };
-        if existing.is_built_in {
-            return Ok(false);
-        }
         self.storage.delete_source(id)?;
         self.cache.write().await.remove(id);
         Ok(true)

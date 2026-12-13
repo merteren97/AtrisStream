@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
@@ -140,6 +140,9 @@ export function ResourcesPage() {
   const [updatingAllRepoUrl, setUpdatingAllRepoUrl] = useState<string | null>(
     null
   );
+  const [installingAllRepoUrl, setInstallingAllRepoUrl] = useState<
+    string | null
+  >(null);
   const [confirmRemoveRepoUrl, setConfirmRemoveRepoUrl] = useState<
     string | null
   >(null);
@@ -173,7 +176,7 @@ export function ResourcesPage() {
   const [backupInput, setBackupInput] = useState("");
   const [backupStatus, setBackupStatus] = useState<string | null>(null);
 
-  const { data: sources = [] } = useQuery({
+  const { data: sources = [], isLoading: loadingSources } = useQuery({
     queryKey: ["sources"],
     queryFn: api.getSources,
   });
@@ -183,6 +186,15 @@ export function ResourcesPage() {
     totalUpdates: totalRepoUpdates,
     updateTargetById,
   } = useSourceUpdates();
+
+  const hasAutoSelectedReposRef = useRef(false);
+  useEffect(() => {
+    if (hasAutoSelectedReposRef.current || loadingSources) return;
+    if (sources.length === 0 && repositories.length > 0) {
+      hasAutoSelectedReposRef.current = true;
+      setActiveTab("repos");
+    }
+  }, [loadingSources, sources.length, repositories.length, setActiveTab]);
 
   const { data: pairedDevices = [] } = useQuery({
     queryKey: ["pairedDevices"],
@@ -320,6 +332,45 @@ export function ResourcesPage() {
       setRepoActionErrors((prev) => ({ ...prev, [repoUrl]: String(err) }));
     } finally {
       setUpdatingAllRepoUrl(null);
+    }
+  };
+
+  const handleInstallAllFromRepo = async (
+    repoUrl: string,
+    catalogSources: RepoCatalogSource[]
+  ) => {
+    const uninstalled = catalogSources.filter(
+      (item) => item.installState === "notInstalled"
+    );
+    if (uninstalled.length === 0) return;
+
+    setInstallingAllRepoUrl(repoUrl);
+    setRepoActionErrors((prev) => {
+      const next = { ...prev };
+      delete next[repoUrl];
+      return next;
+    });
+
+    try {
+      for (const item of uninstalled) {
+        const key = `${repoUrl}::${item.id}`;
+        setBusySourceKeys((prev) => ({ ...prev, [key]: "install" }));
+        try {
+          await api.installSourceFromRepo(repoUrl, item.id);
+        } finally {
+          setBusySourceKeys((prev) => {
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+        }
+      }
+      invalidateSourceQueries();
+    } catch (err) {
+      setRepoActionErrors((prev) => ({ ...prev, [repoUrl]: String(err) }));
+      invalidateSourceQueries();
+    } finally {
+      setInstallingAllRepoUrl(null);
     }
   };
 
@@ -1124,6 +1175,10 @@ export function ResourcesPage() {
 
                 const isRefreshing = refreshingRepoUrl === repo.url;
                 const isUpdatingAll = updatingAllRepoUrl === repo.url;
+                const isInstallingAll = installingAllRepoUrl === repo.url;
+                const uninstalledCount = catalog.filter(
+                  (item) => item.installState === "notInstalled"
+                ).length;
                 const isConfirmingRemove = confirmRemoveRepoUrl === repo.url;
                 const isRemoving = removingRepoUrl === repo.url;
                 const repoError = repoActionErrors[repo.url];
@@ -1176,6 +1231,28 @@ export function ResourcesPage() {
 
                       {/* Repo Actions */}
                       <div className="flex flex-wrap items-center gap-2">
+                        {uninstalledCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleInstallAllFromRepo(repo.url, catalog)
+                            }
+                            disabled={isInstallingAll || isUpdatingAll || isRemoving}
+                            className="btn-obsidian-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
+                          >
+                            {isInstallingAll ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Download className="h-3.5 w-3.5" />
+                            )}
+                            <span>
+                              {isInstallingAll
+                                ? t.resources.installingAll
+                                : `${t.resources.installAllBtn} (${uninstalledCount})`}
+                            </span>
+                          </button>
+                        )}
+
                         {updateCount > 0 && (
                           <button
                             type="button"

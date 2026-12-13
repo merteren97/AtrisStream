@@ -100,7 +100,19 @@ fun ResourcesScreen(viewModel: ResourcesViewModel) {
     val primaryTvId by viewModel.primaryTvSourceId.collectAsState()
     val primaryAnimeId by viewModel.primaryAnimeSourceId.collectAsState()
 
-    var activeTab by remember { mutableStateOf(ResourceTab.INSTALLED) }
+    var activeTab by remember {
+        mutableStateOf(
+            if (sources.isEmpty() && repositories.isNotEmpty()) ResourceTab.REPOSITORIES
+            else ResourceTab.INSTALLED
+        )
+    }
+    var hasAutoSwitchedToRepos by remember { mutableStateOf(false) }
+    LaunchedEffect(sources, repositories) {
+        if (!hasAutoSwitchedToRepos && sources.isEmpty() && repositories.isNotEmpty()) {
+            activeTab = ResourceTab.REPOSITORIES
+            hasAutoSwitchedToRepos = true
+        }
+    }
     var showAddDialog by remember { mutableStateOf(false) }
     var addDialogRepoOnly by remember { mutableStateOf(false) }
     var selectedFilter by remember { mutableStateOf(ResourceCategoryFilter.ALL) }
@@ -381,9 +393,11 @@ fun ResourcesScreen(viewModel: ResourcesViewModel) {
                                 view = repoView,
                                 isRefreshing = repoView.repository.url in state.refreshingRepoUrls,
                                 isUpdatingAll = repoView.repository.url in state.updatingAllRepoUrls,
+                                isInstallingAll = repoView.repository.url in state.installingAllRepoUrls,
                                 isConfirmingRemove = confirmingRemoveRepoUrl == repoView.repository.url,
                                 onRefresh = { viewModel.refreshRepository(repoView.repository.url) },
                                 onUpdateAll = { viewModel.updateAllFromRepo(repoView.repository.url) },
+                                onInstallAll = { viewModel.installAllFromRepo(repoView.repository.url) },
                                 onRequestRemove = {
                                     confirmingRemoveRepoUrl =
                                         if (confirmingRemoveRepoUrl == repoView.repository.url) null
@@ -515,9 +529,11 @@ private fun RepositoryHeaderCard(
     view: SourceRepositoryView,
     isRefreshing: Boolean,
     isUpdatingAll: Boolean,
+    isInstallingAll: Boolean,
     isConfirmingRemove: Boolean,
     onRefresh: () -> Unit,
     onUpdateAll: () -> Unit,
+    onInstallAll: () -> Unit,
     onRequestRemove: () -> Unit,
     onConfirmRemoveKeep: () -> Unit,
     onConfirmRemoveWithSources: () -> Unit
@@ -594,6 +610,21 @@ private fun RepositoryHeaderCard(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                val uninstalledCount = remember(view.sources) {
+                    view.sources.count { it.installState == RepoSourceInstallState.NOT_INSTALLED }
+                }
+                if (uninstalledCount > 0) {
+                    TvFocusButton(
+                        text = stringResource(
+                            if (isInstallingAll) R.string.resources_installing_all else R.string.resources_install_all,
+                            uninstalledCount
+                        ),
+                        icon = Icons.Default.Download,
+                        isPrimary = true,
+                        enabled = !isInstallingAll,
+                        onClick = onInstallAll
+                    )
+                }
                 if (view.updateCount > 0) {
                     TvFocusButton(
                         text = stringResource(

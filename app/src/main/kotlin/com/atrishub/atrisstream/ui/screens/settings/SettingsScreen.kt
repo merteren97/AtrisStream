@@ -24,6 +24,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -93,6 +95,9 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
     val primaryTvSourceId by viewModel.primaryTvSourceId.collectAsState()
     val primaryAnimeSourceId by viewModel.primaryAnimeSourceId.collectAsState()
     val trackSeriesNewEpisodes by viewModel.trackSeriesNewEpisodes.collectAsState()
+    val effectiveCategoryOrder by viewModel.effectiveCategoryOrder.collectAsState()
+    val customCategoryOrder by viewModel.categoryOrder.collectAsState()
+    val defaultCategory by viewModel.defaultCategory.collectAsState()
     val updateState by viewModel.updateState.collectAsState()
     val autoCheckUpdates by viewModel.autoCheckUpdates.collectAsState()
 
@@ -198,6 +203,89 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
                                     onClick = { viewModel.setPrimaryAnimeSourceId(source.id) }
                                 )
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Category & Tab Order
+        item(key = "category_order") {
+            SettingsCard(title = stringResource(R.string.settings_category_order)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_category_order_desc),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AtrisColors.TextSecondary
+                    )
+                    effectiveCategoryOrder.forEachIndexed { index, categoryKey ->
+                        val labelRes = when (categoryKey) {
+                            "MOVIE" -> R.string.nav_movies
+                            "TV" -> R.string.nav_series
+                            else -> R.string.nav_anime
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(AtrisColors.ElevatedCard)
+                                .border(1.dp, AtrisColors.CardBorder, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${index + 1}. ${stringResource(labelRes)}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = AtrisColors.TextPrimary
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TvFocusButton(
+                                    text = stringResource(R.string.settings_category_move_up),
+                                    icon = Icons.Default.ArrowUpward,
+                                    enabled = index > 0,
+                                    onClick = { viewModel.moveCategoryUp(categoryKey) }
+                                )
+                                TvFocusButton(
+                                    text = stringResource(R.string.settings_category_move_down),
+                                    icon = Icons.Default.ArrowDownward,
+                                    enabled = index < effectiveCategoryOrder.lastIndex,
+                                    onClick = { viewModel.moveCategoryDown(categoryKey) }
+                                )
+                            }
+                        }
+                    }
+
+                    TvFocusButton(
+                        text = stringResource(R.string.settings_category_reset_order),
+                        icon = Icons.Default.Refresh,
+                        enabled = !customCategoryOrder.isNullOrEmpty(),
+                        onClick = { viewModel.resetCategoryOrder() }
+                    )
+
+                    Text(
+                        text = stringResource(R.string.settings_default_category),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = AtrisColors.TextSecondary
+                    )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) {
+                        val defaultOptions = listOf(
+                            null to R.string.settings_default_category_home,
+                            "MOVIE" to R.string.nav_movies,
+                            "TV" to R.string.nav_series,
+                            "ANIME" to R.string.nav_anime
+                        )
+                        items(defaultOptions, key = { it.first ?: "HOME" }) { (key, labelRes) ->
+                            val isSelected = (key == null && (defaultCategory == null || defaultCategory == "HOME")) ||
+                                (key != null && defaultCategory == key)
+                            TvFilterChip(
+                                label = stringResource(labelRes),
+                                selected = isSelected,
+                                onClick = { viewModel.setDefaultCategory(key) }
+                            )
                         }
                     }
                 }

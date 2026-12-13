@@ -12,7 +12,7 @@ import {
   SyncSummary,
 } from "./types";
 
-const APP_VERSION = "0.2.13";
+const APP_VERSION = "0.2.14";
 
 function listLocalIpv4Addresses(): string[] {
   const ifaces = os.networkInterfaces();

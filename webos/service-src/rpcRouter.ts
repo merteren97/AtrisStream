@@ -32,6 +32,7 @@ export class ServiceRuntime {
   async initialize(syncPort = 8787): Promise<void> {
     await this.proxy.ensureStarted();
     await this.lanSync.startServer(syncPort);
+    await this.sourceEngine.seedDefaultRepositoryIfNeeded();
   }
 
   async shutdown(): Promise<void> {
@@ -44,7 +45,7 @@ export class ServiceRuntime {
       case "ping":
         return {
           ok: true,
-          version: "0.2.13",
+          version: "0.2.14",
           proxyPort: this.proxy.getPort(),
           syncServer: this.lanSync.getServerInfo(),
         };

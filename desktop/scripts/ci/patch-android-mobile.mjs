@@ -44,7 +44,13 @@ function patchManifest(manifestPath) {
   if (!xml.includes("android:configChanges")) {
     xml = xml.replace(
       "<activity",
-      '<activity\n            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"'
+      '<activity\n            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"'
+    );
+    changed = true;
+  } else if (!xml.includes("smallestScreenSize")) {
+    xml = xml.replace(
+      /android:configChanges="([^"]*)"/,
+      (_m, existing) => `android:configChanges="${existing}|smallestScreenSize"`
     );
     changed = true;
   }
@@ -85,7 +91,9 @@ function patchMainActivity(genAndroidDir) {
     kt.includes("AtrisOrientationBridge") &&
     kt.includes("__atrisOrientation") &&
     kt.includes("AtrisAndroidBridge") &&
-    kt.includes("__atrisAndroid")
+    kt.includes("__atrisAndroid") &&
+    kt.includes("atris-orientation-change") &&
+    kt.includes("OrientationEventListener")
   ) {
     console.log(`MainActivity.kt already up to date (${mainActivityPath}).`);
     return;
@@ -94,10 +102,17 @@ function patchMainActivity(genAndroidDir) {
   const requiredImports = [
     "import android.content.Intent",
     "import android.content.pm.ActivityInfo",
+    "import android.content.res.Configuration",
+    "import android.hardware.SensorManager",
     "import android.net.Uri",
+    "import android.os.Build",
+    "import android.os.Bundle",
+    "import android.view.OrientationEventListener",
+    "import android.view.WindowManager",
     "import android.webkit.JavascriptInterface",
     "import android.webkit.WebView",
     "import androidx.activity.OnBackPressedCallback",
+    "import androidx.annotation.Keep",
     "import androidx.core.view.WindowCompat",
     "import androidx.core.view.WindowInsetsCompat",
     "import androidx.core.view.WindowInsetsControllerCompat",
@@ -116,6 +131,78 @@ function patchMainActivity(genAndroidDir) {
   const bridgeInjection = `
     private var atrisWebView: WebView? = null
     private var atrisBackCallbackRegistered = false
+    private var currentOrientationMode: String = "portrait"
+    private var orientationListener: OrientationEventListener? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val lp = window.attributes
+            lp.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            window.attributes = lp
+        }
+        orientationListener = object : OrientationEventListener(this, SensorManager.SENSOR_DELAY_NORMAL) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == ORIENTATION_UNKNOWN || currentOrientationMode != "player_auto") {
+                    return
+                }
+                val isLandscapeAngle = (orientation in 70..110) || (orientation in 250..290)
+                val isPortraitAngle = (orientation <= 20) || (orientation >= 340)
+                if (!isLandscapeAngle && !isPortraitAngle) {
+                    return
+                }
+                val currentlyLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                if (isLandscapeAngle && !currentlyLandscape) {
+                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else if (isPortraitAngle && currentlyLandscape) {
+                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+            }
+        }
+    }
+
+    override fun onPause() {
+        orientationListener?.disable()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (currentOrientationMode == "player_auto") {
+            orientationListener?.enable()
+        }
+    }
+
+    override fun onDestroy() {
+        orientationListener?.disable()
+        orientationListener = null
+        super.onDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val isLandscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+        applyImmersiveSystemBars(isLandscape)
+        atrisWebView?.post {
+            atrisWebView?.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('atris-orientation-change',{detail:{landscape:$isLandscape}}));",
+                null
+            )
+        }
+    }
+
+    internal fun applyImmersiveSystemBars(isLandscape: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (isLandscape) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
 
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
@@ -160,7 +247,9 @@ function patchMainActivity(genAndroidDir) {
         }
     }
 
-    private class AtrisAndroidBridge(private val activity: MainActivity) {
+    @Keep
+    public class AtrisAndroidBridge(private val activity: MainActivity) {
+        @Keep
         @JavascriptInterface
         fun openExternalUrl(url: String) {
             if (url.isNotBlank()) {
@@ -168,6 +257,7 @@ function patchMainActivity(genAndroidDir) {
             }
         }
 
+        @Keep
         @JavascriptInterface
         fun moveTaskToBack() {
             activity.runOnUiThread {
@@ -176,34 +266,30 @@ function patchMainActivity(genAndroidDir) {
         }
     }
 
-    private class AtrisOrientationBridge(private val activity: MainActivity) {
+    @Keep
+    public class AtrisOrientationBridge(private val activity: MainActivity) {
+        @Keep
         @JavascriptInterface
         fun setMode(mode: String) {
             activity.runOnUiThread {
-                val window = activity.window
-                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                activity.currentOrientationMode = mode
                 when (mode) {
                     "portrait" -> {
+                        activity.orientationListener?.disable()
                         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                        controller.show(WindowInsetsCompat.Type.systemBars())
+                        activity.applyImmersiveSystemBars(false)
                     }
                     "player_auto" -> {
-                        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+                        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                        activity.orientationListener?.enable()
                         val isLandscape = activity.resources.configuration.orientation ==
-                            android.content.res.Configuration.ORIENTATION_LANDSCAPE
-                        if (isLandscape) {
-                            controller.systemBarsBehavior =
-                                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                            controller.hide(WindowInsetsCompat.Type.systemBars())
-                        } else {
-                            controller.show(WindowInsetsCompat.Type.systemBars())
-                        }
+                            Configuration.ORIENTATION_LANDSCAPE
+                        activity.applyImmersiveSystemBars(isLandscape)
                     }
                     "landscape" -> {
+                        activity.orientationListener?.disable()
                         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                        controller.systemBarsBehavior =
-                            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                        controller.hide(WindowInsetsCompat.Type.systemBars())
+                        activity.applyImmersiveSystemBars(true)
                     }
                 }
             }
@@ -319,12 +405,38 @@ function patchReleaseSigning(genAndroidDir, buildGradlePath) {
   console.log(`Configured release signing in ${buildGradlePath}`);
 }
 
+function patchProguardRules(proguardPath) {
+  if (!fs.existsSync(proguardPath)) {
+    return;
+  }
+  const existing = fs.readFileSync(proguardPath, "utf8");
+  const marker = "# AtrisStream JavascriptInterface keep rules";
+  if (existing.includes(marker)) {
+    console.log(`proguard-rules.pro already up to date (${proguardPath}).`);
+    return;
+  }
+  const rules = [
+    "",
+    marker,
+    "-keepattributes *Annotation*",
+    "-keepclassmembers class * {",
+    "    @android.webkit.JavascriptInterface <methods>;",
+    "}",
+    "-keep class *MainActivity$AtrisOrientationBridge { *; }",
+    "-keep class *MainActivity$AtrisAndroidBridge { *; }",
+    "",
+  ].join("\n");
+  fs.writeFileSync(proguardPath, `${existing.trimEnd()}\n${rules}`, "utf8");
+  console.log(`Patched ${proguardPath}`);
+}
+
 function main() {
   const desktopDir = resolveDesktopDir();
   const genAndroidDir = path.join(desktopDir, "src-tauri", "gen", "android");
   const manifestPath = path.join(genAndroidDir, "app", "src", "main", "AndroidManifest.xml");
   const propsPath = path.join(genAndroidDir, "app", "tauri.properties");
   const buildGradlePath = path.join(genAndroidDir, "app", "build.gradle.kts");
+  const proguardPath = path.join(genAndroidDir, "app", "proguard-rules.pro");
 
   if (!fs.existsSync(manifestPath)) {
     throw new Error(`Missing AndroidManifest.xml at ${manifestPath}`);
@@ -335,6 +447,7 @@ function main() {
 
   patchManifest(manifestPath);
   patchMainActivity(genAndroidDir);
+  patchProguardRules(proguardPath);
 
   const versionName = process.env.ANDROID_VERSION_NAME?.trim() || "";
   const versionCode = process.env.ANDROID_VERSION_CODE?.trim() || "";

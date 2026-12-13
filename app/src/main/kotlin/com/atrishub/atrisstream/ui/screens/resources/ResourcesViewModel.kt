@@ -25,6 +25,7 @@ data class ResourcesUiState(
     val isRefreshingAllRepos: Boolean = false,
     val refreshingRepoUrls: Set<String> = emptySet(),
     val updatingAllRepoUrls: Set<String> = emptySet(),
+    val installingAllRepoUrls: Set<String> = emptySet(),
     val isUpdatingAllAcrossRepos: Boolean = false,
     val busyCatalogKeys: Set<String> = emptySet(),
     val repoError: String? = null
@@ -43,13 +44,13 @@ class ResourcesViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val primaryMovieSourceId: StateFlow<String> = preferencesRepository.primaryMovieSourceId
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "builtin_movy_sx")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
 
     val primaryTvSourceId: StateFlow<String> = preferencesRepository.primaryTvSourceId
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "builtin_movy_sx")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
 
     val primaryAnimeSourceId: StateFlow<String> = preferencesRepository.primaryAnimeSourceId
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "builtin_reanime")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
 
     val isLanServerRunning: StateFlow<Boolean> = lanPasteServer.isRunning
     val lanServerUrl: StateFlow<String?> = lanPasteServer.serverUrl
@@ -174,6 +175,22 @@ class ResourcesViewModel(
             }
             _uiState.value = _uiState.value.copy(
                 updatingAllRepoUrls = _uiState.value.updatingAllRepoUrls - repoUrl
+            )
+        }
+    }
+
+    fun installAllFromRepo(repoUrl: String) {
+        if (repoUrl in _uiState.value.installingAllRepoUrls) return
+        _uiState.value = _uiState.value.copy(
+            installingAllRepoUrls = _uiState.value.installingAllRepoUrls + repoUrl,
+            repoError = null
+        )
+        viewModelScope.launch {
+            sourceManager.installAllSourcesFromRepo(repoUrl).onFailure { err ->
+                _uiState.value = _uiState.value.copy(repoError = err.message)
+            }
+            _uiState.value = _uiState.value.copy(
+                installingAllRepoUrls = _uiState.value.installingAllRepoUrls - repoUrl
             )
         }
     }

@@ -182,18 +182,6 @@ fn default_remember_last_subtitle_lang() -> bool {
     true
 }
 
-fn default_primary_movie_source_id() -> String {
-    "builtin_movy_sx".to_string()
-}
-
-fn default_primary_tv_source_id() -> String {
-    "builtin_movy_sx".to_string()
-}
-
-fn default_primary_anime_source_id() -> String {
-    "builtin_reanime".to_string()
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Episode {
@@ -693,18 +681,24 @@ pub struct AppPreferences {
     pub preferred_subtitle_lang: String,
     pub language: String,
     pub subtitle_appearance: SubtitleAppearance,
-    #[serde(default = "default_primary_movie_source_id")]
-    pub primary_movie_source_id: String,
-    #[serde(default = "default_primary_tv_source_id")]
-    pub primary_tv_source_id: String,
-    #[serde(default = "default_primary_anime_source_id")]
-    pub primary_anime_source_id: String,
+    #[serde(default)]
+    pub primary_movie_source_id: Option<String>,
+    #[serde(default)]
+    pub primary_tv_source_id: Option<String>,
+    #[serde(default)]
+    pub primary_anime_source_id: Option<String>,
     #[serde(default = "default_true")]
     pub track_series_new_episodes: bool,
     #[serde(default = "default_remember_last_subtitle_lang")]
     pub remember_last_subtitle_lang: bool,
     #[serde(default = "default_accent_theme")]
     pub accent_theme: String,
+    #[serde(default)]
+    pub category_order: Option<Vec<String>>,
+    #[serde(default)]
+    pub default_category: Option<String>,
+    #[serde(default)]
+    pub has_seen_category_order_hint: bool,
 }
 
 fn default_accent_theme() -> String {
@@ -720,12 +714,15 @@ impl Default for AppPreferences {
             preferred_subtitle_lang: "tr".to_string(),
             language: "tr".to_string(),
             subtitle_appearance: SubtitleAppearance::default(),
-            primary_movie_source_id: default_primary_movie_source_id(),
-            primary_tv_source_id: default_primary_tv_source_id(),
-            primary_anime_source_id: default_primary_anime_source_id(),
+            primary_movie_source_id: None,
+            primary_tv_source_id: None,
+            primary_anime_source_id: None,
             track_series_new_episodes: true,
             remember_last_subtitle_lang: default_remember_last_subtitle_lang(),
             accent_theme: default_accent_theme(),
+            category_order: None,
+            default_category: None,
+            has_seen_category_order_hint: false,
         }
     }
 }
@@ -848,8 +845,17 @@ mod tests {
         assert_eq!(prefs.subtitle_appearance.vertical_offset_pct, 8.0);
         assert!(prefs.track_series_new_episodes);
         assert!(prefs.remember_last_subtitle_lang);
+        assert!(prefs.primary_movie_source_id.is_none());
+        assert!(prefs.primary_tv_source_id.is_none());
+        assert!(prefs.primary_anime_source_id.is_none());
+        assert!(prefs.category_order.is_none());
+        assert!(prefs.default_category.is_none());
+        assert!(!prefs.has_seen_category_order_hint);
 
         let json = serde_json::to_string(&prefs).unwrap();
+        assert!(json.contains("\"categoryOrder\":null"));
+        assert!(json.contains("\"defaultCategory\":null"));
+        assert!(json.contains("\"hasSeenCategoryOrderHint\":false"));
         let decoded: AppPreferences = serde_json::from_str(&json).unwrap();
         assert_eq!(prefs, decoded);
 

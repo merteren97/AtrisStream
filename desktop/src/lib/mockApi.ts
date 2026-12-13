@@ -99,10 +99,13 @@ let mockPrefs: AppPreferences = {
     edgeType: 1,
     verticalOffsetPct: 8,
   },
-  primaryMovieSourceId: "builtin_movy_sx",
-  primaryTvSourceId: "builtin_movy_sx",
-  primaryAnimeSourceId: "builtin_reanime",
+  primaryMovieSourceId: null,
+  primaryTvSourceId: null,
+  primaryAnimeSourceId: null,
   trackSeriesNewEpisodes: true,
+  categoryOrder: null,
+  defaultCategory: null,
+  hasSeenCategoryOrderHint: false,
 };
 
 const mockSources: InstalledSource[] = [

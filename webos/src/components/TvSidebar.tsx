@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import {
   Bookmark,
   Film,
@@ -8,18 +9,34 @@ import {
   Sparkles,
   Tv,
 } from "lucide-react";
+import { CategoryOrderItem, getEffectiveCategoryOrder } from "../lib/categoryOrder";
 import { translate } from "../lib/i18n";
 import { useTvStore } from "../store/tvStore";
 import { TvRoute } from "../types";
 import { AtrisStreamLogo } from "./AtrisStreamLogo";
+
+const CATEGORY_NAV_META: Record<
+  CategoryOrderItem,
+  { id: TvRoute; labelKey: "movies" | "series" | "anime"; icon: typeof Home }
+> = {
+  MOVIE: { id: "movies", labelKey: "movies", icon: Film },
+  TV: { id: "series", labelKey: "series", icon: Tv },
+  ANIME: { id: "anime", labelKey: "anime", icon: Sparkles },
+};
 
 export function TvSidebar() {
   const route = useTvStore((s) => s.route);
   const previousRoute = useTvStore((s) => s.previousRoute);
   const setRoute = useTvStore((s) => s.setRoute);
   const updateBadgeCount = useTvStore((s) => s.updateBadgeCount);
+  const sources = useTvStore((s) => s.sources);
   const preferences = useTvStore((s) => s.preferences);
   const t = (k: Parameters<typeof translate>[1]) => translate(preferences.language, k);
+
+  const categoryOrder = useMemo(
+    () => getEffectiveCategoryOrder(sources, preferences.categoryOrder),
+    [sources, preferences.categoryOrder]
+  );
 
   const items: Array<{
     id: TvRoute;
@@ -28,9 +45,10 @@ export function TvSidebar() {
     badge?: number;
   }> = [
     { id: "home", label: t("home"), icon: Home },
-    { id: "movies", label: t("movies"), icon: Film },
-    { id: "series", label: t("series"), icon: Tv },
-    { id: "anime", label: t("anime"), icon: Sparkles },
+    ...categoryOrder.map((cat) => {
+      const meta = CATEGORY_NAV_META[cat];
+      return { id: meta.id, label: t(meta.labelKey), icon: meta.icon };
+    }),
     { id: "search", label: t("search"), icon: Search },
     { id: "watchlist", label: t("watchlist"), icon: Bookmark },
     {

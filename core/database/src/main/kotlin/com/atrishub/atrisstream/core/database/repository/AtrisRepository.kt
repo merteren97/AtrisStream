@@ -71,6 +71,55 @@ class AtrisRepository(
     suspend fun getAllSources(): List<InstalledSource> =
         sourceDao.getAll().map { it.toModel() }
 
+    /**
+     * Removes dead built-in source rows and idempotently remaps legacy built-in source IDs
+     * in watchlist, watch_progress, and media_source_links to their new JS plugin IDs.
+     */
+    suspend fun migrateLegacyBuiltInSources(idMapping: Map<String, String>) {
+        database.withTransaction {
+            sourceDao.deleteAllBuiltIns()
+            if (idMapping.isEmpty()) return@withTransaction
+
+            for (row in watchlistDao.getAll()) {
+                val newSourceId = idMapping[row.sourceId] ?: continue
+                val newKeyId = WatchlistEntity.buildKeyId(newSourceId, row.mediaId)
+                if (watchlistDao.getByKey(newKeyId) == null) {
+                    watchlistDao.upsert(row.copy(keyId = newKeyId, sourceId = newSourceId))
+                }
+                watchlistDao.deleteByKey(row.keyId)
+            }
+
+            for (row in watchProgressDao.getAll()) {
+                val newSourceId = idMapping[row.sourceId] ?: continue
+                val newKeyId = WatchProgressEntity.buildKeyId(
+                    newSourceId,
+                    row.mediaId,
+                    row.seasonNumber,
+                    row.episodeNumber
+                )
+                val existingTarget = watchProgressDao.getByKeyId(newKeyId)
+                if (existingTarget == null || row.updatedAt > existingTarget.updatedAt) {
+                    watchProgressDao.upsert(
+                        row.copy(
+                            keyId = newKeyId,
+                            sourceId = newSourceId,
+                            isCompleted = row.isCompleted || (existingTarget?.isCompleted == true)
+                        )
+                    )
+                }
+                watchProgressDao.delete(row.keyId)
+            }
+
+            for (link in canonicalMediaDao.getAllLinks()) {
+                val newSourceId = idMapping[link.sourceId] ?: continue
+                if (canonicalMediaDao.getLink(newSourceId, link.mediaId) == null) {
+                    canonicalMediaDao.upsertLink(link.copy(sourceId = newSourceId))
+                }
+                canonicalMediaDao.deleteLink(link.sourceId, link.mediaId)
+            }
+        }
+    }
+
     // --- Source Repositories ---
 
     fun observeSourceRepositories(): Flow<List<SourceRepository>> =

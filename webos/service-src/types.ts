@@ -377,4 +377,7 @@ export interface AppPreferences {
   primaryAnimeSourceId?: string | null;
   trackSeriesNewEpisodes: boolean;
   lastPastedSourceUrl?: string | null;
+  categoryOrder?: ("MOVIE" | "TV" | "ANIME")[] | null;
+  defaultCategory?: "HOME" | "MOVIE" | "TV" | "ANIME" | null;
+  hasSeenCategoryOrderHint?: boolean;
 }

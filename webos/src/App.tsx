@@ -2,7 +2,8 @@ import { useEffect } from "react";
 import { ExitConfirmModal } from "./components/ExitConfirmModal";
 import { TvSidebar } from "./components/TvSidebar";
 import { WebOsVideoPlayer } from "./components/WebOsVideoPlayer";
-import { ensureInitialTvFocus, moveSpatialFocus, TV_KEYS } from "./lib/spatialNav";
+import { translate } from "./lib/i18n";
+import { ensureInitialTvFocus, moveSpatialFocus, setTvFocus, TV_KEYS } from "./lib/spatialNav";
 import { BrowsePage } from "./pages/BrowsePage";
 import { DetailsPage } from "./pages/DetailsPage";
 import { HomePage } from "./pages/HomePage";
@@ -23,9 +24,23 @@ export default function App() {
   const route = useTvStore((s) => s.route);
   const playerSession = useTvStore((s) => s.playerSession);
   const exitConfirmOpen = useTvStore((s) => s.exitConfirmOpen);
+  const sources = useTvStore((s) => s.sources);
+  const preferences = useTvStore((s) => s.preferences);
+  const bootstrapped = useTvStore((s) => s.bootstrapped);
+  const setRoute = useTvStore((s) => s.setRoute);
+  const updatePreferences = useTvStore((s) => s.updatePreferences);
   const goBack = useTvStore((s) => s.goBack);
   const setExitConfirmOpen = useTvStore((s) => s.setExitConfirmOpen);
   const bootstrap = useTvStore((s) => s.bootstrap);
+  const t = (k: Parameters<typeof translate>[1]) => translate(preferences.language, k);
+
+  const categoryHintOpen =
+    bootstrapped &&
+    !exitConfirmOpen &&
+    !playerSession &&
+    sources.filter((s) => s.enabled).length > 0 &&
+    !preferences.hasSeenCategoryOrderHint &&
+    !preferences.categoryOrder;
 
   useEffect(() => {
     void bootstrap().then(() => {
@@ -38,12 +53,22 @@ export default function App() {
   }, [route]);
 
   useEffect(() => {
+    if (!categoryHintOpen) return;
+    const btn = document.querySelector<HTMLElement>("[data-tv-hint-primary='true']");
+    if (btn) setTvFocus(btn);
+  }, [categoryHintOpen]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (playerSession) return;
-      const scope = exitConfirmOpen ? ".tv-modal" : "#root";
+      const scope = exitConfirmOpen || categoryHintOpen ? ".tv-modal" : "#root";
 
       if (e.keyCode === TV_KEYS.BACK || e.key === "Escape") {
         e.preventDefault();
+        if (categoryHintOpen) {
+          void updatePreferences({ hasSeenCategoryOrderHint: true });
+          return;
+        }
         if (!goBack()) {
           setExitConfirmOpen(true);
         }
@@ -52,6 +77,10 @@ export default function App() {
 
       if (e.key === "Backspace" && !isInputFocused()) {
         e.preventDefault();
+        if (categoryHintOpen) {
+          void updatePreferences({ hasSeenCategoryOrderHint: true });
+          return;
+        }
         if (!goBack()) {
           setExitConfirmOpen(true);
         }
@@ -75,7 +104,7 @@ export default function App() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [playerSession, exitConfirmOpen, goBack, setExitConfirmOpen]);
+  }, [playerSession, exitConfirmOpen, categoryHintOpen, goBack, setExitConfirmOpen, updatePreferences]);
 
   return (
     <div className="tv-shell">
@@ -92,6 +121,40 @@ export default function App() {
         {route === "details" && <DetailsPage />}
       </main>
       <WebOsVideoPlayer />
+      {categoryHintOpen && (
+        <div className="tv-modal-mask" role="dialog" aria-modal="true">
+          <div className="tv-modal">
+            <h2 style={{ fontSize: 22, fontWeight: 700, marginBottom: 8 }}>
+              {t("categoryOrderHintTitle")}
+            </h2>
+            <p style={{ fontSize: 15, color: "var(--tv-text-muted)", marginBottom: 24 }}>
+              {t("categoryOrderHintDesc")}
+            </p>
+            <div style={{ display: "flex", gap: 14, justifyContent: "flex-end", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                data-tv-focusable="true"
+                className="tv-btn"
+                onClick={() => {
+                  void updatePreferences({ hasSeenCategoryOrderHint: true });
+                  setRoute("settings");
+                }}
+              >
+                {t("openSettings")}
+              </button>
+              <button
+                type="button"
+                data-tv-focusable="true"
+                data-tv-hint-primary="true"
+                className="tv-btn tv-btn-primary"
+                onClick={() => void updatePreferences({ hasSeenCategoryOrderHint: true })}
+              >
+                {t("gotIt")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <ExitConfirmModal />
     </div>
   );

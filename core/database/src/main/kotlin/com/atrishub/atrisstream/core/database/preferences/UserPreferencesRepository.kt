@@ -70,6 +70,26 @@ class UserPreferencesRepository(
         prefs[KEY_TRACK_SERIES_NEW_EPISODES] ?: DEFAULT_TRACK_SERIES_NEW_EPISODES
     }
 
+    val categoryOrder: Flow<List<String>?> = dataStore.data.map { prefs ->
+        prefs[KEY_CATEGORY_ORDER]
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.takeIf { it.isNotEmpty() }
+    }
+
+    val defaultCategory: Flow<String?> = dataStore.data.map { prefs ->
+        prefs[KEY_DEFAULT_CATEGORY]?.takeIf { it.isNotBlank() }
+    }
+
+    val hasSeenCategoryOrderHint: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_HAS_SEEN_CATEGORY_ORDER_HINT] ?: false
+    }
+
+    val defaultRepoSeeded: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_DEFAULT_REPO_SEEDED] ?: false
+    }
+
     fun getPrimarySourceIdFlow(type: MediaType): Flow<String> = when (type) {
         MediaType.MOVIE -> primaryMovieSourceId
         MediaType.TV -> primaryTvSourceId
@@ -135,14 +155,48 @@ class UserPreferencesRepository(
         }
     }
 
+    suspend fun setCategoryOrder(order: List<String>?) {
+        dataStore.edit { prefs ->
+            val cleaned = order?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+            if (cleaned.isEmpty()) {
+                prefs.remove(KEY_CATEGORY_ORDER)
+            } else {
+                prefs[KEY_CATEGORY_ORDER] = cleaned.joinToString(",")
+            }
+        }
+    }
+
+    suspend fun setDefaultCategory(category: String?) {
+        dataStore.edit { prefs ->
+            val trimmed = category?.trim()?.takeIf { it.isNotEmpty() }
+            if (trimmed == null) {
+                prefs.remove(KEY_DEFAULT_CATEGORY)
+            } else {
+                prefs[KEY_DEFAULT_CATEGORY] = trimmed
+            }
+        }
+    }
+
+    suspend fun setHasSeenCategoryOrderHint(seen: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_HAS_SEEN_CATEGORY_ORDER_HINT] = seen
+        }
+    }
+
+    suspend fun setDefaultRepoSeeded(seeded: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_DEFAULT_REPO_SEEDED] = seeded
+        }
+    }
+
     private companion object {
         const val DEFAULT_APP_LANGUAGE = "system"
         const val DEFAULT_ACCENT_THEME = "cyan"
         const val DEFAULT_PREFERRED_QUALITY = "Auto"
         const val DEFAULT_PREFERRED_SUBTITLE_LANG = "tr"
-        const val DEFAULT_PRIMARY_MOVIE_SOURCE_ID = "builtin_movy_sx"
-        const val DEFAULT_PRIMARY_TV_SOURCE_ID = "builtin_movy_sx"
-        const val DEFAULT_PRIMARY_ANIME_SOURCE_ID = "builtin_reanime"
+        const val DEFAULT_PRIMARY_MOVIE_SOURCE_ID = ""
+        const val DEFAULT_PRIMARY_TV_SOURCE_ID = ""
+        const val DEFAULT_PRIMARY_ANIME_SOURCE_ID = ""
         const val DEFAULT_TRACK_SERIES_NEW_EPISODES = true
 
         val KEY_APP_LANGUAGE = stringPreferencesKey("app_language")
@@ -158,5 +212,9 @@ class UserPreferencesRepository(
         val KEY_PRIMARY_TV_SOURCE_ID = stringPreferencesKey("primary_tv_source_id")
         val KEY_PRIMARY_ANIME_SOURCE_ID = stringPreferencesKey("primary_anime_source_id")
         val KEY_TRACK_SERIES_NEW_EPISODES = booleanPreferencesKey("track_series_new_episodes")
+        val KEY_CATEGORY_ORDER = stringPreferencesKey("category_order")
+        val KEY_DEFAULT_CATEGORY = stringPreferencesKey("default_category")
+        val KEY_HAS_SEEN_CATEGORY_ORDER_HINT = booleanPreferencesKey("has_seen_category_order_hint")
+        val KEY_DEFAULT_REPO_SEEDED = booleanPreferencesKey("default_repo_seeded")
     }
 }

@@ -714,16 +714,58 @@ fn make_proxy_asset_url(target_url: &str, port: u16, ref_id: &str, token: &str) 
 }
 
 pub fn srt_to_vtt(srt: &str) -> String {
-    let normalized = srt.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n");
+    let normalized = srt
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
     let mut out = String::from("WEBVTT\n\n");
+    let mut in_cue = false;
+    let lines: Vec<&str> = normalized.lines().collect();
+    let mut i = 0;
 
-    for line in normalized.lines() {
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+
+        if trimmed.is_empty() {
+            if in_cue {
+                out.push('\n');
+                in_cue = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        // Strip standalone numeric SRT sequence lines before a timestamp line
+        if !trimmed.is_empty()
+            && trimmed.chars().all(|c| c.is_ascii_digit())
+            && lines.get(i + 1).is_some_and(|next| next.contains("-->"))
+        {
+            if in_cue {
+                out.push('\n');
+                in_cue = false;
+            }
+            i += 1;
+            continue;
+        }
+
         if line.contains("-->") {
-            let converted = convert_srt_timestamp_line(line);
+            if in_cue {
+                out.push('\n');
+            }
+            let converted = convert_srt_timestamp_line(trimmed);
             out.push_str(&converted);
+            out.push('\n');
+            in_cue = true;
         } else {
             out.push_str(line);
+            out.push('\n');
+            in_cue = true;
         }
+        i += 1;
+    }
+
+    if in_cue {
         out.push('\n');
     }
 
@@ -941,12 +983,14 @@ mod tests {
 
     #[test]
     fn test_srt_to_vtt_conversion() {
-        let srt = "\u{feff}1\r\n00:00:01,500 --> 00:00:04,200\r\nHello, world!\r\n\r\n2\r\n00:01:02,050 --> 00:01:05,999\r\nSecond line\r\n";
+        let srt = "\u{feff}1\r\n00:00:01,500 --> 00:00:04,200\r\nHello, world!\r\n\r\n2\r\n00:01:02,050 --> 00:01:05,999\r\n42\r\nSecond line\r\n";
         let vtt = srt_to_vtt(srt);
         assert!(vtt.starts_with("WEBVTT\n\n"));
-        assert!(vtt.contains("00:00:01.500 --> 00:00:04.200"));
-        assert!(vtt.contains("Hello, world!"));
-        assert!(vtt.contains("00:01:02.050 --> 00:01:05.999"));
+        assert!(!vtt.contains('\r'));
+        assert_eq!(
+            vtt,
+            "WEBVTT\n\n00:00:01.500 --> 00:00:04.200\nHello, world!\n\n00:01:02.050 --> 00:01:05.999\n42\nSecond line\n\n"
+        );
     }
 
     #[test]

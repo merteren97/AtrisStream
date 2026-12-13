@@ -34,5 +34,24 @@ export async function setOrientationMode(mode: OrientationMode): Promise<void> {
     } catch {
       // Ignore if native command is unavailable
     }
+    return;
+  }
+
+  if (typeof screen !== "undefined" && screen.orientation) {
+    const orientationApi = screen.orientation as ScreenOrientation & {
+      lock?: (orientation: "portrait" | "landscape") => Promise<void>;
+      unlock?: () => void;
+    };
+    try {
+      if (mode === "landscape" || mode === "portrait") {
+        if (typeof orientationApi.lock === "function") {
+          await orientationApi.lock(mode);
+        }
+      } else if (typeof orientationApi.unlock === "function") {
+        orientationApi.unlock();
+      }
+    } catch {
+      // Ignore Screen Orientation API errors on unsupported browsers/WebViews
+    }
   }
 }

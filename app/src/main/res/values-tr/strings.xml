@@ -240,4 +240,20 @@
     <string name="update_uninstall_failed">Kaldırma ekranı otomatik açılamadı. Lütfen AtrisStream\'i Android TV Ayarlar &gt; Uygulamalar bölümünden kaldırın.</string>
     <string name="update_unknown_sources_fallback">Bu TV\'de Ayarlar otomatik açılamadı. Ayarlar &gt; Uygulamalar &gt; Güvenlik ve Kısıtlamalar &gt; Bilinmeyen Kaynaklar (veya Özel Uygulama Erişimi &gt; Bilinmeyen uygulamaları yükle) yolundan AtrisStream için izin verin.</string>
     <string name="update_error">Güncelleme hatası: %1$s</string>
+    <string name="settings_category_order">Kategori ve Sekme Sırası</string>
+    <string name="settings_category_order_desc">Gezinme kategorilerini sıralayın veya varsayılan başlangıç sekmesini seçin. Varsayılan olarak kategoriler ilk kurulan kaynakların sırasına göre dizilir.</string>
+    <string name="settings_category_move_up">Yukarı Taşı</string>
+    <string name="settings_category_move_down">Aşağı Taşı</string>
+    <string name="settings_category_reset_order">Kurulum Sırasına Sıfırla</string>
+    <string name="settings_default_category">Varsayılan Başlangıç Kategorisi</string>
+    <string name="settings_default_category_home">Ana Sayfa</string>
+    <string name="category_order_hint_title">Kategori Sırası İpucu</string>
+    <string name="category_order_hint_message">Gezinme kategorileri (Filmler, Diziler, Anime) ilk kurduğunuz kaynakların sırasına göre otomatik olarak düzenlenir. Bu sırayı istediğiniz zaman Ayarlar üzerinden değiştirebilirsiniz.</string>
+    <string name="category_order_hint_open_settings">Ayarları Aç</string>
+    <string name="category_order_hint_got_it">Anladım</string>
+    <string name="home_no_sources_title">Kurulu Kaynak Yok</string>
+    <string name="home_no_sources_desc">İzlemeye başlamak için resmi depodan kaynak eklentilerini kurun veya kendi depo adresinizi ekleyin.</string>
+    <string name="home_install_sources">Kaynakları Kur</string>
+    <string name="resources_install_all">Tümünü Kur (%1$d)</string>
+    <string name="resources_installing_all">Tümü kuruluyor…</string>
 </resources>

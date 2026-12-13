@@ -240,4 +240,20 @@
     <string name="update_uninstall_failed">Could not open uninstall prompt automatically. Please uninstall AtrisStream from Android TV Settings &gt; Apps.</string>
     <string name="update_unknown_sources_fallback">Could not open Settings automatically on this TV. Open Settings &gt; Apps &gt; Security &amp; Restrictions &gt; Unknown Sources (or Special App Access &gt; Install unknown apps) and enable it for AtrisStream.</string>
     <string name="update_error">Update error: %1$s</string>
+    <string name="settings_category_order">Category &amp; Tab Order</string>
+    <string name="settings_category_order_desc">Reorder navigation categories or choose the default startup tab. By default, categories follow the order your sources were installed.</string>
+    <string name="settings_category_move_up">Move Up</string>
+    <string name="settings_category_move_down">Move Down</string>
+    <string name="settings_category_reset_order">Reset to Install Order</string>
+    <string name="settings_default_category">Default Startup Category</string>
+    <string name="settings_default_category_home">Home</string>
+    <string name="category_order_hint_title">Category Order Tip</string>
+    <string name="category_order_hint_message">Navigation categories (Movies, Series, Anime) are automatically ordered based on your first installed sources. You can customize this order anytime in Settings.</string>
+    <string name="category_order_hint_open_settings">Open Settings</string>
+    <string name="category_order_hint_got_it">Got it</string>
+    <string name="home_no_sources_title">No Sources Installed</string>
+    <string name="home_no_sources_desc">Install source plugins from the official repository or add your own repository URL to start watching.</string>
+    <string name="home_install_sources">Install Sources</string>
+    <string name="resources_install_all">Install All (%1$d)</string>
+    <string name="resources_installing_all">Installing all…</string>
 </resources>

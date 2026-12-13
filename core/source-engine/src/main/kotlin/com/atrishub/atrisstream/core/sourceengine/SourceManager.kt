@@ -1,5 +1,6 @@
 package com.atrishub.atrisstream.core.sourceengine
 
+import com.atrishub.atrisstream.core.database.preferences.UserPreferencesRepository
 import com.atrishub.atrisstream.core.database.repository.AtrisRepository
 import com.atrishub.atrisstream.core.model.AddScheduleAnimeResult
 import com.atrishub.atrisstream.core.model.AnimeScheduleItem
@@ -40,6 +41,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -61,7 +63,8 @@ data class SourceHealthResult(
 
 class SourceManager(
     private val networkClient: AtrisNetworkClient,
-    private val repository: AtrisRepository
+    private val repository: AtrisRepository,
+    private val preferencesRepository: UserPreferencesRepository? = null
 ) {
     private data class CachedProvider(
         val configKey: String,
@@ -74,50 +77,45 @@ class SourceManager(
     private val scheduleService = AnimeScheduleService(networkClient, repository)
 
     suspend fun initialize() {
-        val now = System.currentTimeMillis()
-        val builtIns = listOf(
-            InstalledSource(
-                id = MovyProvider.SOURCE_ID,
-                name = "Movy.sx (TR)",
-                version = "1.0.0",
-                baseUrl = MovyProvider.SITE_URL,
-                driverType = SourceDriverType.BUILTIN,
-                enabled = true,
-                isBuiltIn = true,
-                supportedTypes = listOf(MediaType.MOVIE, MediaType.TV, MediaType.ANIME),
-                languages = listOf("tr", "en"),
-                addedAt = now
-            ),
-            InstalledSource(
-                id = ReAnimeProvider.SOURCE_ID,
-                name = "ReAnime (Anime)",
-                version = "1.0.0",
-                baseUrl = ReAnimeProvider.SITE_URL,
-                driverType = SourceDriverType.BUILTIN,
-                enabled = true,
-                isBuiltIn = true,
-                supportedTypes = listOf(MediaType.ANIME),
-                languages = listOf("en"),
-                addedAt = now
-            ),
-            InstalledSource(
-                id = AnimeXProvider.SOURCE_ID,
-                name = "AnimeX (Anime)",
-                version = "1.0.0",
-                baseUrl = AnimeXProvider.SITE_URL,
-                driverType = SourceDriverType.BUILTIN,
-                enabled = true,
-                isBuiltIn = true,
-                supportedTypes = listOf(MediaType.ANIME),
-                languages = listOf("en"),
-                addedAt = now
-            )
-        )
-        for (builtIn in builtIns) {
-            if (repository.getSourceById(builtIn.id) == null) {
-                repository.upsertSource(builtIn)
-            }
+        repository.migrateLegacyBuiltInSources(LEGACY_BUILTIN_ID_MAP)
+        migrateLegacyPrimaryPreferences()
+        seedDefaultRepositoryIfNeeded()
+    }
+
+    private suspend fun migrateLegacyPrimaryPreferences() {
+        val prefs = preferencesRepository ?: return
+        val moviePrimary = prefs.primaryMovieSourceId.first()
+        LEGACY_BUILTIN_ID_MAP[moviePrimary]?.let { prefs.setPrimaryMovieSourceId(it) }
+
+        val tvPrimary = prefs.primaryTvSourceId.first()
+        LEGACY_BUILTIN_ID_MAP[tvPrimary]?.let { prefs.setPrimaryTvSourceId(it) }
+
+        val animePrimary = prefs.primaryAnimeSourceId.first()
+        LEGACY_BUILTIN_ID_MAP[animePrimary]?.let { prefs.setPrimaryAnimeSourceId(it) }
+    }
+
+    private suspend fun seedDefaultRepositoryIfNeeded() {
+        val prefs = preferencesRepository ?: return
+        if (prefs.defaultRepoSeeded.first()) return
+        if (repository.getSourceRepositories().isNotEmpty()) {
+            prefs.setDefaultRepoSeeded(true)
+            return
         }
+        val result = addSourceRepository(OFFICIAL_REPO_URL)
+        result.onFailure { err ->
+            if (err is CancellationException) throw err
+            repository.upsertSourceRepository(
+                SourceRepository(
+                    url = OFFICIAL_REPO_URL,
+                    name = "AtrisStream Official Sources",
+                    addedAt = System.currentTimeMillis(),
+                    lastSyncedAt = 0L,
+                    lastError = err.message ?: err::class.simpleName ?: "Sync failed"
+                ),
+                cachedIndexJson = null
+            )
+        }
+        prefs.setDefaultRepoSeeded(true)
     }
 
     fun observeSources(): Flow<List<InstalledSource>> = repository.observeAllSources()
@@ -139,14 +137,8 @@ class SourceManager(
         }
 
     suspend fun getProvider(sourceId: String): MediaProvider? {
-        val source = repository.getSourceById(sourceId)
-        if (source != null) {
-            return buildProvider(source)
-        }
-        val fallback = createBuiltInProvider(sourceId) ?: return null
-        return providerCache.getOrPut(sourceId) {
-            CachedProvider("builtin", fallback)
-        }.provider
+        val source = repository.getSourceById(sourceId) ?: return null
+        return buildProvider(source)
     }
 
     suspend fun getBrowsePresets(sourceId: String, type: MediaType): List<BrowsePreset> {
@@ -933,6 +925,20 @@ class SourceManager(
         updated
     }
 
+    suspend fun installAllSourcesFromRepo(repoUrl: String): Result<List<InstalledSource>> = runCatching {
+        val trimmedRepo = repoUrl.trim()
+        val view = refreshSourceRepository(trimmedRepo).getOrThrow()
+        view.repository.lastError?.let { throw IllegalStateException(it) }
+
+        val installed = mutableListOf<InstalledSource>()
+        for (cat in view.sources) {
+            if (cat.installState == RepoSourceInstallState.NOT_INSTALLED) {
+                installed += installSourceFromRepo(trimmedRepo, cat.id).getOrThrow()
+            }
+        }
+        installed
+    }
+
     suspend fun setSourceEnabled(id: String, enabled: Boolean) {
         repository.setSourceEnabled(id, enabled)
         if (!enabled) {
@@ -1100,6 +1106,13 @@ class SourceManager(
     }
 
     companion object {
+        const val OFFICIAL_REPO_URL =
+            "https://raw.githubusercontent.com/merteren97/AtrisStream-Sources/main/repo.json"
+        val LEGACY_BUILTIN_ID_MAP = mapOf(
+            "builtin_movy_sx" to "movy",
+            "builtin_reanime" to "reanime",
+            "builtin_animex" to "animex"
+        )
         const val PENDING_SCHEDULE_SOURCE_ID = "schedule_pending"
         const val MAX_REPO_INDEX_BYTES = 2 * 1024 * 1024
         const val MAX_PLUGIN_BYTES = 512 * 1024

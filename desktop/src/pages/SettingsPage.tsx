@@ -2,10 +2,14 @@ import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { useQuery } from "@tanstack/react-query";
 import {
+  ArrowDown,
+  ArrowUp,
   BellRing,
   CheckCircle2,
   Cpu,
   Download,
+  Film,
+  Flame,
   Globe,
   Info,
   Layers,
@@ -13,6 +17,7 @@ import {
   Monitor,
   Palette,
   RefreshCw,
+  RotateCcw,
   Send,
   Smartphone,
   Sparkles,
@@ -23,6 +28,7 @@ import {
 import { AtrisStreamLogo } from "../components/AtrisStreamLogo";
 import { usePreferences } from "../hooks/usePreferences";
 import { useUpdaterStore } from "../hooks/useUpdater";
+import { resolveCategoryOrder } from "../lib/categories";
 import { getDevicePlatformInfo } from "../lib/devicePlatform";
 import { isMobileOS } from "../lib/platform";
 import { SUBTITLE_LANGUAGE_OPTIONS } from "../lib/subtitleLanguages";
@@ -33,7 +39,13 @@ import {
   applyNativeThemeIcon,
   resolveAccentTheme,
 } from "../lib/themes";
-import type { AppPreferences, MediaType, PlayerEngine } from "../types/models";
+import type {
+  AppPreferences,
+  CategoryType,
+  DefaultCategory,
+  MediaType,
+  PlayerEngine,
+} from "../types/models";
 
 export function SettingsPage() {
   const { prefs, t, savePreferences } = usePreferences();
@@ -89,6 +101,22 @@ export function SettingsPage() {
   const movieSources = sourcesForType("MOVIE");
   const tvSources = sourcesForType("TV");
   const animeSources = sourcesForType("ANIME");
+  const resolvedCategoryOrder = resolveCategoryOrder(sources, prefs.categoryOrder);
+
+  const categoryLabels: Record<CategoryType, string> = {
+    MOVIE: t.settings.primaryMovies,
+    TV: t.settings.primarySeries,
+    ANIME: t.settings.primaryAnime,
+  };
+
+  const moveCategory = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= resolvedCategoryOrder.length) return;
+    const next = [...resolvedCategoryOrder];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved);
+    void updatePrefs({ categoryOrder: next });
+  };
 
   const updatePrefs = async (patch: Partial<AppPreferences>) => {
     await savePreferences({ ...prefs, ...patch });
@@ -645,7 +673,7 @@ export function SettingsPage() {
               {t.settings.primaryAnime}
             </span>
             <select
-              value={prefs.primaryAnimeSourceId ?? animeSources[0]?.id ?? "builtin_reanime"}
+              value={prefs.primaryAnimeSourceId ?? animeSources[0]?.id ?? ""}
               disabled={animeSources.length === 0}
               onChange={(e) =>
                 updatePrefs({ primaryAnimeSourceId: e.target.value || null })
@@ -663,6 +691,102 @@ export function SettingsPage() {
               )}
             </select>
           </div>
+        </div>
+      </section>
+
+      {/* Category & Tab Order */}
+      <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Layers className="h-5 w-5 text-[var(--accent-ice)]" />
+              <h2 className="text-base font-semibold text-[#F8FAFC]">
+                {t.settings.categoryOrderTitle}
+              </h2>
+            </div>
+            <p className="text-xs text-[#8B95A7]">{t.settings.categoryOrderDesc}</p>
+          </div>
+          <button
+            type="button"
+            disabled={!prefs.categoryOrder}
+            onClick={() => updatePrefs({ categoryOrder: null })}
+            className="btn-obsidian-glass flex min-h-[36px] items-center gap-1.5 px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+          >
+            <RotateCcw className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
+            <span>{t.settings.resetToInstallOrder}</span>
+          </button>
+        </div>
+
+        <div className="space-y-2 border-t border-white/[0.08] pt-4">
+          {resolvedCategoryOrder.map((cat, idx) => {
+            const CatIcon =
+              cat === "MOVIE" ? Film : cat === "TV" ? Tv : Flame;
+            return (
+              <div
+                key={cat}
+                className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2.5"
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#171A21] text-[var(--accent-ice)]">
+                    <CatIcon className="h-4 w-4" />
+                  </span>
+                  <span className="text-sm font-medium text-[#F8FAFC]">
+                    {categoryLabels[cat]}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-label={t.settings.moveUp}
+                    title={t.settings.moveUp}
+                    disabled={idx === 0}
+                    onClick={() => moveCategory(idx, -1)}
+                    className="btn-obsidian-glass flex h-8 w-8 items-center justify-center disabled:opacity-35"
+                  >
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t.settings.moveDown}
+                    title={t.settings.moveDown}
+                    disabled={idx === resolvedCategoryOrder.length - 1}
+                    onClick={() => moveCategory(idx, 1)}
+                    className="btn-obsidian-glass flex h-8 w-8 items-center justify-center disabled:opacity-35"
+                  >
+                    <ArrowDown className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-col gap-2 border-t border-white/[0.08] pt-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+          <div>
+            <span className="text-sm font-medium text-[#F8FAFC]">
+              {t.settings.defaultStartupTab}
+            </span>
+            <p className="text-xs text-[#8B95A7]">
+              {t.settings.defaultStartupTabDesc}
+            </p>
+          </div>
+          <select
+            value={prefs.defaultCategory ?? "HOME"}
+            onChange={(e) => {
+              const val = e.target.value as DefaultCategory;
+              void updatePrefs({
+                defaultCategory: val === "HOME" ? null : val,
+              });
+            }}
+            className="min-h-[44px] w-full rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-sm text-[#F8FAFC] outline-none focus:border-[var(--accent-ice)]/60 sm:w-auto sm:min-w-[200px]"
+          >
+            <option value="HOME">{t.nav.home}</option>
+            {resolvedCategoryOrder.map((cat) => (
+              <option key={cat} value={cat}>
+                {categoryLabels[cat]}
+              </option>
+            ))}
+          </select>
         </div>
       </section>
 

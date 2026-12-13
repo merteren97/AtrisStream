@@ -27,7 +27,16 @@ export function ResourcesPage() {
   const refreshSourcesAndRepos = useTvStore((s) => s.refreshSourcesAndRepos);
   const t = (k: Parameters<typeof translate>[1]) => translate(prefs.language, k);
 
-  const [activeTab, setActiveTab] = useState<ResourceTab>("installed");
+  const [activeTab, setActiveTab] = useState<ResourceTab>(() =>
+    sources.length === 0 && repositories.length > 0 ? "repos" : "installed"
+  );
+  const [userPickedTab, setUserPickedTab] = useState(false);
+
+  useEffect(() => {
+    if (!userPickedTab && sources.length === 0 && repositories.length > 0 && activeTab !== "repos") {
+      setActiveTab("repos");
+    }
+  }, [userPickedTab, sources.length, repositories.length, activeTab]);
   const [catFilter, setCatFilter] = useState<CategoryFilter>("ALL");
   const [addUrlInput, setAddUrlInput] = useState("");
   const [repoUrlInput, setRepoUrlInput] = useState("");
@@ -134,7 +143,10 @@ export function ResourcesPage() {
           type="button"
           data-tv-focusable="true"
           className={`tv-btn${activeTab === "installed" ? " tv-btn-primary" : ""}`}
-          onClick={() => setActiveTab("installed")}
+          onClick={() => {
+            setUserPickedTab(true);
+            setActiveTab("installed");
+          }}
         >
           <span className="tabular-nums">
             {t("tabInstalled")} ({sources.length})
@@ -144,7 +156,10 @@ export function ResourcesPage() {
           type="button"
           data-tv-focusable="true"
           className={`tv-btn${activeTab === "repos" ? " tv-btn-primary" : ""}`}
-          onClick={() => setActiveTab("repos")}
+          onClick={() => {
+            setUserPickedTab(true);
+            setActiveTab("repos");
+          }}
         >
           <span className="tabular-nums">
             {t("tabRepos")}
@@ -155,7 +170,10 @@ export function ResourcesPage() {
           type="button"
           data-tv-focusable="true"
           className={`tv-btn${activeTab === "lan" ? " tv-btn-primary" : ""}`}
-          onClick={() => setActiveTab("lan")}
+          onClick={() => {
+            setUserPickedTab(true);
+            setActiveTab("lan");
+          }}
         >
           <span>{t("tabLanSync")}</span>
         </button>
@@ -412,7 +430,11 @@ export function ResourcesPage() {
               <div style={{ fontSize: 14, color: "var(--tv-text-muted)" }}>{t("noReposHint")}</div>
             </div>
           ) : (
-            repositories.map((view) => (
+            repositories.map((view) => {
+              const uninstalledSources = view.sources.filter(
+                (s) => s.installState === "notInstalled"
+              );
+              return (
               <section key={view.repository.url} className="tv-section tv-panel">
                 <div
                   style={{
@@ -430,6 +452,29 @@ export function ResourcesPage() {
                     </div>
                   </div>
                   <div style={{ display: "flex", gap: 10 }}>
+                    {uninstalledSources.length > 0 && (
+                      <button
+                        type="button"
+                        data-tv-focusable="true"
+                        className="tv-btn tv-btn-primary"
+                        disabled={busy}
+                        onClick={() =>
+                          void runAction(async () => {
+                            for (let i = 0; i < uninstalledSources.length; i += 1) {
+                              await tvApi.installSourceFromRepo(
+                                view.repository.url,
+                                uninstalledSources[i].id
+                              );
+                            }
+                            await refreshSourcesAndRepos(false);
+                          })
+                        }
+                      >
+                        <span className="tabular-nums">
+                          {t("installAll")} ({uninstalledSources.length})
+                        </span>
+                      </button>
+                    )}
                     {view.updateCount > 0 && (
                       <button
                         type="button"
@@ -517,7 +562,8 @@ export function ResourcesPage() {
                   ))}
                 </div>
               </section>
-            ))
+              );
+            })
           )}
         </>
       )}

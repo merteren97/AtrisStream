@@ -87,7 +87,7 @@ pub async fn get_home(
             .get_enabled_sources()
             .ok()
             .and_then(|list| list.into_iter().next().map(|s| s.id))
-            .unwrap_or_else(|| "builtin_movy_sx".to_string()),
+            .ok_or_else(|| "No enabled sources installed".to_string())?,
     };
     state
         .sources

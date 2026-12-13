@@ -52,6 +52,9 @@ const DEFAULT_PREFS: AppPreferences = {
   primaryTvSourceId: null,
   primaryAnimeSourceId: null,
   trackSeriesNewEpisodes: true,
+  categoryOrder: null,
+  defaultCategory: null,
+  hasSeenCategoryOrderHint: false,
 };
 
 function computeUpdateBadgeCount(repos: SourceRepositoryView[]): number {
@@ -156,7 +159,15 @@ export const useTvStore = create<TvState>((set, get) => ({
         firstEnabled = sources.find((s) => s.enabled)?.id || null;
       }
 
+      let initialRoute = get().route;
+      if (!get().bootstrapped && initialRoute === "home" && prefs.defaultCategory && prefs.defaultCategory !== "HOME") {
+        if (prefs.defaultCategory === "MOVIE") initialRoute = "movies";
+        else if (prefs.defaultCategory === "TV") initialRoute = "series";
+        else if (prefs.defaultCategory === "ANIME") initialRoute = "anime";
+      }
+
       set({
+        route: initialRoute,
         preferences: prefs,
         sources,
         repositories: repos,

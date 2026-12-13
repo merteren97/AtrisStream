@@ -15,6 +15,8 @@ export interface SubtitleOverlayProps {
   appearance: SubtitleAppearanceConfig;
   hudVisible: boolean;
   isMobile: boolean;
+  activeNativeTrackIndex?: number | null;
+  allowNativeTextTracks?: boolean;
 }
 
 interface ParsedCue {
@@ -70,58 +72,84 @@ function parseWebVtt(vttText: string): ParsedCue[] {
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n");
 
-  const blocks = normalized.split(/\n{2,}/);
+  const lines = normalized.split("\n");
   const rawCues: Array<{ start: number; end: number; text: string }> = [];
 
-  for (let i = 0; i < blocks.length; i++) {
-    const block = blocks[i].trim();
-    if (!block) continue;
-
-    // Ignore WEBVTT header, NOTE comments, STYLE, and REGION blocks
-    if (
-      block.startsWith("WEBVTT") ||
-      block.startsWith("NOTE") ||
-      block.startsWith("STYLE") ||
-      block.startsWith("REGION")
-    ) {
+  let i = 0;
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) {
+      i++;
       continue;
     }
 
-    const lines = block.split("\n");
-    let timingLineIdx = -1;
-    for (let j = 0; j < lines.length; j++) {
-      if (lines[j].includes("-->")) {
-        timingLineIdx = j;
-        break;
+    // Skip WEBVTT header, NOTE comments, STYLE, and REGION blocks, stopping if a timing line appears
+    if (
+      trimmed.startsWith("WEBVTT") ||
+      trimmed.startsWith("NOTE") ||
+      trimmed.startsWith("STYLE") ||
+      trimmed.startsWith("REGION")
+    ) {
+      i++;
+      while (i < lines.length) {
+        const nextTrimmed = lines[i].trim();
+        if (!nextTrimmed || nextTrimmed.includes("-->")) {
+          break;
+        }
+        i++;
       }
+      continue;
     }
-    if (timingLineIdx === -1) continue;
 
-    const timingLine = lines[timingLineIdx];
-    const arrowIdx = timingLine.indexOf("-->");
-    const startRaw = timingLine.slice(0, arrowIdx).trim();
+    if (!trimmed.includes("-->")) {
+      // Cue identifier or SRT numeric index line; advance to next line
+      i++;
+      continue;
+    }
+
+    const arrowIdx = trimmed.indexOf("-->");
+    const startRaw = trimmed.slice(0, arrowIdx).trim();
     // Strip optional cue settings after the end timestamp (e.g. "align:center position:50%")
-    const endPart = timingLine.slice(arrowIdx + 3).trim();
+    const endPart = trimmed.slice(arrowIdx + 3).trim();
     const endRaw = endPart.split(/\s+/)[0] ?? "";
 
     const start = parseVttTimestamp(startRaw);
     const end = parseVttTimestamp(endRaw);
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
-      continue;
+    i++;
+
+    const cueTextLines: string[] = [];
+    while (i < lines.length) {
+      const nextTrimmed = lines[i].trim();
+      if (!nextTrimmed || nextTrimmed.includes("-->")) {
+        break;
+      }
+      // Handle SRT-style numeric index immediately preceding a timing line without a blank separator
+      if (
+        /^\d+$/.test(nextTrimmed) &&
+        i + 1 < lines.length &&
+        lines[i + 1].includes("-->")
+      ) {
+        break;
+      }
+      const cleaned = sanitizeCueText(nextTrimmed);
+      if (cleaned.length > 0) {
+        cueTextLines.push(cleaned);
+      }
+      i++;
     }
 
-    const textLines = lines
-      .slice(timingLineIdx + 1)
-      .map(sanitizeCueText)
-      .filter((line) => line.length > 0);
-
-    if (textLines.length === 0) continue;
-
-    rawCues.push({
-      start,
-      end,
-      text: textLines.join("\n"),
-    });
+    if (
+      Number.isFinite(start) &&
+      Number.isFinite(end) &&
+      end > start &&
+      cueTextLines.length > 0
+    ) {
+      rawCues.push({
+        start,
+        end,
+        text: cueTextLines.join("\n"),
+      });
+    }
   }
 
   rawCues.sort((a, b) => a.start - b.start || a.end - b.end);
@@ -214,6 +242,8 @@ export function SubtitleOverlay({
   appearance,
   hudVisible,
   isMobile,
+  activeNativeTrackIndex = null,
+  allowNativeTextTracks = false,
 }: SubtitleOverlayProps) {
   const [cues, setCues] = useState<ParsedCue[]>([]);
   const [activeLines, setActiveLines] = useState<string[]>([]);
@@ -224,7 +254,7 @@ export function SubtitleOverlay({
   cuesRef.current = cues;
   subDelayRef.current = subDelaySecs;
 
-  // Fetch & parse WebVTT when vttUrl changes
+  // Fetch & parse WebVTT when vttUrl changes (with retry for iOS proxy wake-up)
   useEffect(() => {
     if (!vttUrl) {
       setCues([]);
@@ -236,25 +266,35 @@ export function SubtitleOverlay({
     const abortController = new AbortController();
     let active = true;
 
-    fetch(vttUrl, { signal: abortController.signal })
-      .then((res) => {
-        if (!res.ok) {
-          throw new Error(`Subtitle fetch failed (${res.status})`);
+    const loadSubtitle = async () => {
+      const maxAttempts = 3;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          const res = await fetch(vttUrl, { signal: abortController.signal });
+          if (!res.ok) {
+            throw new Error(`Subtitle fetch failed (${res.status})`);
+          }
+          const text = await res.text();
+          if (!active) return;
+          setCues(parseWebVtt(text));
+          return;
+        } catch (err: unknown) {
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          if (!active) return;
+          if (attempt < maxAttempts) {
+            await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+            if (!active || abortController.signal.aborted) return;
+          } else {
+            console.warn("[SubtitleOverlay] Failed to fetch subtitle:", vttUrl, err);
+            setCues([]);
+            lastJoinedRef.current = "";
+            setActiveLines([]);
+          }
         }
-        return res.text();
-      })
-      .then((text) => {
-        if (!active) return;
-        const parsed = parseWebVtt(text);
-        setCues(parsed);
-      })
-      .catch((err: unknown) => {
-        if (err instanceof DOMException && err.name === "AbortError") return;
-        if (!active) return;
-        setCues([]);
-        lastJoinedRef.current = "";
-        setActiveLines([]);
-      });
+      }
+    };
+
+    void loadSubtitle();
 
     return () => {
       active = false;
@@ -262,15 +302,24 @@ export function SubtitleOverlay({
     };
   }, [vttUrl]);
 
-  // Disable native video.textTracks and attach timeupdate/seeked listeners
+  // Disable unused native video.textTracks (preserving active embedded track or iOS native fullscreen) and attach timeupdate/seeked listeners
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
 
     const disableNativeTracks = () => {
+      if (allowNativeTextTracks) return;
+      const webkitVideo = video as HTMLVideoElement & {
+        webkitDisplayingFullscreen?: boolean;
+      };
+      if (webkitVideo.webkitDisplayingFullscreen) return;
+
       const tracks = video.textTracks;
       if (!tracks) return;
       for (let i = 0; i < tracks.length; i++) {
+        if (activeNativeTrackIndex != null && i === activeNativeTrackIndex) {
+          continue;
+        }
         if (tracks[i].mode !== "disabled") {
           tracks[i].mode = "disabled";
         }
@@ -317,7 +366,7 @@ export function SubtitleOverlay({
         textTracks.removeEventListener("addtrack", disableNativeTracks);
       }
     };
-  }, [videoRef, vttUrl]);
+  }, [videoRef, vttUrl, activeNativeTrackIndex, allowNativeTextTracks]);
 
   // Recompute immediately when parsed cues or subDelaySecs change
   useEffect(() => {

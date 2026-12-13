@@ -32,6 +32,7 @@ interface AppState {
 
   navigate: (route: NavRoute) => void;
   setResourcesTab: (tab: ResourcesTab) => void;
+  openReposTab: () => void;
   openSyncTab: () => void;
   openDetails: (target: DetailsTarget) => void;
   goBackFromDetails: () => void;
@@ -59,6 +60,13 @@ export const useAppStore = create<AppState>((set) => ({
     })),
 
   setResourcesTab: (resourcesTab) => set({ resourcesTab }),
+
+  openReposTab: () =>
+    set((state) => ({
+      route: "resources",
+      resourcesTab: "repos",
+      previousRoute: state.route === "details" ? state.previousRoute : state.route,
+    })),
 
   openSyncTab: () =>
     set((state) => ({

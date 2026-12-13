@@ -64,6 +64,7 @@ import androidx.navigation.navArgument
 import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.core.model.PlayerLaunchArgs
 import com.atrishub.atrisstream.di.AppContainer
+import com.atrishub.atrisstream.ui.navigation.CategoryOrderPolicy
 import com.atrishub.atrisstream.ui.navigation.Screen
 import com.atrishub.atrisstream.ui.navigation.TvNavigationRail
 import com.atrishub.atrisstream.ui.screens.browse.BrowseScreen
@@ -95,10 +96,39 @@ fun AtrisApp(container: AppContainer) {
     var isRailExpanded by remember { mutableStateOf(false) }
     val updateState by container.updateManager.state.collectAsState()
     val sourceRepositories by container.sourceManager.observeSourceRepositories().collectAsState(initial = emptyList())
+    val allSources by container.sourceManager.observeSources().collectAsState(initial = emptyList())
+    val enabledSources = remember(allSources) { allSources.filter { it.enabled } }
+    val customCategoryOrder by container.preferencesRepository.categoryOrder.collectAsState(initial = null)
+    val defaultCategory by container.preferencesRepository.defaultCategory.collectAsState(initial = null)
+    val hasSeenCategoryOrderHint by container.preferencesRepository.hasSeenCategoryOrderHint.collectAsState(initial = true)
+    val effectiveCategoryOrder = remember(enabledSources, customCategoryOrder) {
+        CategoryOrderPolicy.resolveOrder(enabledSources, customCategoryOrder)
+    }
     val sourceUpdateCount = remember(sourceRepositories) {
         sourceRepositories.sumOf { it.updateCount }
     }
     val scope = rememberCoroutineScope()
+
+    var appliedDefaultCategory by remember { mutableStateOf(false) }
+    LaunchedEffect(defaultCategory) {
+        if (!appliedDefaultCategory && defaultCategory != null) {
+            appliedDefaultCategory = true
+            val targetRoute = when (defaultCategory) {
+                "MOVIE" -> Screen.Movies.route
+                "TV" -> Screen.Series.route
+                "ANIME" -> Screen.Anime.route
+                else -> null
+            }
+            if (targetRoute != null && currentRoute == Screen.Home.route) {
+                val keepState = !container.isLowRamDevice
+                navController.navigate(targetRoute) {
+                    popUpTo(Screen.Home.route) { saveState = keepState }
+                    launchSingleTop = true
+                    restoreState = keepState
+                }
+            }
+        }
+    }
 
     LaunchedEffect(container.updateManager) {
         delay(4_000L)
@@ -141,6 +171,14 @@ fun AtrisApp(container: AppContainer) {
                         },
                         onPlayDirect = { args ->
                             navController.navigate(Screen.Player.createRoute(args))
+                        },
+                        onNavigateToResources = {
+                            val keepState = !container.isLowRamDevice
+                            navController.navigate(Screen.Resources.route) {
+                                popUpTo(Screen.Home.route) { saveState = keepState }
+                                launchSingleTop = true
+                                restoreState = keepState
+                            }
                         }
                     )
                 }
@@ -349,6 +387,7 @@ fun AtrisApp(container: AppContainer) {
             TvNavigationRail(
                 currentRoute = currentRoute,
                 sourceUpdateCount = sourceUpdateCount,
+                categoryOrder = effectiveCategoryOrder,
                 onExpandedChange = { isRailExpanded = it },
                 onNavigate = { route ->
                     if (currentRoute != route) {
@@ -389,6 +428,79 @@ fun AtrisApp(container: AppContainer) {
                 scope.launch { container.updateManager.downloadAndVerify(release) }
             }
         )
+    } else if (
+        !isPlayerRoute &&
+        enabledSources.isNotEmpty() &&
+        !hasSeenCategoryOrderHint &&
+        customCategoryOrder.isNullOrEmpty()
+    ) {
+        CategoryOrderHintDialog(
+            onOpenSettings = {
+                scope.launch { container.preferencesRepository.setHasSeenCategoryOrderHint(true) }
+                if (currentRoute != Screen.Settings.route) {
+                    val keepState = !container.isLowRamDevice
+                    navController.navigate(Screen.Settings.route) {
+                        popUpTo(Screen.Home.route) { saveState = keepState }
+                        launchSingleTop = true
+                        restoreState = keepState
+                    }
+                }
+            },
+            onDismiss = {
+                scope.launch { container.preferencesRepository.setHasSeenCategoryOrderHint(true) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun CategoryOrderHintDialog(
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val gotItFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { gotItFocusRequester.requestFocus() }
+    }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(AtrisColors.Surface)
+                .border(1.dp, AtrisColors.CardBorder, RoundedCornerShape(16.dp))
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.category_order_hint_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = AtrisColors.TextPrimary
+            )
+            Text(
+                text = stringResource(R.string.category_order_hint_message),
+                style = MaterialTheme.typography.bodyMedium,
+                color = AtrisColors.TextSecondary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
+            ) {
+                TvFocusButton(
+                    text = stringResource(R.string.category_order_hint_open_settings),
+                    onClick = onOpenSettings
+                )
+                TvFocusButton(
+                    text = stringResource(R.string.category_order_hint_got_it),
+                    modifier = Modifier.focusRequester(gotItFocusRequester),
+                    onClick = onDismiss
+                )
+            }
+        }
     }
 }
 

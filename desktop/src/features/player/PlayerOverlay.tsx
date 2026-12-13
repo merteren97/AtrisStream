@@ -6,10 +6,13 @@ import {
   Check,
   ChevronLeft,
   Gauge,
+  Headphones,
   Loader2,
   Lock,
   LockOpen,
+  Maximize,
   Maximize2,
+  Minimize,
   Minimize2,
   Pause,
   Play,
@@ -21,6 +24,7 @@ import {
   Server,
   SkipForward,
   Subtitles,
+  Sun,
   Upload,
   Volume2,
   VolumeX,
@@ -55,6 +59,34 @@ const isTauriEnv = () =>
 
 interface PlayerOverlayProps {
   session: PlayerSession;
+}
+
+interface PlayerSubtitleTrack extends SubtitleTrack {
+  id?: string;
+  embeddedSource?: "hls" | "native";
+  embeddedIndex?: number;
+}
+
+interface PlayerAudioTrack {
+  id: string;
+  label: string;
+  lang: string;
+  source: "hls" | "native";
+  index: number;
+}
+
+interface NativeAudioTrackItem {
+  id?: string;
+  label?: string;
+  language?: string;
+  enabled: boolean;
+}
+
+interface NativeAudioTrackList {
+  length: number;
+  [index: number]: NativeAudioTrackItem;
+  addEventListener?: (type: string, listener: () => void) => void;
+  removeEventListener?: (type: string, listener: () => void) => void;
 }
 
 function deriveAnilistId(sourceId: string, mediaId: string): number | null {
@@ -138,7 +170,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   );
 
   const [hudVisible, setHudVisible] = useState(true);
-  const [drawer, setDrawer] = useState<"servers" | "subtitles" | null>(null);
+  const [drawer, setDrawer] = useState<"servers" | "subtitles" | "audio" | null>(
+    null
+  );
   const [fallbackDismissed, setFallbackDismissed] = useState(false);
   const [libmpvRuntimeFailed, setLibmpvRuntimeFailed] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -147,6 +181,12 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const [seekFeedback, setSeekFeedback] = useState<"back" | "forward" | null>(
     null
   );
+  const [videoFit, setVideoFit] = useState<"contain" | "cover">("contain");
+  const [brightness, setBrightness] = useState(1);
+  const [gestureFeedback, setGestureFeedback] = useState<{
+    kind: "brightness" | "volume";
+    value: number;
+  } | null>(null);
   const [proxyEpoch, setProxyEpoch] = useState(0);
   const [reconnectingProxy, setReconnectingProxy] = useState(false);
   const isFullscreenRef = useRef(isFullscreen);
@@ -162,10 +202,18 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const [buffering, setBuffering] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Selected stream & subtitles
+  // Selected stream, audio & subtitles
   const [selectedStreamIdx, setSelectedStreamIdx] = useState(0);
   const [selectedSubIdx, setSelectedSubIdx] = useState<number | null>(null);
-  const [extraSubtitles, setExtraSubtitles] = useState<SubtitleTrack[]>([]);
+  const [extraSubtitles, setExtraSubtitles] = useState<PlayerSubtitleTrack[]>(
+    []
+  );
+  const [hlsSubTracks, setHlsSubTracks] = useState<PlayerSubtitleTrack[]>([]);
+  const [nativeSubTracks, setNativeSubTracks] = useState<PlayerSubtitleTrack[]>(
+    []
+  );
+  const [audioTracks, setAudioTracks] = useState<PlayerAudioTrack[]>([]);
+  const [selectedAudioIdx, setSelectedAudioIdx] = useState(0);
   const [proxySubUrls, setProxySubUrls] = useState<Record<number, string>>({});
   const [extSubUrl, setExtSubUrl] = useState("");
   const [subDrawerTab, setSubDrawerTab] = useState<"tracks" | "appearance">(
@@ -182,6 +230,16 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const [mpvReadyEpoch, setMpvReadyEpoch] = useState(0);
 
   const subFileInputRef = useRef<HTMLInputElement>(null);
+  const fallbackTrackRef = useRef<HTMLTrackElement>(null);
+  const gestureFeedbackTimerRef = useRef<number | null>(null);
+  const suppressNextTapRef = useRef(false);
+  const touchGestureRef = useRef<{
+    startX: number;
+    startY: number;
+    startVal: number;
+    zone: "left" | "right";
+    moved: boolean;
+  } | null>(null);
   const mpvRegisteredSubUrlsRef = useRef<Set<string>>(new Set());
   const mpvLoadedRef = useRef(false);
   const pendingSelectSubIdxRef = useRef<number | null>(null);
@@ -267,11 +325,19 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     void setOrientationMode("player_auto");
 
     const mql = window.matchMedia("(orientation: landscape)");
-    const syncOrientation = () => {
+    const syncOrientation = (ev?: Event) => {
       if (Date.now() < manualOrientationLockUntilRef.current) return;
-      setIsFullscreen(mql.matches);
-      // Re-notify native bridge so iOS/Android immediately hides/shows status bar & home indicator on physical rotation
-      void setOrientationMode("player_auto");
+      const nextLandscape =
+        ev instanceof CustomEvent &&
+        typeof (ev.detail as { landscape?: unknown } | undefined)?.landscape ===
+          "boolean"
+          ? Boolean((ev.detail as { landscape: boolean }).landscape)
+          : mql.matches;
+      setIsFullscreen(nextLandscape);
+      if (!(ev instanceof CustomEvent)) {
+        // Re-notify native bridge so iOS/Android immediately hides/shows status bar & home indicator on physical rotation
+        void setOrientationMode("player_auto");
+      }
     };
 
     syncOrientation();
@@ -281,6 +347,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       mql.addListener(syncOrientation);
     }
     window.addEventListener("orientationchange", syncOrientation);
+    window.addEventListener("resize", syncOrientation);
+    window.addEventListener("atris-orientation-change", syncOrientation);
 
     return () => {
       if (orientationSettleTimerRef.current) {
@@ -293,6 +361,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         mql.removeListener(syncOrientation);
       }
       window.removeEventListener("orientationchange", syncOrientation);
+      window.removeEventListener("resize", syncOrientation);
+      window.removeEventListener("atris-orientation-change", syncOrientation);
       void setOrientationMode("portrait");
     };
   }, [mobileOS]);
@@ -328,9 +398,14 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   });
 
   const streams = streamResult?.streams ?? [];
-  const allSubtitles = useMemo(
-    () => [...(streamResult?.subtitles ?? []), ...extraSubtitles],
-    [streamResult?.subtitles, extraSubtitles]
+  const allSubtitles = useMemo<PlayerSubtitleTrack[]>(
+    () => [
+      ...(streamResult?.subtitles ?? []),
+      ...hlsSubTracks,
+      ...nativeSubTracks,
+      ...extraSubtitles,
+    ],
+    [streamResult?.subtitles, hlsSubTracks, nativeSubTracks, extraSubtitles]
   );
 
   // Pick preferred quality on initial load
@@ -348,12 +423,16 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     setSelectedStreamIdx(0);
   }, [streams, prefs.preferredQuality]);
 
-  // Reset episode-scoped subtitle state on episode/session change
+  // Reset episode-scoped subtitle & audio state on episode/session change
   useEffect(() => {
     userSelectedSubRef.current = false;
     pendingSelectSubIdxRef.current = null;
     latestPosRef.current = session.resumePositionMs;
     setExtraSubtitles([]);
+    setHlsSubTracks([]);
+    setNativeSubTracks([]);
+    setAudioTracks([]);
+    setSelectedAudioIdx(0);
     setProxySubUrls({});
     setSelectedSubIdx(null);
     setSubSearchNotice(null);
@@ -593,6 +672,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     (async () => {
       const subEntries = await Promise.all(
         allSubtitles.map(async (sub, i) => {
+          if (sub.embeddedSource) {
+            return [i, ""] as const;
+          }
           const isLocalOrInline =
             sub.url.startsWith("http://127.0.0.1:") ||
             sub.url.startsWith("http://localhost:") ||
@@ -608,7 +690,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         })
       );
       if (!cancelled) {
-        setProxySubUrls(Object.fromEntries(subEntries));
+        setProxySubUrls(
+          Object.fromEntries(subEntries.filter(([, url]) => Boolean(url)))
+        );
       }
     })();
     return () => {
@@ -726,16 +810,21 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     };
   }, [useLibmpv, activeStream, extraSubtitles, mpvReadyEpoch]);
 
-  // Engine B: WebView HLS.js initialization
+  // Engine B: WebView HLS.js / Native HLS initialization
   useEffect(() => {
     if (useLibmpv || !activeStream || !videoRef.current) return;
     let cancelled = false;
-    let cleanupNativeSeekRef: (() => void) | null = null;
+    let cleanupNativeListenersRef: (() => void) | null = null;
     const video = videoRef.current;
     const override = resumeOverrideRef.current;
     resumeOverrideRef.current = null;
     const targetResumeMs = override ? override.posMs : session.resumePositionMs;
     const shouldAutoPlay = override ? override.autoPlay : true;
+
+    setHlsSubTracks([]);
+    setNativeSubTracks([]);
+    setAudioTracks([]);
+    setSelectedAudioIdx(0);
 
     (async () => {
       setBuffering(true);
@@ -760,14 +849,38 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           iosRuntime &&
           Boolean(video.canPlayType("application/vnd.apple.mpegurl"));
 
-        let onLoadedMetadata: (() => void) | null = null;
-        const cleanupNativeSeek = () => {
-          if (onLoadedMetadata) {
-            video.removeEventListener("loadedmetadata", onLoadedMetadata);
-            onLoadedMetadata = null;
+        let onLoadedMetadataSeek: (() => void) | null = null;
+        let onDiscoverNativeTracks: (() => void) | null = null;
+        const textTracks = video.textTracks;
+        const hasTextAddTrack =
+          textTracks && typeof textTracks.addEventListener === "function";
+        const nativeAudioTracks = (
+          video as HTMLVideoElement & { audioTracks?: NativeAudioTrackList }
+        ).audioTracks;
+        const hasAudioAddTrack =
+          nativeAudioTracks &&
+          typeof nativeAudioTracks.addEventListener === "function";
+
+        const cleanupNativeListeners = () => {
+          if (onLoadedMetadataSeek) {
+            video.removeEventListener("loadedmetadata", onLoadedMetadataSeek);
+            onLoadedMetadataSeek = null;
+          }
+          if (onDiscoverNativeTracks) {
+            video.removeEventListener("loadedmetadata", onDiscoverNativeTracks);
+            if (hasTextAddTrack) {
+              textTracks.removeEventListener("addtrack", onDiscoverNativeTracks);
+            }
+            if (hasAudioAddTrack && nativeAudioTracks?.removeEventListener) {
+              nativeAudioTracks.removeEventListener(
+                "addtrack",
+                onDiscoverNativeTracks
+              );
+            }
+            onDiscoverNativeTracks = null;
           }
         };
-        cleanupNativeSeekRef = cleanupNativeSeek;
+        cleanupNativeListenersRef = cleanupNativeListeners;
 
         if (isHls && !canPlayNativeHls && Hls.isSupported()) {
           const hls = new Hls({
@@ -775,9 +888,43 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             lowLatencyMode: false,
           });
           hlsRef.current = hls;
-          hls.loadSource(proxyUrl);
-          hls.attachMedia(video);
+
+          const syncHlsTracks = () => {
+            if (cancelled) return;
+            const subs: PlayerSubtitleTrack[] = (hls.subtitleTracks ?? []).map(
+              (tr, idx) => ({
+                id: `hls-sub-${idx}`,
+                url: `hls-sub://${idx}`,
+                language: tr.lang || "und",
+                label: tr.name || tr.lang || `Track ${idx + 1}`,
+                format: "VTT",
+                headers: {},
+                isExternal: false,
+                embeddedSource: "hls",
+                embeddedIndex: idx,
+              })
+            );
+            setHlsSubTracks(subs);
+
+            const audios: PlayerAudioTrack[] = (hls.audioTracks ?? []).map(
+              (tr, idx) => ({
+                id: `hls-audio-${idx}`,
+                label: tr.name || tr.lang || `Audio ${idx + 1}`,
+                lang: tr.lang || "und",
+                source: "hls",
+                index: idx,
+              })
+            );
+            setAudioTracks(audios);
+            if (hls.audioTrack >= 0) {
+              setSelectedAudioIdx(hls.audioTrack);
+            }
+          };
+
+          hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, syncHlsTracks);
+          hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, syncHlsTracks);
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
+            syncHlsTracks();
             if (targetResumeMs > 0) {
               video.currentTime = targetResumeMs / 1000;
             }
@@ -790,9 +937,65 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               setErrorMsg(`HLS Error: ${data.details}`);
             }
           });
+          hls.loadSource(proxyUrl);
+          hls.attachMedia(video);
         } else {
+          const discoverNativeTracks = () => {
+            if (cancelled) return;
+            const fallbackTrack = fallbackTrackRef.current?.track;
+            const discoveredSubs: PlayerSubtitleTrack[] = [];
+            if (video.textTracks) {
+              for (let i = 0; i < video.textTracks.length; i++) {
+                const tr = video.textTracks[i];
+                if (fallbackTrack && tr === fallbackTrack) continue;
+                if (tr.kind === "subtitles" || tr.kind === "captions") {
+                  discoveredSubs.push({
+                    id: `native-sub-${i}`,
+                    url: `native-sub://${i}`,
+                    language: tr.language || "und",
+                    label: tr.label || tr.language || `Track ${i + 1}`,
+                    format: "VTT",
+                    headers: {},
+                    isExternal: false,
+                    embeddedSource: "native",
+                    embeddedIndex: i,
+                  });
+                }
+              }
+            }
+            setNativeSubTracks(discoveredSubs);
+
+            if (nativeAudioTracks && nativeAudioTracks.length > 0) {
+              const discoveredAudio: PlayerAudioTrack[] = [];
+              let activeIdx = 0;
+              for (let i = 0; i < nativeAudioTracks.length; i++) {
+                const tr = nativeAudioTracks[i];
+                if (tr.enabled) activeIdx = i;
+                discoveredAudio.push({
+                  id: tr.id || `native-audio-${i}`,
+                  label: tr.label || tr.language || `Audio ${i + 1}`,
+                  lang: tr.language || "und",
+                  source: "native",
+                  index: i,
+                });
+              }
+              setAudioTracks(discoveredAudio);
+              setSelectedAudioIdx(activeIdx);
+            }
+          };
+
+          onDiscoverNativeTracks = discoverNativeTracks;
+          video.addEventListener("loadedmetadata", discoverNativeTracks);
+          if (hasTextAddTrack) {
+            textTracks.addEventListener("addtrack", discoverNativeTracks);
+          }
+          if (hasAudioAddTrack && nativeAudioTracks?.addEventListener) {
+            nativeAudioTracks.addEventListener("addtrack", discoverNativeTracks);
+          }
+
           const applySeekAndPlay = () => {
             if (cancelled) return;
+            discoverNativeTracks();
             if (targetResumeMs > 0) {
               try {
                 video.currentTime = targetResumeMs / 1000;
@@ -806,11 +1009,13 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           };
 
           if (targetResumeMs > 0) {
-            onLoadedMetadata = () => {
-              onLoadedMetadata = null;
+            onLoadedMetadataSeek = () => {
+              onLoadedMetadataSeek = null;
               applySeekAndPlay();
             };
-            video.addEventListener("loadedmetadata", onLoadedMetadata, { once: true });
+            video.addEventListener("loadedmetadata", onLoadedMetadataSeek, {
+              once: true,
+            });
           }
 
           video.src = proxyUrl;
@@ -820,7 +1025,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               video.play().catch(() => {});
             }
           } else if (video.readyState >= 1) {
-            cleanupNativeSeek();
+            if (onLoadedMetadataSeek) {
+              video.removeEventListener("loadedmetadata", onLoadedMetadataSeek);
+              onLoadedMetadataSeek = null;
+            }
             applySeekAndPlay();
           }
         }
@@ -832,13 +1040,83 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
     return () => {
       cancelled = true;
-      cleanupNativeSeekRef?.();
+      cleanupNativeListenersRef?.();
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
     };
-  }, [useLibmpv, activeStream, session.resumePositionMs, proxyEpoch]);
+  }, [useLibmpv, activeStream, session.resumePositionMs, proxyEpoch, iosRuntime]);
+
+  const selectedSubTrack =
+    selectedSubIdx !== null ? allSubtitles[selectedSubIdx] : undefined;
+
+  // Sync embedded HLS / native textTracks with selectedSubIdx
+  useEffect(() => {
+    if (useLibmpv) return;
+    const hls = hlsRef.current;
+    if (hls) {
+      if (
+        selectedSubTrack?.embeddedSource === "hls" &&
+        selectedSubTrack.embeddedIndex != null
+      ) {
+        hls.subtitleTrack = selectedSubTrack.embeddedIndex;
+        hls.subtitleDisplay = true;
+      } else {
+        hls.subtitleTrack = -1;
+        hls.subtitleDisplay = false;
+      }
+    }
+
+    const video = videoRef.current;
+    if (!video || !video.textTracks) return;
+    const webkitVideo = video as HTMLVideoElement & {
+      webkitDisplayingFullscreen?: boolean;
+    };
+    if (webkitVideo.webkitDisplayingFullscreen) return;
+
+    const fallbackTrack = fallbackTrackRef.current?.track;
+    for (let i = 0; i < video.textTracks.length; i++) {
+      const tr = video.textTracks[i];
+      if (fallbackTrack && tr === fallbackTrack) {
+        tr.mode = "hidden";
+        continue;
+      }
+      if (
+        selectedSubTrack?.embeddedSource === "native" &&
+        selectedSubTrack.embeddedIndex === i
+      ) {
+        tr.mode = "showing";
+      } else if (selectedSubTrack?.embeddedSource !== "hls") {
+        tr.mode = "disabled";
+      }
+    }
+  }, [useLibmpv, selectedSubTrack, hlsSubTracks, nativeSubTracks]);
+
+  // iOS native fullscreen fallback: show external <track> during webkitbeginfullscreen, hide on webkitendfullscreen
+  useEffect(() => {
+    if (!iosRuntime || useLibmpv) return;
+    const video = videoRef.current;
+    if (!video) return;
+
+    const onBeginFullscreen = () => {
+      if (fallbackTrackRef.current?.track) {
+        fallbackTrackRef.current.track.mode = "showing";
+      }
+    };
+    const onEndFullscreen = () => {
+      if (fallbackTrackRef.current?.track) {
+        fallbackTrackRef.current.track.mode = "hidden";
+      }
+    };
+
+    video.addEventListener("webkitbeginfullscreen", onBeginFullscreen);
+    video.addEventListener("webkitendfullscreen", onEndFullscreen);
+    return () => {
+      video.removeEventListener("webkitbeginfullscreen", onBeginFullscreen);
+      video.removeEventListener("webkitendfullscreen", onEndFullscreen);
+    };
+  }, [iosRuntime, useLibmpv, activeStream]);
 
   const adjustSubDelay = useCallback(
     (nextDelay: number) => {
@@ -950,17 +1228,38 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     [useLibmpv]
   );
 
+  const selectAudioTrack = useCallback((track: PlayerAudioTrack) => {
+    setSelectedAudioIdx(track.index);
+    if (track.source === "hls" && hlsRef.current) {
+      hlsRef.current.audioTrack = track.index;
+      return;
+    }
+    const video = videoRef.current as
+      | (HTMLVideoElement & { audioTracks?: NativeAudioTrackList })
+      | null;
+    if (video?.audioTracks) {
+      for (let i = 0; i < video.audioTracks.length; i++) {
+        video.audioTracks[i].enabled = i === track.index;
+      }
+    }
+  }, []);
+
   const toggleFullscreen = useCallback(async () => {
     if (mobileOS) {
-      manualOrientationLockUntilRef.current = Date.now() + 1200;
       if (orientationSettleTimerRef.current) {
         window.clearTimeout(orientationSettleTimerRef.current);
         orientationSettleTimerRef.current = null;
       }
       if (!isFullscreenRef.current) {
+        manualOrientationLockUntilRef.current = Date.now() + 1500;
         setIsFullscreen(true);
         void setOrientationMode("landscape");
+        orientationSettleTimerRef.current = window.setTimeout(() => {
+          orientationSettleTimerRef.current = null;
+          void setOrientationMode("player_auto");
+        }, 1500);
       } else {
+        manualOrientationLockUntilRef.current = Date.now() + 1200;
         setIsFullscreen(false);
         void setOrientationMode("portrait");
         orientationSettleTimerRef.current = window.setTimeout(() => {
@@ -1179,8 +1478,91 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     }, 700);
   }, []);
 
+  const handleMobileStageTouchStart = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      if (isLocked || drawer || e.touches.length !== 1) {
+        touchGestureRef.current = null;
+        return;
+      }
+      const touch = e.touches[0];
+      const rect = e.currentTarget.getBoundingClientRect();
+      const ratio = rect.width > 0 ? (touch.clientX - rect.left) / rect.width : 0.5;
+      const zone: "left" | "right" = ratio < 0.5 ? "left" : "right";
+      touchGestureRef.current = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        startVal: zone === "left" ? brightness : volume,
+        zone,
+        moved: false,
+      };
+    },
+    [brightness, drawer, isLocked, volume]
+  );
+
+  const handleMobileStageTouchMove = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      const state = touchGestureRef.current;
+      if (!state || isLocked || drawer || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      const dx = touch.clientX - state.startX;
+      const dy = state.startY - touch.clientY;
+      if (!state.moved) {
+        if (Math.abs(dy) < 14 || Math.abs(dy) <= Math.abs(dx) * 1.2) {
+          return;
+        }
+        state.moved = true;
+        suppressNextTapRef.current = true;
+      }
+
+      const rect = e.currentTarget.getBoundingClientRect();
+      const span = Math.max(160, rect.height * 0.65);
+      const delta = dy / span;
+
+      if (gestureFeedbackTimerRef.current) {
+        window.clearTimeout(gestureFeedbackTimerRef.current);
+        gestureFeedbackTimerRef.current = null;
+      }
+
+      if (state.zone === "left") {
+        const nextBrightness = Math.max(0.2, Math.min(1, state.startVal + delta));
+        setBrightness(nextBrightness);
+        setGestureFeedback({
+          kind: "brightness",
+          value: Math.round(nextBrightness * 100),
+        });
+      } else {
+        const nextVol = Math.round(
+          Math.max(0, Math.min(100, state.startVal + delta * 100))
+        );
+        changeVolume(nextVol);
+        setGestureFeedback({
+          kind: "volume",
+          value: nextVol,
+        });
+      }
+    },
+    [changeVolume, drawer, isLocked]
+  );
+
+  const handleMobileStageTouchEnd = useCallback(() => {
+    const state = touchGestureRef.current;
+    touchGestureRef.current = null;
+    if (state?.moved) {
+      if (gestureFeedbackTimerRef.current) {
+        window.clearTimeout(gestureFeedbackTimerRef.current);
+      }
+      gestureFeedbackTimerRef.current = window.setTimeout(() => {
+        setGestureFeedback(null);
+      }, 800);
+    }
+  }, []);
+
   const handleMobileStageTap = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
+      if (suppressNextTapRef.current) {
+        suppressNextTapRef.current = false;
+        return;
+      }
       if (isLocked) {
         showUnlockHint();
         return;
@@ -1231,7 +1613,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   );
 
   const activeVttUrl =
-    !useLibmpv && selectedSubIdx !== null
+    !useLibmpv && selectedSubIdx !== null && !selectedSubTrack?.embeddedSource
       ? (proxySubUrls[selectedSubIdx] ?? null)
       : null;
 
@@ -1417,8 +1799,21 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           onEnded={() => {
             void persistProgress(true);
           }}
-          className="absolute inset-0 h-full w-full object-contain"
-        />
+          className={`absolute inset-0 h-full w-full ${
+            videoFit === "cover" ? "object-cover" : "object-contain"
+          }`}
+        >
+          {iosRuntime && activeVttUrl && (
+            <track
+              key={activeVttUrl}
+              ref={fallbackTrackRef}
+              kind="subtitles"
+              src={activeVttUrl}
+              label={selectedSubTrack?.label || "Subtitles"}
+              srcLang={selectedSubTrack?.language || "en"}
+            />
+          )}
+        </video>
       )}
 
       {/* Custom WebVTT Subtitle Overlay (WebView mode) */}
@@ -1430,15 +1825,45 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           appearance={prefs.subtitleAppearance}
           hudVisible={hudVisible}
           isMobile={mobileOS}
+          activeNativeTrackIndex={
+            selectedSubTrack?.embeddedSource === "native"
+              ? (selectedSubTrack.embeddedIndex ?? null)
+              : null
+          }
+          allowNativeTextTracks={selectedSubTrack?.embeddedSource === "hls"}
         />
       )}
 
-      {/* Mobile Touch Stage Overlay (single-tap HUD toggle, left/right double-tap -10s/+10s, lock hint) */}
+      {/* Mobile Brightness Dimming Overlay */}
+      {isMobileLayout && brightness < 1 && (
+        <div
+          className="pointer-events-none absolute inset-0 z-[4] bg-black"
+          style={{ opacity: Math.max(0, 1 - brightness) }}
+        />
+      )}
+
+      {/* Mobile Touch Stage Overlay (single-tap HUD toggle, left/right double-tap -10s/+10s, vertical drag brightness/volume, lock hint) */}
       {isMobileLayout && !useLibmpv && (
         <div
           onClick={handleMobileStageTap}
+          onTouchStart={handleMobileStageTouchStart}
+          onTouchMove={handleMobileStageTouchMove}
+          onTouchEnd={handleMobileStageTouchEnd}
+          onTouchCancel={handleMobileStageTouchEnd}
           className="absolute inset-0 z-[5]"
         />
+      )}
+
+      {/* Brightness / Volume Drag Gesture Pill */}
+      {gestureFeedback && (
+        <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-2xl bg-black/80 px-4 py-2.5 text-sm font-semibold text-white shadow-lg">
+          {gestureFeedback.kind === "brightness" ? (
+            <Sun className="h-4 w-4 text-[var(--accent-ice)]" />
+          ) : (
+            <Volume2 className="h-4 w-4 text-[var(--accent-ice)]" />
+          )}
+          <span className="tabular-nums">{gestureFeedback.value}%</span>
+        </div>
       )}
 
       {/* Double-tap Seek Feedback Badge */}
@@ -1446,7 +1871,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         <div
           className={`pointer-events-none absolute top-1/2 z-20 flex -translate-y-1/2 items-center gap-1.5 rounded-2xl bg-black/75 px-4 py-2.5 text-sm font-semibold text-white ${
             isMobileLayout ? "" : "backdrop-blur-md"
-          } ${seekFeedback === "back" ? "left-8" : "right-8"}`}
+          } ${
+            seekFeedback === "back"
+              ? "left-[max(env(safe-area-inset-left),2rem)]"
+              : "right-[max(env(safe-area-inset-right),2rem)]"
+          }`}
         >
           {seekFeedback === "back" ? (
             <>
@@ -1531,6 +1960,24 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {isMobileLayout && !useLibmpv && (
+            <button
+              type="button"
+              onClick={() => {
+                setVideoFit((f) => (f === "contain" ? "cover" : "contain"));
+                bumpHud();
+              }}
+              aria-label={videoFit === "cover" ? "Fit" : "Fill"}
+              title={videoFit === "cover" ? "Contain" : "Cover"}
+              className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-black/75 px-3 py-2 text-xs font-medium text-white hover:bg-white/20"
+            >
+              {videoFit === "cover" ? (
+                <Minimize className="h-4 w-4 text-[var(--accent-ice)]" />
+              ) : (
+                <Maximize className="h-4 w-4" />
+              )}
+            </button>
+          )}
           {isMobileLayout && (
             <button
               type="button"
@@ -1699,7 +2146,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           <div
             className={
               isMobileLayout
-                ? "fixed inset-x-0 bottom-0 z-30 max-h-[70vh] overflow-y-auto rounded-t-3xl border-t border-white/15 bg-[#141923]/95 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl"
+                ? "fixed inset-x-0 bottom-0 z-30 max-h-[70vh] overflow-y-auto rounded-t-3xl border-t border-white/15 bg-[#141923]/95 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pl-[max(env(safe-area-inset-left),1rem)] pr-[max(env(safe-area-inset-right),1rem)] shadow-2xl"
                 : "relative z-20 mx-6 mb-2 ml-auto w-80 rounded-2xl border border-[#283347] bg-[#141923]/95 p-4 shadow-2xl backdrop-blur-md"
             }
           >
@@ -1708,7 +2155,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           )}
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-sm font-semibold text-[#F8FAFC]">
-              {drawer === "servers" ? t.player.servers : t.player.subtitles}
+              {drawer === "servers"
+                ? t.player.servers
+                : drawer === "audio"
+                  ? "Audio"
+                  : t.player.subtitles}
             </h3>
             <button
               onClick={() => setDrawer(null)}
@@ -1718,7 +2169,35 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             </button>
           </div>
 
-          {drawer === "servers" ? (
+          {drawer === "audio" ? (
+            <div className="max-h-64 space-y-2 overflow-y-auto">
+              {audioTracks.map((tr) => (
+                <button
+                  key={tr.id}
+                  type="button"
+                  onClick={() => {
+                    selectAudioTrack(tr);
+                    setDrawer(null);
+                  }}
+                  className={`flex min-h-[48px] w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs transition ${
+                    tr.index === selectedAudioIdx
+                      ? "border border-[var(--accent-ice)]/40 bg-[var(--accent-ice)]/20 font-semibold text-[var(--accent-ice)]"
+                      : "bg-[#1C2331] text-[#F8FAFC] hover:bg-[#283347]"
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    {tr.index === selectedAudioIdx && (
+                      <Check className="h-4 w-4 shrink-0" />
+                    )}
+                    <span>{tr.label}</span>
+                  </div>
+                  <span className="text-[11px] uppercase opacity-80">
+                    {tr.lang}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : drawer === "servers" ? (
             <div className="max-h-64 space-y-2 overflow-y-auto">
               {streams.map((s, idx) => (
                 <button
@@ -2143,6 +2622,23 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               <Server className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{t.player.servers}</span>
             </button>
+
+            {audioTracks.length > 1 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setDrawer((d) => (d === "audio" ? null : "audio"))
+                }
+                aria-label="Audio"
+                className={`flex min-h-[40px] min-w-[38px] shrink-0 items-center justify-center gap-1 rounded-full border px-2 text-[11px] font-medium transition ${
+                  drawer === "audio"
+                    ? "border-[var(--accent-ice)] bg-[var(--accent-ice)] text-[#0B0E14]"
+                    : "border-white/10 bg-black/75 text-white"
+                }`}
+              >
+                <Headphones className="h-3.5 w-3.5 shrink-0" />
+              </button>
+            )}
 
             {nextEpisode && (
               <button

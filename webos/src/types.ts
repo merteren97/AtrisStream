@@ -331,6 +331,9 @@ export interface AppPreferences {
   primaryTvSourceId?: string | null;
   primaryAnimeSourceId?: string | null;
   trackSeriesNewEpisodes: boolean;
+  categoryOrder?: ("MOVIE" | "TV" | "ANIME")[] | null;
+  defaultCategory?: "HOME" | "MOVIE" | "TV" | "ANIME" | null;
+  hasSeenCategoryOrderHint?: boolean;
 }
 
 export type TvRoute =
