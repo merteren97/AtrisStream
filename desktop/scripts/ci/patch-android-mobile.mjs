@@ -128,14 +128,24 @@ function patchMainActivity(genAndroidDir) {
     }
   }
 
+  const hasExistingOnCreate = /override\s+fun\s+onCreate\s*\(/.test(kt);
+
+  const onCreateOverride = hasExistingOnCreate
+    ? ""
+    : `
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        initAtrisActivity()
+    }
+`;
+
   const bridgeInjection = `
     private var atrisWebView: WebView? = null
     private var atrisBackCallbackRegistered = false
     private var currentOrientationMode: String = "portrait"
     private var orientationListener: OrientationEventListener? = null
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+${onCreateOverride}
+    private fun initAtrisActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val lp = window.attributes
@@ -295,6 +305,14 @@ function patchMainActivity(genAndroidDir) {
             }
         }
     }`;
+
+  if (hasExistingOnCreate) {
+    const superOnCreateRe = /(super\.onCreate\s*\([^)]*\))/;
+    if (!superOnCreateRe.test(kt)) {
+      throw new Error(`Existing onCreate found in ${mainActivityPath} without super.onCreate(...)`);
+    }
+    kt = kt.replace(superOnCreateRe, `$1\n        initAtrisActivity()`);
+  }
 
   const openClassRe = /(class\s+MainActivity\s*:\s*TauriActivity\s*\(\s*\)\s*\{)/;
   const emptyClassRe = /(class\s+MainActivity\s*:\s*TauriActivity\s*\(\s*\))/;
