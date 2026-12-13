@@ -33,6 +33,24 @@ type AnimeSubTab = "explore" | "seasonal" | "weekly";
 
 const MAX_BROWSE_ITEMS = 200;
 
+interface CachedBrowseList {
+  page: number;
+  items: MediaCard[];
+  hasNextPage: boolean;
+}
+
+const persistedBrowseState: {
+  animeTab: AnimeSubTab;
+  selectedByType: Partial<Record<MediaType, string>>;
+  selectedPresetByKey: Record<string, string>;
+  listsByKey: Record<string, CachedBrowseList>;
+} = {
+  animeTab: "explore",
+  selectedByType: {},
+  selectedPresetByKey: {},
+  listsByKey: {},
+};
+
 export function BrowsePage({ mediaType, title }: BrowsePageProps) {
   const { prefs, t } = usePreferences();
   const isMobile = useIsMobileLayout();
@@ -40,13 +58,21 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
   const openDetails = useAppStore((s) => s.openDetails);
   const openReposTab = useAppStore((s) => s.openReposTab);
 
-  const [animeTab, setAnimeTab] = useState<AnimeSubTab>("explore");
+  const [animeTab, setAnimeTabState] = useState<AnimeSubTab>(() =>
+    mediaType === "ANIME" ? persistedBrowseState.animeTab : "explore"
+  );
+  const setAnimeTab = (tab: AnimeSubTab) => {
+    persistedBrowseState.animeTab = tab;
+    setAnimeTabState(tab);
+  };
   const [sourceSheetOpen, setSourceSheetOpen] = useState(false);
 
-  // Reset anime sub-tab when navigating away from ANIME
+  // Sync anime sub-tab when navigating between categories
   useEffect(() => {
-    if (mediaType !== "ANIME") {
-      setAnimeTab("explore");
+    if (mediaType === "ANIME") {
+      setAnimeTabState(persistedBrowseState.animeTab);
+    } else {
+      setAnimeTabState("explore");
     }
   }, [mediaType]);
 
@@ -70,9 +96,21 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
     return null;
   }, [mediaType, prefs]);
 
-  const [selectedByType, setSelectedByType] = useState<
+  const [selectedByType, setSelectedByTypeState] = useState<
     Partial<Record<MediaType, string>>
-  >({});
+  >(() => ({ ...persistedBrowseState.selectedByType }));
+
+  const setSelectedByType = (
+    updater:
+      | Partial<Record<MediaType, string>>
+      | ((prev: Partial<Record<MediaType, string>>) => Partial<Record<MediaType, string>>)
+  ) => {
+    setSelectedByTypeState((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      persistedBrowseState.selectedByType = next;
+      return next;
+    });
+  };
 
   const targetSourceId = useMemo(() => {
     const localOverride = selectedByType[mediaType];
@@ -104,9 +142,21 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
     enabled: Boolean(targetSourceId) && isExploreMode,
   });
 
-  const [selectedPresetByKey, setSelectedPresetByKey] = useState<
+  const [selectedPresetByKey, setSelectedPresetByKeyState] = useState<
     Record<string, string>
-  >({});
+  >(() => ({ ...persistedBrowseState.selectedPresetByKey }));
+
+  const setSelectedPresetByKey = (
+    updater:
+      | Record<string, string>
+      | ((prev: Record<string, string>) => Record<string, string>)
+  ) => {
+    setSelectedPresetByKeyState((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      persistedBrowseState.selectedPresetByKey = next;
+      return next;
+    });
+  };
   const presetKey = `${targetSourceId}:${mediaType}`;
 
   const activePresetId = useMemo(() => {
@@ -118,16 +168,25 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
     return def?.id ?? null;
   }, [selectedPresetByKey, presetKey, presets]);
 
-  const [page, setPage] = useState(1);
-  const [items, setItems] = useState<MediaCard[]>([]);
-  const [hasNextPage, setHasNextPage] = useState(false);
+  const listCacheKey = `${targetSourceId}:${mediaType}:${activePresetId ?? "default"}`;
 
-  // Reset pagination when mediaType, source, or preset changes
+  const [page, setPage] = useState(() => persistedBrowseState.listsByKey[listCacheKey]?.page ?? 1);
+  const [items, setItems] = useState<MediaCard[]>(() => persistedBrowseState.listsByKey[listCacheKey]?.items ?? []);
+  const [hasNextPage, setHasNextPage] = useState(() => persistedBrowseState.listsByKey[listCacheKey]?.hasNextPage ?? false);
+
+  // Restore cached items/page or reset when mediaType, source, or preset changes
   useEffect(() => {
-    setPage(1);
-    setItems([]);
-    setHasNextPage(false);
-  }, [mediaType, targetSourceId, activePresetId]);
+    const cached = persistedBrowseState.listsByKey[listCacheKey];
+    if (cached) {
+      setPage(cached.page);
+      setItems(cached.items);
+      setHasNextPage(cached.hasNextPage);
+    } else {
+      setPage(1);
+      setItems([]);
+      setHasNextPage(false);
+    }
+  }, [listCacheKey]);
 
   const { data, isFetching } = useQuery({
     queryKey: ["browse", targetSourceId, mediaType, activePresetId ?? "default", page],
@@ -154,10 +213,15 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
           merged.push(item);
         }
       }
+      persistedBrowseState.listsByKey[listCacheKey] = {
+        page,
+        items: merged,
+        hasNextPage: data.hasNextPage,
+      };
       return merged;
     });
     setHasNextPage(data.hasNextPage);
-  }, [data, page]);
+  }, [data, page, listCacheKey]);
 
   const activeDockRoute =
     mediaType === "MOVIE"

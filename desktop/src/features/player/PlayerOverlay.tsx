@@ -1758,7 +1758,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       onMouseMove={isMobileLayout ? undefined : bumpHud}
       className={`fixed inset-x-0 bottom-0 z-50 flex flex-col justify-between ${
         isFullscreen || mobileOS ? "top-0" : "top-9"
-      } ${useLibmpv ? "bg-transparent" : "bg-black"}`}
+      } ${useLibmpv && !loadingStreams && !errorMsg && mpvReadyEpoch > 0 ? "bg-transparent" : "bg-[#08090C]"}`}
     >
       {/* Interactive transparent stage for embedded libmpv */}
       {useLibmpv && (

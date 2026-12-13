@@ -230,6 +230,21 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, [goBackFromDetails, navigate]);
 
+  const mainScrollRef = useRef<HTMLElement>(null);
+  const scrollByRouteRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    const el = mainScrollRef.current;
+    if (!el) return;
+    const targetTop = route === "details" ? 0 : (scrollByRouteRef.current[route] ?? 0);
+    const raf = window.requestAnimationFrame(() => {
+      if (mainScrollRef.current) {
+        mainScrollRef.current.scrollTop = targetTop;
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [route]);
+
   const canSwipeBack =
     mobileOS &&
     (Boolean(playerSession) || route !== "home");
@@ -270,7 +285,15 @@ export default function App() {
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <TopBar />
 
-          <main className="flex-1 overflow-y-auto px-3.5 pt-3 md:px-6 md:pt-6">
+          <main
+            ref={mainScrollRef}
+            onScroll={(e) => {
+              if (route !== "details") {
+                scrollByRouteRef.current[route] = e.currentTarget.scrollTop;
+              }
+            }}
+            className="flex-1 overflow-y-auto px-3.5 pt-3 md:px-6 md:pt-6"
+          >
             {route === "home" && <HomePage />}
             {route === "movies" && (
               <BrowsePage mediaType="MOVIE" title={t.nav.movies} />
