@@ -18,6 +18,7 @@ class AtrisApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        container.tvHomeSyncManager.startObserving()
         container.appScope.launch {
             container.sourceManager.initialize()
         }

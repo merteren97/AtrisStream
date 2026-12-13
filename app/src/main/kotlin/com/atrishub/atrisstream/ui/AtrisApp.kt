@@ -64,6 +64,8 @@ import androidx.navigation.navArgument
 import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.core.model.PlayerLaunchArgs
 import com.atrishub.atrisstream.di.AppContainer
+import com.atrishub.atrisstream.tvhome.TvDeepLinkAction
+import com.atrishub.atrisstream.tvhome.TvDeepLinkTarget
 import com.atrishub.atrisstream.ui.navigation.CategoryOrderPolicy
 import com.atrishub.atrisstream.ui.navigation.Screen
 import com.atrishub.atrisstream.ui.navigation.TvNavigationRail
@@ -86,7 +88,11 @@ import com.atrishub.atrisstream.ui.screens.watchlist.WatchlistViewModel
 import com.atrishub.atrisstream.ui.theme.AtrisColors
 
 @Composable
-fun AtrisApp(container: AppContainer) {
+fun AtrisApp(
+    container: AppContainer,
+    pendingDeepLink: TvDeepLinkTarget? = null,
+    onDeepLinkConsumed: () -> Unit = {}
+) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -140,6 +146,36 @@ fun AtrisApp(container: AppContainer) {
     LaunchedEffect(container.sourceManager) {
         delay(4_500L)
         container.sourceManager.refreshAllSourceRepositories(staleThresholdMs = 15L * 60_000L)
+    }
+
+    LaunchedEffect(pendingDeepLink) {
+        val target = pendingDeepLink ?: return@LaunchedEffect
+        appliedDefaultCategory = true
+        if (target.action == TvDeepLinkAction.PLAY && !target.title.isNullOrBlank()) {
+            navController.navigate(
+                Screen.Player.createRoute(
+                    PlayerLaunchArgs(
+                        sourceId = target.sourceId,
+                        mediaId = target.mediaId,
+                        type = target.type,
+                        title = target.title,
+                        posterUrl = target.posterUrl,
+                        seasonNumber = target.seasonNumber,
+                        episodeNumber = target.episodeNumber,
+                        resumePositionMs = target.resumePositionMs
+                    )
+                )
+            ) {
+                launchSingleTop = true
+            }
+        } else {
+            navController.navigate(
+                Screen.Details.createRoute(target.sourceId, target.mediaId, target.type)
+            ) {
+                launchSingleTop = true
+            }
+        }
+        onDeepLinkConsumed()
     }
 
     Box(

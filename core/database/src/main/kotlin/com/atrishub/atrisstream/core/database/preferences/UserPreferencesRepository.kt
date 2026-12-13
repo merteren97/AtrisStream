@@ -90,6 +90,14 @@ class UserPreferencesRepository(
         prefs[KEY_DEFAULT_REPO_SEEDED] ?: false
     }
 
+    val tvHomeWatchNextEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_TV_HOME_WATCH_NEXT_ENABLED] ?: DEFAULT_TV_HOME_WATCH_NEXT_ENABLED
+    }
+
+    val tvHomeIncludeWatchlist: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_TV_HOME_INCLUDE_WATCHLIST] ?: DEFAULT_TV_HOME_INCLUDE_WATCHLIST
+    }
+
     fun getPrimarySourceIdFlow(type: MediaType): Flow<String> = when (type) {
         MediaType.MOVIE -> primaryMovieSourceId
         MediaType.TV -> primaryTvSourceId
@@ -189,6 +197,18 @@ class UserPreferencesRepository(
         }
     }
 
+    suspend fun setTvHomeWatchNextEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_TV_HOME_WATCH_NEXT_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setTvHomeIncludeWatchlist(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_TV_HOME_INCLUDE_WATCHLIST] = enabled
+        }
+    }
+
     private companion object {
         const val DEFAULT_APP_LANGUAGE = "system"
         const val DEFAULT_ACCENT_THEME = "cyan"
@@ -198,6 +218,8 @@ class UserPreferencesRepository(
         const val DEFAULT_PRIMARY_TV_SOURCE_ID = ""
         const val DEFAULT_PRIMARY_ANIME_SOURCE_ID = ""
         const val DEFAULT_TRACK_SERIES_NEW_EPISODES = true
+        const val DEFAULT_TV_HOME_WATCH_NEXT_ENABLED = true
+        const val DEFAULT_TV_HOME_INCLUDE_WATCHLIST = true
 
         val KEY_APP_LANGUAGE = stringPreferencesKey("app_language")
         val KEY_ACCENT_THEME = stringPreferencesKey("accent_theme")
@@ -216,5 +238,7 @@ class UserPreferencesRepository(
         val KEY_DEFAULT_CATEGORY = stringPreferencesKey("default_category")
         val KEY_HAS_SEEN_CATEGORY_ORDER_HINT = booleanPreferencesKey("has_seen_category_order_hint")
         val KEY_DEFAULT_REPO_SEEDED = booleanPreferencesKey("default_repo_seeded")
+        val KEY_TV_HOME_WATCH_NEXT_ENABLED = booleanPreferencesKey("tv_home_watch_next_enabled")
+        val KEY_TV_HOME_INCLUDE_WATCHLIST = booleanPreferencesKey("tv_home_include_watchlist")
     }
 }

@@ -256,4 +256,9 @@
     <string name="home_install_sources">Install Sources</string>
     <string name="resources_install_all">Install All (%1$d)</string>
     <string name="resources_installing_all">Installing all…</string>
+    <string name="tv_channel_watchlist_title">AtrisStream — Watchlist</string>
+    <string name="settings_tv_home_title">TV Home Screen</string>
+    <string name="settings_tv_home_desc">Publish Continue Watching and Watchlist cards to Google TV &quot;Continue Watching&quot; (Watch Next) and Android TV Home Screen channels.</string>
+    <string name="settings_tv_home_watch_next">Sync to Watch Next (Continue Watching)</string>
+    <string name="settings_tv_home_include_watchlist">Include Watchlist &amp; New Episodes</string>
 </resources>

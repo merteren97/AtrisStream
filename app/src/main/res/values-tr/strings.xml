@@ -256,4 +256,9 @@
     <string name="home_install_sources">Kaynakları Kur</string>
     <string name="resources_install_all">Tümünü Kur (%1$d)</string>
     <string name="resources_installing_all">Tümü kuruluyor…</string>
+    <string name="tv_channel_watchlist_title">AtrisStream — İzleme Listem</string>
+    <string name="settings_tv_home_title">TV Ana Ekranı</string>
+    <string name="settings_tv_home_desc">İzlemeye Devam Et ve İzleme Listesi kartlarını Google TV &quot;İzlemeye devam edin&quot; (Watch Next) satırına ve Android TV ana ekran kanalına gönderin.</string>
+    <string name="settings_tv_home_watch_next">İzlemeye Devam Et (Watch Next) Eşitle</string>
+    <string name="settings_tv_home_include_watchlist">İzleme Listesi ve Yeni Bölümleri Dahil Et</string>
 </resources>

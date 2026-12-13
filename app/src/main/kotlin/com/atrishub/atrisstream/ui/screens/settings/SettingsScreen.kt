@@ -95,6 +95,8 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
     val primaryTvSourceId by viewModel.primaryTvSourceId.collectAsState()
     val primaryAnimeSourceId by viewModel.primaryAnimeSourceId.collectAsState()
     val trackSeriesNewEpisodes by viewModel.trackSeriesNewEpisodes.collectAsState()
+    val tvHomeWatchNextEnabled by viewModel.tvHomeWatchNextEnabled.collectAsState()
+    val tvHomeIncludeWatchlist by viewModel.tvHomeIncludeWatchlist.collectAsState()
     val effectiveCategoryOrder by viewModel.effectiveCategoryOrder.collectAsState()
     val customCategoryOrder by viewModel.categoryOrder.collectAsState()
     val defaultCategory by viewModel.defaultCategory.collectAsState()
@@ -317,6 +319,63 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
                             selected = !trackSeriesNewEpisodes,
                             onClick = { viewModel.setTrackSeriesNewEpisodes(false) }
                         )
+                    }
+                }
+            }
+        }
+
+        // TV Home Screen (Watch Next + Watchlist Channel)
+        item(key = "tv_home_screen") {
+            SettingsCard(title = stringResource(R.string.settings_tv_home_title)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_tv_home_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AtrisColors.TextSecondary
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_tv_home_watch_next),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AtrisColors.TextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TvFilterChip(
+                            label = stringResource(R.string.settings_toggle_on),
+                            selected = tvHomeWatchNextEnabled,
+                            onClick = { viewModel.setTvHomeWatchNextEnabled(true) }
+                        )
+                        TvFilterChip(
+                            label = stringResource(R.string.settings_toggle_off),
+                            selected = !tvHomeWatchNextEnabled,
+                            onClick = { viewModel.setTvHomeWatchNextEnabled(false) }
+                        )
+                    }
+                    if (tvHomeWatchNextEnabled) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_tv_home_include_watchlist),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = AtrisColors.TextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TvFilterChip(
+                                label = stringResource(R.string.settings_toggle_on),
+                                selected = tvHomeIncludeWatchlist,
+                                onClick = { viewModel.setTvHomeIncludeWatchlist(true) }
+                            )
+                            TvFilterChip(
+                                label = stringResource(R.string.settings_toggle_off),
+                                selected = !tvHomeIncludeWatchlist,
+                                onClick = { viewModel.setTvHomeIncludeWatchlist(false) }
+                            )
+                        }
                     }
                 }
             }

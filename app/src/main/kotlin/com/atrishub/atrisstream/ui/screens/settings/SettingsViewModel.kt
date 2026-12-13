@@ -61,6 +61,12 @@ class SettingsViewModel(
     val trackSeriesNewEpisodes: StateFlow<Boolean> = preferencesRepository.trackSeriesNewEpisodes
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
+    val tvHomeWatchNextEnabled: StateFlow<Boolean> = preferencesRepository.tvHomeWatchNextEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    val tvHomeIncludeWatchlist: StateFlow<Boolean> = preferencesRepository.tvHomeIncludeWatchlist
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
     val categoryOrder: StateFlow<List<String>?> = preferencesRepository.categoryOrder
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -108,6 +114,14 @@ class SettingsViewModel(
 
     fun setTrackSeriesNewEpisodes(enabled: Boolean) {
         viewModelScope.launch { preferencesRepository.setTrackSeriesNewEpisodes(enabled) }
+    }
+
+    fun setTvHomeWatchNextEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setTvHomeWatchNextEnabled(enabled) }
+    }
+
+    fun setTvHomeIncludeWatchlist(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setTvHomeIncludeWatchlist(enabled) }
     }
 
     fun moveCategoryUp(category: String) {

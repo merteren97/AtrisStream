@@ -12,6 +12,7 @@ import com.atrishub.atrisstream.core.database.repository.AtrisRepository
 import com.atrishub.atrisstream.core.network.AtrisNetworkClient
 import com.atrishub.atrisstream.core.sourceengine.SourceManager
 import com.atrishub.atrisstream.server.LanPasteServer
+import com.atrishub.atrisstream.tvhome.TvHomeSyncManager
 import com.atrishub.atrisstream.update.AppUpdateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -90,6 +91,15 @@ class AppContainer(context: Context) {
             context = appContext,
             appUpdateManager = updateManager,
             preferencesRepository = preferencesRepository
+        )
+    }
+
+    val tvHomeSyncManager: TvHomeSyncManager by lazy {
+        TvHomeSyncManager(
+            context = appContext,
+            repository = repository,
+            preferencesRepository = preferencesRepository,
+            appScope = appScope
         )
     }
 }
