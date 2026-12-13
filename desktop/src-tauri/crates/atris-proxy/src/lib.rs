@@ -99,6 +99,10 @@ impl StreamProxyServer {
                 get(handle_proxy_asset).options(handle_cors_preflight),
             )
             .route(
+                "/proxy-asset/{filename}",
+                get(handle_proxy_asset).options(handle_cors_preflight),
+            )
+            .route(
                 "/subtitle/{id}",
                 get(handle_subtitle).options(handle_cors_preflight),
             )
@@ -199,13 +203,16 @@ impl StreamProxyServer {
 
     pub fn register_stream(&self, url: String, headers: HashMap<String, String>) -> String {
         let id = Uuid::new_v4().to_string();
+        let is_hls = is_hls_response(&url, None);
         if let Ok(mut reg) = self.state.streams.write() {
             reg.insert(id.clone(), RegisteredStream { url, headers });
         }
+        let suffix = if is_hls { ".m3u8" } else { "" };
         format!(
-            "http://127.0.0.1:{}/stream/{}?t={}",
+            "http://127.0.0.1:{}/stream/{}{}?t={}",
             self.port(),
             id,
+            suffix,
             self.state.auth_token
         )
     }
@@ -336,18 +343,19 @@ async fn handle_stream(
         return unauthorized_response();
     }
 
+    let clean_id = id.strip_suffix(".m3u8").unwrap_or(&id);
     let entry = {
         let Ok(reg) = state.streams.read() else {
             return (StatusCode::INTERNAL_SERVER_ERROR, "Registry lock failed").into_response();
         };
-        reg.get(&id).cloned()
+        reg.get(clean_id).cloned()
     };
 
     let Some(entry) = entry else {
         return (StatusCode::NOT_FOUND, "Stream not found").into_response();
     };
 
-    proxy_media_url(&state, &entry.url, &entry.headers, &id, &incoming_headers).await
+    proxy_media_url(&state, &entry.url, &entry.headers, clean_id, &incoming_headers).await
 }
 
 async fn handle_proxy_asset(
@@ -549,9 +557,9 @@ fn build_rewritten_hls_response(
 
 fn normalize_media_content_type(content_type: &str) -> &str {
     // Disguised HLS segments (e.g. FlixCloud `seg-*.png` served as `image/png`) are rejected
-    // by iOS AVPlayer / CoreMedia unless normalized to a binary media content type.
+    // by iOS AVPlayer / CoreMedia unless normalized to `video/mp2t`.
     if content_type.trim().to_ascii_lowercase().starts_with("image/") {
-        "application/octet-stream"
+        "video/mp2t"
     } else {
         content_type
     }
@@ -727,8 +735,23 @@ fn resolve_url(base: Option<&Url>, target: &str) -> String {
 
 fn make_proxy_asset_url(target_url: &str, port: u16, ref_id: &str, token: &str) -> String {
     let encoded = base64url_encode(target_url.as_bytes());
+    let path_lower = Url::parse(target_url)
+        .map(|u| u.path().to_ascii_lowercase())
+        .unwrap_or_else(|_| target_url.to_ascii_lowercase());
+    let hint = if path_lower.ends_with(".m3u8") {
+        "/playlist.m3u8"
+    } else if path_lower.ends_with(".ts")
+        || path_lower.ends_with(".png")
+        || path_lower.ends_with(".jpg")
+        || path_lower.ends_with(".jpeg")
+        || path_lower.ends_with(".webp")
+    {
+        "/segment.ts"
+    } else {
+        ""
+    };
     format!(
-        "http://127.0.0.1:{port}/proxy-asset?u={encoded}&ref={ref_id}&t={token}"
+        "http://127.0.0.1:{port}/proxy-asset{hint}?u={encoded}&ref={ref_id}&t={token}"
     )
 }
 
@@ -1198,8 +1221,15 @@ mod tests {
             "stream-9",
             "tok-xyz",
         );
-        assert!(rewritten.contains("http://127.0.0.1:45678/proxy-asset?u="));
+        assert!(rewritten.contains("http://127.0.0.1:45678/proxy-asset/playlist.m3u8?u="));
         assert!(rewritten.contains("&ref=stream-9&t=tok-xyz"));
+        assert!(make_proxy_asset_url(
+            "https://lostdreamland.cc/v1/abc/seg-0.png",
+            45678,
+            "stream-9",
+            "tok-xyz"
+        )
+        .starts_with("http://127.0.0.1:45678/proxy-asset/segment.ts?u="));
     }
 
     #[tokio::test]
@@ -1253,8 +1283,8 @@ mod tests {
         assert!(looks_like_hls_magic(b"#EXTM3U\n#EXT-X-VERSION:6\n/w/tok/v0\n"));
         assert!(looks_like_hls_magic(b"\xEF\xBB\xBF  #EXTM3U\n"));
         assert!(!looks_like_hls_magic(&[0x47, 0x40, 0x11, 0x10]));
-        assert_eq!(normalize_media_content_type("image/png"), "application/octet-stream");
-        assert_eq!(normalize_media_content_type("IMAGE/JPEG"), "application/octet-stream");
+        assert_eq!(normalize_media_content_type("image/png"), "video/mp2t");
+        assert_eq!(normalize_media_content_type("IMAGE/JPEG"), "video/mp2t");
         assert_eq!(normalize_media_content_type("video/mp2t"), "video/mp2t");
     }
 }
