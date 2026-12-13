@@ -14,7 +14,7 @@ use atris_core::{
 };
 use atris_sync::{DeviceSyncOutcome, LocalSyncServerInfo};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -75,25 +75,106 @@ pub async fn test_source(
     Ok(state.sources.test_source(&id).await)
 }
 
+fn parse_home_category(raw: &str) -> Option<MediaType> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "MOVIE" => Some(MediaType::MOVIE),
+        "TV" => Some(MediaType::TV),
+        "ANIME" => Some(MediaType::ANIME),
+        _ => None,
+    }
+}
+
+fn build_home_candidate_source_ids(
+    enabled_sources: &[InstalledSource],
+    prefs: &AppPreferences,
+) -> Vec<String> {
+    let enabled_ids: HashSet<&str> = enabled_sources.iter().map(|s| s.id.as_str()).collect();
+    let mut candidates = Vec::with_capacity(enabled_sources.len());
+    let mut seen = HashSet::with_capacity(enabled_sources.len());
+
+    let mut push_if_enabled = |id: &str| {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && enabled_ids.contains(trimmed) && seen.insert(trimmed.to_string()) {
+            candidates.push(trimmed.to_string());
+        }
+    };
+
+    if let Some(id) = prefs.primary_movie_source_id.as_deref() {
+        push_if_enabled(id);
+    }
+
+    let ordered_categories: Vec<MediaType> = prefs
+        .category_order
+        .as_deref()
+        .map(|list| list.iter().filter_map(|raw| parse_home_category(raw)).collect())
+        .filter(|list: &Vec<MediaType>| !list.is_empty())
+        .unwrap_or_else(|| vec![MediaType::MOVIE, MediaType::TV, MediaType::ANIME]);
+
+    for category in ordered_categories {
+        let primary_id = match category {
+            MediaType::MOVIE => prefs.primary_movie_source_id.as_deref(),
+            MediaType::TV => prefs.primary_tv_source_id.as_deref(),
+            MediaType::ANIME => prefs.primary_anime_source_id.as_deref(),
+            MediaType::LIVE => None,
+        };
+        if let Some(id) = primary_id {
+            push_if_enabled(id);
+        }
+        for source in enabled_sources {
+            if source.supported_types.contains(&category) {
+                push_if_enabled(&source.id);
+            }
+        }
+    }
+
+    for source in enabled_sources {
+        push_if_enabled(&source.id);
+    }
+
+    candidates
+}
+
 #[tauri::command]
 pub async fn get_home(
     state: State<'_, AppState>,
     source_id: Option<String>,
 ) -> Result<Vec<HomeSection>, String> {
-    let resolved_id = match source_id.filter(|s| !s.trim().is_empty()) {
-        Some(id) => id,
-        None => state
-            .storage
-            .get_enabled_sources()
-            .ok()
-            .and_then(|list| list.into_iter().next().map(|s| s.id))
-            .ok_or_else(|| "No enabled sources installed".to_string())?,
-    };
-    state
-        .sources
-        .get_home(&resolved_id)
-        .await
-        .map_err(|e| e.to_string())
+    if let Some(id) = source_id.filter(|s| !s.trim().is_empty()) {
+        return state
+            .sources
+            .get_home(&id)
+            .await
+            .map_err(|e| e.to_string());
+    }
+
+    let enabled_sources = state
+        .storage
+        .get_enabled_sources()
+        .unwrap_or_default();
+    let prefs = state.storage.get_preferences().unwrap_or_default();
+    let candidates = build_home_candidate_source_ids(&enabled_sources, &prefs);
+    if candidates.is_empty() {
+        return Err("No enabled sources installed".to_string());
+    }
+
+    let mut last_err: Option<String> = None;
+    for id in candidates {
+        match state.sources.get_home(&id).await {
+            Ok(sections) => {
+                if sections.iter().any(|section| !section.items.is_empty()) {
+                    return Ok(sections);
+                }
+            }
+            Err(err) => {
+                last_err = Some(err.to_string());
+            }
+        }
+    }
+
+    match last_err {
+        Some(err) => Err(err),
+        None => Ok(Vec::new()),
+    }
 }
 
 #[tauri::command]
@@ -1435,7 +1516,29 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_external_https_url;
+    use super::{build_home_candidate_source_ids, validate_external_https_url};
+    use atris_core::{AppPreferences, InstalledSource, MediaType, SourceDriverType};
+
+    fn make_source(id: &str, supported_types: Vec<MediaType>) -> InstalledSource {
+        InstalledSource {
+            id: id.to_string(),
+            name: id.to_string(),
+            version: "1.0.0".to_string(),
+            base_url: "https://example.com".to_string(),
+            manifest_url: None,
+            driver_type: SourceDriverType::JSON_MANIFEST,
+            enabled: true,
+            is_built_in: false,
+            supported_types,
+            languages: vec!["en".to_string()],
+            raw_config: None,
+            added_at: 0,
+            repo_url: None,
+            sha256: None,
+            status: None,
+            playback_mode: None,
+        }
+    }
 
     #[test]
     fn external_url_validator_allows_https_only() {
@@ -1445,5 +1548,37 @@ mod tests {
         assert!(validate_external_https_url("javascript:alert(1)").is_err());
         assert!(validate_external_https_url("https://example.com/a\nb").is_err());
         assert!(validate_external_https_url("https://example.com/a b").is_err());
+    }
+
+    #[test]
+    fn home_candidates_prioritize_primary_category_order_and_deduplicate() {
+        let sources = vec![
+            make_source("live-only", vec![MediaType::LIVE]),
+            make_source("anime-a", vec![MediaType::ANIME]),
+            make_source("tv-a", vec![MediaType::TV, MediaType::MOVIE]),
+            make_source("movie-primary", vec![MediaType::MOVIE]),
+            make_source("anime-primary", vec![MediaType::ANIME]),
+        ];
+        let mut prefs = AppPreferences::default();
+        prefs.primary_movie_source_id = Some("movie-primary".to_string());
+        prefs.primary_tv_source_id = Some("disabled-tv".to_string());
+        prefs.primary_anime_source_id = Some("anime-primary".to_string());
+        prefs.category_order = Some(vec![
+            "ANIME".to_string(),
+            "TV".to_string(),
+            "MOVIE".to_string(),
+        ]);
+
+        let candidates = build_home_candidate_source_ids(&sources, &prefs);
+        assert_eq!(
+            candidates,
+            vec![
+                "movie-primary",
+                "anime-primary",
+                "anime-a",
+                "tv-a",
+                "live-only",
+            ]
+        );
     }
 }

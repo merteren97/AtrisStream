@@ -5,7 +5,6 @@ import { CategorySwitcherDock } from "../components/CategorySwitcherDock";
 import { HorizontalRow } from "../components/HorizontalRow";
 import { MediaCardView } from "../components/MediaCardView";
 import { usePreferences } from "../hooks/usePreferences";
-import { resolveCategoryOrder } from "../lib/categories";
 import {
   formatNewEpisodeBadge,
   formatWatchedSubtitle,
@@ -44,48 +43,33 @@ export function HomePage() {
     queryFn: api.getSources,
   });
 
-  const homeSourceId = useMemo(() => {
-    const enabledSources = sources.filter((s) => s.enabled);
-    if (activeSourceId) return activeSourceId;
-    if (
-      prefs.primaryMovieSourceId &&
-      enabledSources.some((s) => s.id === prefs.primaryMovieSourceId)
-    ) {
-      return prefs.primaryMovieSourceId;
-    }
+  const enabledSources = useMemo(
+    () => sources.filter((s) => s.enabled),
+    [sources]
+  );
 
-    const orderedCategories = resolveCategoryOrder(sources, prefs.categoryOrder);
-    for (const cat of orderedCategories) {
-      const preferredId =
-        cat === "MOVIE"
-          ? prefs.primaryMovieSourceId
-          : cat === "TV"
-            ? prefs.primaryTvSourceId
-            : prefs.primaryAnimeSourceId;
-      if (preferredId && enabledSources.some((s) => s.id === preferredId)) {
-        return preferredId;
-      }
-      const matching = enabledSources.find((s) => s.supportedTypes.includes(cat));
-      if (matching) return matching.id;
-    }
-
-    return enabledSources[0]?.id;
-  }, [
-    sources,
-    activeSourceId,
-    prefs.primaryMovieSourceId,
-    prefs.primaryTvSourceId,
-    prefs.primaryAnimeSourceId,
-    prefs.categoryOrder,
-  ]);
+  const effectiveActiveSourceId =
+    activeSourceId && enabledSources.some((s) => s.id === activeSourceId)
+      ? activeSourceId
+      : null;
 
   const {
     data: homeSections = [],
     isLoading: loadingHome,
+    error: homeError,
     refetch: refetchHome,
   } = useQuery({
-    queryKey: ["home", homeSourceId],
-    queryFn: () => api.getHome(homeSourceId ?? undefined),
+    queryKey: [
+      "home",
+      effectiveActiveSourceId,
+      enabledSources.map((s) => s.id).join(","),
+      prefs.primaryMovieSourceId,
+      prefs.primaryTvSourceId,
+      prefs.primaryAnimeSourceId,
+      (prefs.categoryOrder ?? []).join(","),
+    ],
+    queryFn: () => api.getHome(effectiveActiveSourceId ?? undefined),
+    enabled: !loadingSources && enabledSources.length > 0,
   });
 
   const { data: watchlist = [] } = useQuery({
@@ -417,6 +401,11 @@ export function HomePage() {
             <p className="mt-1 max-w-md text-sm text-[#8B95A7]">
               {t.home.emptyHint}
             </p>
+            {homeError && (
+              <p className="mt-2 max-w-md break-words text-xs text-[#64748B]">
+                {String(homeError)}
+              </p>
+            )}
             <button
               onClick={() => refetchHome()}
               className="btn-obsidian-primary mt-4 flex items-center gap-2 px-4 py-2 text-sm"

@@ -58,7 +58,7 @@ export function UpdateModal() {
   const asset = mobileOS ? updateInfo.mobileAsset : updateInfo.desktopAsset;
   const sideStoreSourceUrl =
     updateInfo.altstoreSourceUrl ||
-    `https://github.com/merteren97/AtrisStream/releases/download/${updateInfo.tag}/altstore-source.json`;
+    "https://github.com/merteren97/AtrisStream/releases/latest/download/altstore-source.json";
   const iosIpaDownloadUrl =
     updateInfo.iosUnsignedIpa?.url ||
     updateInfo.mobileAsset?.url ||
@@ -208,21 +208,37 @@ export function UpdateModal() {
                   type="button"
                   onClick={() =>
                     void api.openExternalUrl(
-                      `sidestore://source?url=${encodeURIComponent(sideStoreSourceUrl)}`
+                      `livecontainer://install?url=${encodeURIComponent(iosIpaDownloadUrl)}`
                     )
                   }
                   className="btn-obsidian-primary inline-flex min-h-[40px] items-center gap-1.5 px-3.5 py-2 text-xs"
                 >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  <span>{t.updates.mobileIosSideStoreBtn}</span>
+                  <Download className="h-3.5 w-3.5" />
+                  <span>{t.updates.mobileIosLiveContainerBtn}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => void api.openExternalUrl(iosIpaDownloadUrl)}
+                  onClick={() =>
+                    void api.openExternalUrl(
+                      `livecontainer://source?url=${encodeURIComponent(sideStoreSourceUrl)}`
+                    )
+                  }
                   className="btn-obsidian-ice inline-flex min-h-[40px] items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
                 >
-                  <Download className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
-                  <span>{t.updates.mobileIosLiveContainerBtn}</span>
+                  <ExternalLink className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
+                  <span>{t.updates.mobileIosLiveContainerSourceBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void api.openExternalUrl(
+                      `sidestore://source?url=${encodeURIComponent(sideStoreSourceUrl)}`
+                    )
+                  }
+                  className="btn-obsidian-glass inline-flex min-h-[40px] items-center gap-1.5 px-3.5 py-2 text-xs font-medium"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>{t.updates.mobileIosSideStoreBtn}</span>
                 </button>
                 <button
                   type="button"

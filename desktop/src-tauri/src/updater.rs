@@ -450,9 +450,10 @@ pub fn select_mobile_asset_for(
 pub fn build_altstore_source_url(tag: &str, ios_ipa: Option<&UpdateAsset>) -> Option<String> {
     let trimmed_tag = tag.trim();
     if ios_ipa.is_some() && !trimmed_tag.is_empty() {
-        Some(format!(
-            "https://github.com/merteren97/AtrisStream/releases/download/{trimmed_tag}/altstore-source.json"
-        ))
+        Some(
+            "https://github.com/merteren97/AtrisStream/releases/latest/download/altstore-source.json"
+                .to_string(),
+        )
     } else {
         None
     }
@@ -1773,7 +1774,7 @@ mod tests {
                 manifest.assets.ios_unsigned_ipa.as_ref()
             )
             .as_deref(),
-            Some("https://github.com/merteren97/AtrisStream/releases/download/v0.3.0/altstore-source.json")
+            Some("https://github.com/merteren97/AtrisStream/releases/latest/download/altstore-source.json")
         );
         assert_eq!(build_altstore_source_url(&manifest.tag, None), None);
 

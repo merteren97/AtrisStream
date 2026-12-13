@@ -135,7 +135,11 @@ export const api = {
         androidBridge.openExternalUrl(trimmed);
         return;
       }
-      if (lower.startsWith("altstore://") || lower.startsWith("sidestore://")) {
+      if (
+        lower.startsWith("altstore://") ||
+        lower.startsWith("sidestore://") ||
+        lower.startsWith("livecontainer://")
+      ) {
         window.location.href = trimmed;
         return;
       }

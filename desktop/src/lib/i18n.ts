@@ -420,9 +420,10 @@ const tr = {
     mobileAndroidDownloadBtn: "APK İndir & Güncelle",
     mobileAndroidNote: "İmzalı APK güncellemesi mevcut kaynaklarınızı, listenizi ve izleme geçmişinizi korur.",
     mobileIosSideStoreBtn: "SideStore ile Güncelle",
-    mobileIosLiveContainerBtn: "LiveContainer ile Kur",
+    mobileIosLiveContainerBtn: "LiveContainer ile Güncelle",
+    mobileIosLiveContainerSourceBtn: "LiveContainer Kaynağı Ekle",
     mobileIosLiveContainerHint:
-      "LiveContainer: IPA dosyasını indirip Paylaş → LiveContainer veya LiveContainer '+' ile kurun.",
+      "Multitask modunda \"LiveContainer ile Güncelle\" doğrudan kurulumu başlatır; klasik modda kaynak ekledikten sonra LiveContainer'ı yeniden başlatıp Kaynaklar → AtrisStream → Yükle → Üzerine Yaz (Replace) seçerek verilerinizi koruyarak güncelleyebilirsiniz.",
     mobileIosCopySourceBtn: "SideStore Kaynak URL'sini Kopyala",
     mobileIosSourceCopied: "SideStore kaynak URL'si kopyalandı",
     mobileIosSourceNote:
@@ -859,9 +860,10 @@ const en: typeof tr = {
     mobileAndroidDownloadBtn: "Download APK & Update",
     mobileAndroidNote: "Signed APK updates preserve all your existing sources, watchlist, and watch history.",
     mobileIosSideStoreBtn: "Update with SideStore",
-    mobileIosLiveContainerBtn: "Install with LiveContainer",
+    mobileIosLiveContainerBtn: "Update with LiveContainer",
+    mobileIosLiveContainerSourceBtn: "Add LiveContainer Source",
     mobileIosLiveContainerHint:
-      "LiveContainer: Download the IPA and import via Share → LiveContainer or '+' inside LiveContainer.",
+      "In Multitask mode, \"Update with LiveContainer\" starts installation directly; in classic mode, add the source, restart LiveContainer, and go to Sources → AtrisStream → Install → Replace to update while keeping your data.",
     mobileIosCopySourceBtn: "Copy SideStore Source URL",
     mobileIosSourceCopied: "SideStore source URL copied",
     mobileIosSourceNote:
