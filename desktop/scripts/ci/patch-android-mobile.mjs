@@ -701,6 +701,19 @@ function writeUpdateFileProviderPaths(genAndroidDir) {
   }
 }
 
+function patchBuildGradleLint(buildGradlePath) {
+  let gradle = fs.readFileSync(buildGradlePath, "utf8");
+  if (gradle.includes("checkReleaseBuilds = false")) {
+    return;
+  }
+  const lintBlock = `\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n`;
+  if (/(\n\s*buildTypes\s*\{)/.test(gradle)) {
+    gradle = gradle.replace(/(\n\s*buildTypes\s*\{)/, `${lintBlock}$1`);
+    fs.writeFileSync(buildGradlePath, gradle, "utf8");
+    console.log(`Disabled release lintVital in ${buildGradlePath} to avoid transient Maven Central 429.`);
+  }
+}
+
 function main() {
   const desktopDir = resolveDesktopDir();
   const genAndroidDir = path.join(desktopDir, "src-tauri", "gen", "android");
@@ -720,6 +733,7 @@ function main() {
   patchManifest(manifestPath);
   patchMainActivity(genAndroidDir);
   patchProguardRules(proguardPath);
+  patchBuildGradleLint(buildGradlePath);
 
   const versionName = process.env.ANDROID_VERSION_NAME?.trim() || "";
   const versionCode = process.env.ANDROID_VERSION_CODE?.trim() || "";
