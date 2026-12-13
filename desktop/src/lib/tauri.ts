@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { mockApi } from "./mockApi";
-import { isMobileOS } from "./platform";
+import { isIOSRuntime, isMobileOS } from "./platform";
 import type {
   AddScheduleAnimeResult,
   AnimeScheduleItem,
@@ -122,6 +122,14 @@ export const api = {
     }
     if (isMobileOS()) {
       const lower = trimmed.toLowerCase();
+      if (isIOSRuntime()) {
+        try {
+          await invoke<void>("open_external_url", { url: trimmed });
+          return;
+        } catch {
+          // Fallback to WebView navigation if native bridge is unavailable
+        }
+      }
       const androidBridge = (
         window as unknown as {
           __atrisAndroid?: { openExternalUrl?: (url: string) => void };

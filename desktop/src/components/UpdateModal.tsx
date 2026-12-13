@@ -13,7 +13,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { usePreferences } from "../hooks/usePreferences";
-import { useUpdaterStore } from "../hooks/useUpdater";
+import { getAndroidUpdateBridge, useUpdaterStore } from "../hooks/useUpdater";
 import { isAndroidRuntime, isIOSRuntime, isMobileOS } from "../lib/platform";
 import { api } from "../lib/tauri";
 
@@ -44,13 +44,18 @@ export function UpdateModal() {
     error,
     closeModal,
     installUpdate,
+    retryAndroidInstall,
+    openAndroidUnknownSources,
     dismissVersion,
   } = useUpdaterStore();
 
   if (!modalOpen || !updateInfo) return null;
 
+  const hasNativeAndroidUpdater =
+    androidRuntime && Boolean(getAndroidUpdateBridge()?.downloadAndInstallApk) && Boolean(updateInfo.mobileAsset);
+
   const isBusy =
-    !mobileOS &&
+    (!mobileOS || hasNativeAndroidUpdater) &&
     (status === "downloading" ||
       status === "verifying" ||
       status === "installing");
@@ -195,8 +200,33 @@ export function UpdateModal() {
           )}
 
           {mobileOS && androidRuntime && (
-            <div className="rounded-xl border border-emerald-400/[0.28] bg-emerald-400/[0.12] p-3 text-xs text-emerald-200">
-              {t.updates.mobileAndroidNote}
+            <div className="space-y-3">
+              <div className="rounded-xl border border-emerald-400/[0.28] bg-emerald-400/[0.12] p-3 text-xs text-emerald-200">
+                {t.updates.mobileAndroidNote}
+              </div>
+              {status === "permission_required" && (
+                <div className="space-y-2.5 rounded-xl border border-amber-400/35 bg-amber-500/10 p-3.5 text-xs text-amber-200">
+                  <p>{t.updates.mobileAndroidPermissionNeeded}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={openAndroidUnknownSources}
+                      className="btn-obsidian-primary inline-flex min-h-[38px] items-center gap-1.5 px-3 py-1.5 text-xs"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>{t.updates.mobileAndroidAllowUnknownBtn}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={retryAndroidInstall}
+                      className="btn-obsidian-ice inline-flex min-h-[38px] items-center gap-1.5 px-3 py-1.5 text-xs font-semibold"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>{t.updates.mobileAndroidRetryInstallBtn}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -291,7 +321,7 @@ export function UpdateModal() {
             >
               {t.updates.later}
             </button>
-            {mobileOS ? (
+            {mobileOS && !hasNativeAndroidUpdater ? (
               <button
                 onClick={() => void api.openExternalUrl(mobileDownloadUrl)}
                 className="btn-obsidian-primary inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs"
@@ -305,9 +335,13 @@ export function UpdateModal() {
               </button>
             ) : (
               <button
-                onClick={() => void installUpdate()}
+                onClick={() =>
+                  status === "permission_required"
+                    ? retryAndroidInstall()
+                    : void installUpdate()
+                }
                 disabled={isBusy || !asset || status === "installed"}
-                className="btn-obsidian-primary inline-flex items-center gap-2 px-4 py-2 text-xs"
+                className="btn-obsidian-primary inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs"
               >
                 {isBusy ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -315,7 +349,11 @@ export function UpdateModal() {
                   <Download className="h-3.5 w-3.5" />
                 )}
                 <span>
-                  {isBusy ? t.updates.installing : t.updates.installBtn}
+                  {isBusy
+                    ? t.updates.installing
+                    : status === "permission_required"
+                      ? t.updates.mobileAndroidRetryInstallBtn
+                      : t.updates.installBtn}
                 </span>
               </button>
             )}

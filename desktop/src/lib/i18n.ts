@@ -419,6 +419,10 @@ const tr = {
     noPairedTvs: "Eşleşmiş TV cihazı yok. Kaynaklar sayfasından TV eşleştirebilirsiniz.",
     mobileAndroidDownloadBtn: "APK İndir & Güncelle",
     mobileAndroidNote: "İmzalı APK güncellemesi mevcut kaynaklarınızı, listenizi ve izleme geçmişinizi korur.",
+    mobileAndroidPermissionNeeded:
+      "Kurulumu başlatmak için Android ayarlarından AtrisStream için 'Bilinmeyen uygulamaları yükle' iznini açın, ardından Kurulumu Tekrar Dene'ye dokunun.",
+    mobileAndroidAllowUnknownBtn: "Bilinmeyen Uygulamalara İzin Ver",
+    mobileAndroidRetryInstallBtn: "Kurulumu Tekrar Dene",
     mobileIosSideStoreBtn: "SideStore ile Güncelle",
     mobileIosLiveContainerBtn: "LiveContainer ile Güncelle",
     mobileIosLiveContainerSourceBtn: "LiveContainer Kaynağı Ekle",
@@ -859,6 +863,10 @@ const en: typeof tr = {
     noPairedTvs: "No paired TV devices. Pair a TV from the Resources page.",
     mobileAndroidDownloadBtn: "Download APK & Update",
     mobileAndroidNote: "Signed APK updates preserve all your existing sources, watchlist, and watch history.",
+    mobileAndroidPermissionNeeded:
+      "Enable 'Install unknown apps' for AtrisStream in Android settings, then tap Retry Install to finish updating.",
+    mobileAndroidAllowUnknownBtn: "Allow Unknown Apps",
+    mobileAndroidRetryInstallBtn: "Retry Install",
     mobileIosSideStoreBtn: "Update with SideStore",
     mobileIosLiveContainerBtn: "Update with LiveContainer",
     mobileIosLiveContainerSourceBtn: "Add LiveContainer Source",

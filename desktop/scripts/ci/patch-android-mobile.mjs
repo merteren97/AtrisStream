@@ -29,6 +29,27 @@ function patchManifest(manifestPath) {
     changed = true;
   }
 
+  if (!xml.includes("android.permission.REQUEST_INSTALL_PACKAGES")) {
+    const anchor = xml.includes("<application") ? "<application" : "</manifest>";
+    xml = xml.replace(anchor, `    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    ${anchor}`);
+    changed = true;
+  }
+
+  if (!xml.includes("atris_update_paths") && xml.includes("</application>")) {
+    const providerBlock =
+      `        <provider\n` +
+      `            android:name="androidx.core.content.FileProvider"\n` +
+      `            android:authorities="\${applicationId}.fileprovider"\n` +
+      `            android:exported="false"\n` +
+      `            android:grantUriPermissions="true">\n` +
+      `            <meta-data\n` +
+      `                android:name="android.support.FILE_PROVIDER_PATHS"\n` +
+      `                android:resource="@xml/atris_update_paths" />\n` +
+      `        </provider>\n`;
+    xml = xml.replace("</application>", `${providerBlock}    </application>`);
+    changed = true;
+  }
+
   // Local stream proxy (127.0.0.1) and LAN TV sync require cleartext HTTP support.
   if (!xml.includes("android:usesCleartextTraffic")) {
     xml = xml.replace("<application", '<application android:usesCleartextTraffic="true"');
@@ -93,7 +114,8 @@ function patchMainActivity(genAndroidDir) {
     kt.includes("AtrisAndroidBridge") &&
     kt.includes("__atrisAndroid") &&
     kt.includes("atris-orientation-change") &&
-    kt.includes("OrientationEventListener")
+    kt.includes("OrientationEventListener") &&
+    kt.includes("downloadAndInstallApk")
   ) {
     console.log(`MainActivity.kt already up to date (${mainActivityPath}).`);
     return;
@@ -107,15 +129,23 @@ function patchMainActivity(genAndroidDir) {
     "import android.net.Uri",
     "import android.os.Build",
     "import android.os.Bundle",
+    "import android.provider.Settings",
     "import android.view.OrientationEventListener",
     "import android.view.WindowManager",
     "import android.webkit.JavascriptInterface",
     "import android.webkit.WebView",
     "import androidx.activity.OnBackPressedCallback",
     "import androidx.annotation.Keep",
+    "import androidx.core.content.FileProvider",
     "import androidx.core.view.WindowCompat",
     "import androidx.core.view.WindowInsetsCompat",
     "import androidx.core.view.WindowInsetsControllerCompat",
+    "import java.io.File",
+    "import java.io.FileOutputStream",
+    "import java.net.HttpURLConnection",
+    "import java.net.URL",
+    "import java.security.MessageDigest",
+    "import java.util.concurrent.atomic.AtomicBoolean",
   ];
 
   const missingImports = requiredImports.filter((imp) => !kt.includes(imp));
@@ -144,6 +174,9 @@ function patchMainActivity(genAndroidDir) {
     private var atrisBackCallbackRegistered = false
     private var currentOrientationMode: String = "portrait"
     private var orientationListener: OrientationEventListener? = null
+    private val atrisUpdateInProgress = AtomicBoolean(false)
+    @Volatile
+    private var atrisPendingApkFile: File? = null
 ${onCreateOverride}
     private fun initAtrisActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -257,6 +290,201 @@ ${onCreateOverride}
         }
     }
 
+    private fun escapeJsString(value: String): String {
+        val sb = StringBuilder(value.length + 16)
+        for (ch in value) {
+            when (ch) {
+                '\\\\' -> sb.append("\\\\\\\\")
+                '"' -> sb.append("\\\\\"")
+                '\\n' -> sb.append("\\\\n")
+                '\\r' -> sb.append("\\\\r")
+                '\\t' -> sb.append("\\\\t")
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    internal fun dispatchAndroidUpdateEvent(
+        stage: String,
+        downloadedBytes: Long,
+        totalBytes: Long,
+        percent: Double,
+        error: String? = null
+    ) {
+        val errJson = if (error != null) "\\"\${escapeJsString(error)}\\"" else "null"
+        val totalJson = if (totalBytes > 0L) totalBytes.toString() else "null"
+        val pct = percent.coerceIn(0.0, 100.0)
+        val payload = "{\\"stage\\":\\"\${escapeJsString(stage)}\\",\\"downloadedBytes\\":$downloadedBytes,\\"totalBytes\\":$totalJson,\\"percent\\":$pct,\\"error\\":$errJson}"
+        atrisWebView?.post {
+            atrisWebView?.evaluateJavascript(
+                "window.__atrisAndroidUpdateProgress && window.__atrisAndroidUpdateProgress($payload);",
+                null
+            )
+        }
+    }
+
+    internal fun openUnknownSourcesSettings() {
+        runOnUiThread {
+            try {
+                val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                } else {
+                    Intent(Settings.ACTION_SECURITY_SETTINGS)
+                }
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+            } catch (_: Exception) {
+                try {
+                    val fallback = Intent(Settings.ACTION_SECURITY_SETTINGS)
+                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(fallback)
+                } catch (_: Exception) {
+                    // Ignore
+                }
+            }
+        }
+    }
+
+    internal fun launchPendingApkInstall() {
+        val apkFile = atrisPendingApkFile
+        if (apkFile == null || !apkFile.exists()) {
+            dispatchAndroidUpdateEvent("error", 0L, 0L, 0.0, "Downloaded APK file is missing.")
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            dispatchAndroidUpdateEvent("permission_required", apkFile.length(), apkFile.length(), 100.0, null)
+            return
+        }
+        runOnUiThread {
+            try {
+                val contentUri = FileProvider.getUriForFile(
+                    this,
+                    "$packageName.fileprovider",
+                    apkFile
+                )
+                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(contentUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(installIntent)
+                dispatchAndroidUpdateEvent("done", apkFile.length(), apkFile.length(), 100.0, null)
+            } catch (e: Exception) {
+                dispatchAndroidUpdateEvent("error", apkFile.length(), apkFile.length(), 100.0, e.message ?: "Failed to launch APK installer")
+            }
+        }
+    }
+
+    internal fun startApkDownloadAndInstall(url: String, expectedSha256: String?, fileName: String) {
+        val trimmedUrl = url.trim()
+        if (!trimmedUrl.startsWith("https://")) {
+            dispatchAndroidUpdateEvent("error", 0L, 0L, 0.0, "Only HTTPS update URLs are allowed.")
+            return
+        }
+        if (!atrisUpdateInProgress.compareAndSet(false, true)) {
+            return
+        }
+        val safeName = fileName.trim()
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .ifBlank { "AtrisStream-update.apk" }
+            .let { if (it.endsWith(".apk", ignoreCase = true)) it else "$it.apk" }
+
+        Thread {
+            var tmpFile: File? = null
+            try {
+                val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
+                updatesDir.listFiles()?.forEach { old ->
+                    if (old.isFile) old.delete()
+                }
+                val finalFile = File(updatesDir, safeName)
+                tmpFile = File(updatesDir, "$safeName.tmp")
+
+                var currentUrl = trimmedUrl
+                var conn: HttpURLConnection? = null
+                for (hop in 0..5) {
+                    val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 20_000
+                        readTimeout = 30_000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "AtrisStream-AndroidMobile")
+                    }
+                    val code = c.responseCode
+                    if (code in 301..308 && code != 304) {
+                        val loc = c.getHeaderField("Location")
+                        c.disconnect()
+                        if (loc.isNullOrBlank()) throw IllegalStateException("Redirect without Location header")
+                        currentUrl = URL(URL(currentUrl), loc).toString()
+                        continue
+                    }
+                    if (code !in 200..299) {
+                        c.disconnect()
+                        throw IllegalStateException("HTTP $code while downloading update")
+                    }
+                    conn = c
+                    break
+                }
+                val activeConn = conn ?: throw IllegalStateException("Too many redirects while downloading update")
+                val totalBytes = activeConn.contentLengthLong
+                val digest = MessageDigest.getInstance("SHA-256")
+                var downloaded = 0L
+                var lastReportAt = 0L
+
+                dispatchAndroidUpdateEvent("downloading", 0L, totalBytes, 0.0, null)
+
+                activeConn.inputStream.use { input ->
+                    FileOutputStream(tmpFile).use { output ->
+                        val buffer = ByteArray(32 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportAt >= 180L) {
+                                lastReportAt = now
+                                val pct = if (totalBytes > 0L) (downloaded * 100.0) / totalBytes else 0.0
+                                dispatchAndroidUpdateEvent("downloading", downloaded, totalBytes, pct, null)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                activeConn.disconnect()
+
+                val expected = expectedSha256?.trim()?.lowercase().orEmpty()
+                if (expected.isNotEmpty()) {
+                    dispatchAndroidUpdateEvent("verifying", downloaded, totalBytes.coerceAtLeast(downloaded), 100.0, null)
+                    val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (actual != expected) {
+                        tmpFile.delete()
+                        throw IllegalStateException("SHA-256 mismatch (expected $expected, got $actual)")
+                    }
+                }
+
+                if (finalFile.exists()) finalFile.delete()
+                if (!tmpFile.renameTo(finalFile)) {
+                    throw IllegalStateException("Failed to finalize downloaded APK")
+                }
+                atrisPendingApkFile = finalFile
+                dispatchAndroidUpdateEvent("installing", downloaded, totalBytes.coerceAtLeast(downloaded), 100.0, null)
+                launchPendingApkInstall()
+            } catch (e: Exception) {
+                tmpFile?.delete()
+                dispatchAndroidUpdateEvent("error", 0L, 0L, 0.0, e.message ?: "Update download failed")
+            } finally {
+                atrisUpdateInProgress.set(false)
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+    }
+
     @Keep
     public class AtrisAndroidBridge(private val activity: MainActivity) {
         @Keep
@@ -273,6 +501,24 @@ ${onCreateOverride}
             activity.runOnUiThread {
                 activity.moveTaskToBack(true)
             }
+        }
+
+        @Keep
+        @JavascriptInterface
+        fun downloadAndInstallApk(url: String, expectedSha256: String, fileName: String) {
+            activity.startApkDownloadAndInstall(url, expectedSha256, fileName)
+        }
+
+        @Keep
+        @JavascriptInterface
+        fun installPendingApk() {
+            activity.launchPendingApkInstall()
+        }
+
+        @Keep
+        @JavascriptInterface
+        fun openUnknownSourcesSettings() {
+            activity.openUnknownSourcesSettings()
         }
     }
 
@@ -448,6 +694,17 @@ function patchProguardRules(proguardPath) {
   console.log(`Patched ${proguardPath}`);
 }
 
+function writeUpdateFileProviderPaths(genAndroidDir) {
+  const xmlDir = path.join(genAndroidDir, "app", "src", "main", "res", "xml");
+  fs.mkdirSync(xmlDir, { recursive: true });
+  const pathsFile = path.join(xmlDir, "atris_update_paths.xml");
+  const xml = `<?xml version="1.0" encoding="utf-8"?>\n<paths>\n    <cache-path name="updates" path="updates/" />\n</paths>\n`;
+  if (!fs.existsSync(pathsFile) || fs.readFileSync(pathsFile, "utf8") !== xml) {
+    fs.writeFileSync(pathsFile, xml, "utf8");
+    console.log(`Wrote ${pathsFile}`);
+  }
+}
+
 function main() {
   const desktopDir = resolveDesktopDir();
   const genAndroidDir = path.join(desktopDir, "src-tauri", "gen", "android");
@@ -463,6 +720,7 @@ function main() {
     throw new Error(`Missing build.gradle.kts at ${buildGradlePath}`);
   }
 
+  writeUpdateFileProviderPaths(genAndroidDir);
   patchManifest(manifestPath);
   patchMainActivity(genAndroidDir);
   patchProguardRules(proguardPath);

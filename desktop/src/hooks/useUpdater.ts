@@ -1,7 +1,30 @@
 import { useEffect, useRef } from "react";
 import { create } from "zustand";
-import { isMobileOS } from "../lib/platform";
+import { isAndroidRuntime, isMobileOS } from "../lib/platform";
 import { api } from "../lib/tauri";
+
+interface AndroidUpdateBridge {
+  downloadAndInstallApk?: (url: string, expectedSha256: string, fileName: string) => void;
+  installPendingApk?: () => void;
+  openUnknownSourcesSettings?: () => void;
+}
+
+interface AndroidUpdateProgressPayload {
+  stage: "downloading" | "verifying" | "installing" | "permission_required" | "done" | "error";
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number;
+  error: string | null;
+}
+
+export function getAndroidUpdateBridge(): AndroidUpdateBridge | null {
+  if (typeof window === "undefined") return null;
+  const bridge = (window as unknown as { __atrisAndroid?: AndroidUpdateBridge }).__atrisAndroid;
+  if (bridge && typeof bridge.downloadAndInstallApk === "function") {
+    return bridge;
+  }
+  return null;
+}
 import type {
   UpdateCheckResult,
   UpdateInstallOutcome,
@@ -36,6 +59,7 @@ export type UpdaterStatus =
   | "downloading"
   | "verifying"
   | "installing"
+  | "permission_required"
   | "installed"
   | "error";
 
@@ -60,6 +84,8 @@ interface UpdaterStore {
   setProgress: (event: UpdateProgressEvent) => void;
   checkForUpdates: (manual?: boolean) => Promise<UpdateCheckResult | null>;
   installUpdate: () => Promise<void>;
+  retryAndroidInstall: () => void;
+  openAndroidUnknownSources: () => void;
   pushToTv: (deviceId: string) => Promise<void>;
   openModal: () => void;
   closeModal: () => void;
@@ -157,6 +183,91 @@ export const useUpdaterStore = create<UpdaterStore>((set, get) => ({
     }
 
     const info = get().updateInfo;
+
+    // Android Mobile native in-app APK downloader + SHA-256 verifier + FileProvider installer
+    if (isAndroidRuntime()) {
+      const bridge = getAndroidUpdateBridge();
+      const mobileAsset = info?.mobileAsset;
+      if (bridge?.downloadAndInstallApk && mobileAsset) {
+        set({
+          status: "downloading",
+          error: null,
+          progress: {
+            stage: "downloading",
+            downloadedBytes: 0,
+            totalBytes: mobileAsset.size || null,
+            percent: 0,
+            message: `Downloading ${mobileAsset.fileName}...`,
+          },
+        });
+
+        const win = window as unknown as {
+          __atrisAndroidUpdateProgress?: (payload: AndroidUpdateProgressPayload) => void;
+        };
+        win.__atrisAndroidUpdateProgress = (payload) => {
+          if (payload.stage === "error") {
+            set({
+              status: "error",
+              error: payload.error || "Android APK update failed.",
+            });
+            return;
+          }
+          if (payload.stage === "permission_required") {
+            set({
+              status: "permission_required",
+              error: null,
+              progress: {
+                stage: "installing",
+                downloadedBytes: payload.downloadedBytes,
+                totalBytes: payload.totalBytes,
+                percent: 100,
+                message: "Permission required to install APK.",
+              },
+            });
+            return;
+          }
+          if (payload.stage === "done") {
+            set({
+              status: "installed",
+              error: null,
+              progress: {
+                stage: "done",
+                downloadedBytes: payload.downloadedBytes,
+                totalBytes: payload.totalBytes,
+                percent: 100,
+                message: "Installer launched.",
+              },
+              installOutcome: {
+                filePath: mobileAsset.fileName,
+                sha256Verified: Boolean(mobileAsset.sha256),
+                installerLaunched: true,
+                message: "Android package installer launched.",
+              },
+            });
+            return;
+          }
+          set({
+            status: payload.stage,
+            error: null,
+            progress: {
+              stage: payload.stage,
+              downloadedBytes: payload.downloadedBytes,
+              totalBytes: payload.totalBytes,
+              percent: payload.percent,
+              message: `${payload.stage}...`,
+            },
+          });
+        };
+
+        bridge.downloadAndInstallApk(
+          mobileAsset.url,
+          mobileAsset.sha256 ?? "",
+          mobileAsset.fileName
+        );
+        return;
+      }
+    }
+
     if (!info?.desktopAsset) {
       set({
         status: "error",
@@ -192,6 +303,18 @@ export const useUpdaterStore = create<UpdaterStore>((set, get) => ({
         error: String(err),
       });
     }
+  },
+
+  retryAndroidInstall: () => {
+    const bridge = getAndroidUpdateBridge();
+    if (!bridge?.installPendingApk) return;
+    set({ status: "installing", error: null });
+    bridge.installPendingApk();
+  },
+
+  openAndroidUnknownSources: () => {
+    const bridge = getAndroidUpdateBridge();
+    bridge?.openUnknownSourcesSettings?.();
   },
 
   pushToTv: async (deviceId) => {

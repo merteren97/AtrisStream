@@ -1023,6 +1023,10 @@ static IOS_ICON_CB: std::sync::atomic::AtomicPtr<std::ffi::c_void> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
 #[cfg(target_os = "ios")]
+static IOS_OPEN_URL_CB: std::sync::atomic::AtomicPtr<std::ffi::c_void> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+#[cfg(target_os = "ios")]
 #[no_mangle]
 pub extern "C" fn atris_register_orientation_callback(cb: extern "C" fn(i32)) {
     IOS_ORIENTATION_CB.store(
@@ -1035,6 +1039,17 @@ pub extern "C" fn atris_register_orientation_callback(cb: extern "C" fn(i32)) {
 #[no_mangle]
 pub extern "C" fn atris_register_icon_callback(cb: extern "C" fn(i32)) {
     IOS_ICON_CB.store(
+        cb as *mut std::ffi::c_void,
+        std::sync::atomic::Ordering::Release,
+    );
+}
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub extern "C" fn atris_register_open_url_callback(
+    cb: extern "C" fn(*const std::ffi::c_char),
+) {
+    IOS_OPEN_URL_CB.store(
         cb as *mut std::ffi::c_void,
         std::sync::atomic::Ordering::Release,
     );
@@ -1460,8 +1475,37 @@ fn validate_external_https_url(url: &str) -> Result<String, String> {
     Ok(parsed.to_string())
 }
 
+#[allow(dead_code)]
+fn validate_ios_external_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Invalid external URL: contains whitespace or control characters".to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| format!("Invalid external URL: {e}"))?;
+    match parsed.scheme() {
+        "https" | "http" | "livecontainer" | "sidestore" | "altstore" => Ok(parsed.to_string()),
+        other => Err(format!("Unsupported iOS external URL scheme '{other}'")),
+    }
+}
+
 #[tauri::command]
 pub async fn open_external_url(url: String) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        let validated = validate_ios_external_url(&url)?;
+        let ptr = IOS_OPEN_URL_CB.load(std::sync::atomic::Ordering::Acquire);
+        if ptr.is_null() {
+            return Err("iOS native URL opener bridge is not registered".to_string());
+        }
+        let c_url = std::ffi::CString::new(validated)
+            .map_err(|e| format!("Invalid URL string for iOS bridge: {e}"))?;
+        let cb: extern "C" fn(*const std::ffi::c_char) = unsafe { std::mem::transmute(ptr) };
+        cb(c_url.as_ptr());
+        return Ok(());
+    }
+
+    #[cfg(not(target_os = "ios"))]
     let validated = validate_external_https_url(&url)?;
 
     #[cfg(target_os = "windows")]
@@ -1507,7 +1551,7 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
         return Ok(());
     }
 
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "android")]
     {
         let _ = validated;
         Err("External URL opening is handled via WebView on mobile".to_string())
@@ -1516,7 +1560,9 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_home_candidate_source_ids, validate_external_https_url};
+    use super::{
+        build_home_candidate_source_ids, validate_external_https_url, validate_ios_external_url,
+    };
     use atris_core::{AppPreferences, InstalledSource, MediaType, SourceDriverType};
 
     fn make_source(id: &str, supported_types: Vec<MediaType>) -> InstalledSource {
@@ -1548,6 +1594,11 @@ mod tests {
         assert!(validate_external_https_url("javascript:alert(1)").is_err());
         assert!(validate_external_https_url("https://example.com/a\nb").is_err());
         assert!(validate_external_https_url("https://example.com/a b").is_err());
+        assert!(validate_ios_external_url("livecontainer://install?url=https%3A%2F%2Fexample.com%2Fapp.ipa").is_ok());
+        assert!(validate_ios_external_url("livecontainer://source?url=https%3A%2F%2Fexample.com%2Faltstore-source.json").is_ok());
+        assert!(validate_ios_external_url("sidestore://source?url=https%3A%2F%2Fexample.com%2Faltstore-source.json").is_ok());
+        assert!(validate_ios_external_url("javascript:alert(1)").is_err());
+        assert!(validate_ios_external_url("file:///etc/passwd").is_err());
     }
 
     #[test]

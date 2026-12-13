@@ -78,6 +78,29 @@ function patchInfoPlist(plistPath, versionName, versionCode) {
     changed = true;
   }
 
+  const requiredQuerySchemes = ["livecontainer", "sidestore", "altstore"];
+  const querySchemesRe = /(<key>LSApplicationQueriesSchemes<\/key>\s*<array>)([\s\S]*?)(<\/array>)/;
+  const querySchemesMatch = xml.match(querySchemesRe);
+  if (querySchemesMatch) {
+    let arrayBody = querySchemesMatch[2];
+    const missing = requiredQuerySchemes.filter((s) => !arrayBody.includes(`<string>${s}</string>`));
+    if (missing.length > 0) {
+      const additions = missing.map((s) => `\t\t<string>${s}</string>`).join("\n");
+      const trimmedEnd = arrayBody.replace(/\s*$/, "");
+      arrayBody = `${trimmedEnd}\n${additions}\n\t`;
+      xml = xml.replace(querySchemesRe, `$1${arrayBody}$3`);
+      changed = true;
+    }
+  } else {
+    const querySchemesBlock =
+      `\t<key>LSApplicationQueriesSchemes</key>\n` +
+      `\t<array>\n` +
+      requiredQuerySchemes.map((s) => `\t\t<string>${s}</string>`).join("\n") +
+      `\n\t</array>\n`;
+    xml = xml.replace("</dict>", `${querySchemesBlock}</dict>`);
+    changed = true;
+  }
+
   const requiredOrientations = [
     "UIInterfaceOrientationPortrait",
     "UIInterfaceOrientationLandscapeLeft",
@@ -331,6 +354,8 @@ extern "C" void atris_set_orientation_mode(int32_t mode);
 extern "C" void atris_register_orientation_callback(void (*cb)(int32_t));
 extern "C" void atris_set_app_icon(int32_t code);
 extern "C" void atris_register_icon_callback(void (*cb)(int32_t));
+extern "C" void atris_open_url(const char *url_utf8);
+extern "C" void atris_register_open_url_callback(void (*cb)(const char *));
 
 @interface AtrisOrientationBridgeLoader : NSObject
 @end
@@ -340,6 +365,7 @@ extern "C" void atris_register_icon_callback(void (*cb)(int32_t));
 + (void)load {
     atris_register_orientation_callback(&atris_set_orientation_mode);
     atris_register_icon_callback(&atris_set_app_icon);
+    atris_register_open_url_callback(&atris_open_url);
     [[NSNotificationCenter defaultCenter]
         addObserverForName:UIApplicationDidFinishLaunchingNotification
                     object:nil
@@ -364,6 +390,23 @@ extern "C" void atris_register_icon_callback(void (*cb)(int32_t));
 }
 
 @end
+
+extern "C" void atris_open_url(const char *url_utf8) {
+    if (url_utf8 == NULL) {
+        return;
+    }
+    NSString *urlString = [NSString stringWithUTF8String:url_utf8];
+    if (urlString == nil || urlString.length == 0) {
+        return;
+    }
+    NSURL *nsUrl = [NSURL URLWithString:urlString];
+    if (nsUrl == nil) {
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [UIApplication.sharedApplication openURL:nsUrl options:@{} completionHandler:nil];
+    });
+}
 
 extern "C" void atris_set_app_icon(int32_t code) {
     dispatch_async(dispatch_get_main_queue(), ^{
