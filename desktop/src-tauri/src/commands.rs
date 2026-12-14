@@ -874,12 +874,11 @@ pub struct ProxyStatus {
 
 #[tauri::command]
 pub async fn proxy_ensure_alive(state: State<'_, AppState>) -> Result<ProxyStatus, String> {
-    let restarted = state.proxy.ensure_alive().await?;
+    let restarted = state.proxy.ensure_alive_force().await?;
     let port = state.proxy.port();
     let base_url = state.proxy.base_url();
-    let alive = state.proxy.is_alive().await;
     Ok(ProxyStatus {
-        alive,
+        alive: port != 0,
         restarted,
         port,
         base_url,
@@ -891,11 +890,14 @@ pub async fn register_proxy_stream(
     state: State<'_, AppState>,
     url: String,
     headers: Option<HashMap<String, String>>,
+    format: Option<String>,
 ) -> Result<String, String> {
     state.proxy.ensure_alive().await?;
-    Ok(state
-        .proxy
-        .register_stream(url, headers.unwrap_or_default()))
+    Ok(state.proxy.register_stream_with_format(
+        url,
+        headers.unwrap_or_default(),
+        format.as_deref(),
+    ))
 }
 
 #[tauri::command]

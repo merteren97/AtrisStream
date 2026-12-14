@@ -637,11 +637,26 @@ jobs:
           if-no-files-found: error
           path: release-assets/*.ipa
 
-      - name: Attach iOS unsigned IPA to GitHub Release
+      - name: Attach iOS unsigned IPA and early AltStore source to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
-          gh release upload "${{ needs.prepare-release.outputs.tag }}" release-assets/*.ipa --clobber
+          set -euo pipefail
+          IPA_FILE="release-assets/AtrisStream-iOS-${TAG}-unsigned.ipa"
+          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          RELEASE_NOTES=$(gh release view "$TAG" -R "$REPO" --json body -q '.body // ""' || echo "")
+          export RELEASE_NOTES
+          node desktop/scripts/ci/generate-altstore-source.mjs \
+            --ipa "$IPA_FILE" \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --date "$PUBLISHED_AT" \
+            --repo "$REPO" \
+            --output release-assets/altstore-source.json
+          gh release upload "$TAG" -R "$REPO" "$IPA_FILE" release-assets/altstore-source.json --clobber
 
   build-webos:
     needs: prepare-release

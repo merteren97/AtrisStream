@@ -13,19 +13,27 @@ use std::{
     collections::{HashMap, VecDeque},
     net::SocketAddr,
     sync::{
-        atomic::{AtomicBool, AtomicU16, Ordering},
+        atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering},
         Arc, RwLock,
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::net::TcpListener;
 use url::{Host, Url};
 use uuid::Uuid;
 
-const MAX_REGISTRY_ENTRIES: usize = 64;
+const MAX_REGISTRY_ENTRIES: usize = 256;
+const LIVENESS_CACHE_MS: u64 = 5_000;
 const MAX_SNIFFED_HLS_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TEXT_ASSET_BYTES: usize = 4 * 1024 * 1024;
 const INTERNAL_PLAYLIST_XOR_KEY_HEADER: &str = "x-atris-playlist-xor-key";
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 #[derive(Clone)]
 struct RegisteredStream {
@@ -90,6 +98,8 @@ pub struct StreamProxyServer {
     state: ProxyState,
     shutdown_tx: Arc<RwLock<Option<tokio::sync::watch::Sender<bool>>>>,
     restart_lock: Arc<tokio::sync::Mutex<()>>,
+    running: Arc<AtomicBool>,
+    last_probe_ms: Arc<AtomicU64>,
 }
 
 impl StreamProxyServer {
@@ -131,6 +141,8 @@ impl StreamProxyServer {
             state,
             shutdown_tx: Arc::new(RwLock::new(None)),
             restart_lock: Arc::new(tokio::sync::Mutex::new(())),
+            running: Arc::new(AtomicBool::new(false)),
+            last_probe_ms: Arc::new(AtomicU64::new(0)),
         };
         server.rebind_locked().await?;
         Ok(server)
@@ -158,15 +170,23 @@ impl StreamProxyServer {
             .map_err(|e| format!("Failed to read proxy local_addr: {e}"))?;
 
         self.state.port.store(addr.port(), Ordering::Release);
+        self.running.store(true, Ordering::Release);
+        self.last_probe_ms.store(now_epoch_ms(), Ordering::Release);
 
         let app = Self::build_router(self.state.clone());
         let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+        let running_flag = Arc::clone(&self.running);
+        let port_state = Arc::clone(&self.state.port);
+        let bound_port = addr.port();
 
         tokio::spawn(async move {
             let server = axum::serve(listener, app).with_graceful_shutdown(async move {
                 let _ = shutdown_rx.changed().await;
             });
             let _ = server.await;
+            if port_state.load(Ordering::Acquire) == bound_port {
+                running_flag.store(false, Ordering::Release);
+            }
         });
 
         if let Ok(mut guard) = self.shutdown_tx.write() {
@@ -199,12 +219,36 @@ impl StreamProxyServer {
         )
     }
 
+    fn is_recently_verified(&self) -> bool {
+        if self.port() == 0 || !self.running.load(Ordering::Acquire) {
+            return false;
+        }
+        let last = self.last_probe_ms.load(Ordering::Acquire);
+        now_epoch_ms().saturating_sub(last) < LIVENESS_CACHE_MS
+    }
+
     pub async fn ensure_alive(&self) -> Result<bool, String> {
-        if self.is_alive().await {
+        if self.is_recently_verified() {
             return Ok(false);
         }
         let _guard = self.restart_lock.lock().await;
+        if self.is_recently_verified() {
+            return Ok(false);
+        }
         if self.is_alive().await {
+            self.running.store(true, Ordering::Release);
+            self.last_probe_ms.store(now_epoch_ms(), Ordering::Release);
+            return Ok(false);
+        }
+        self.rebind_locked().await?;
+        Ok(true)
+    }
+
+    pub async fn ensure_alive_force(&self) -> Result<bool, String> {
+        let _guard = self.restart_lock.lock().await;
+        if self.is_alive().await {
+            self.running.store(true, Ordering::Release);
+            self.last_probe_ms.store(now_epoch_ms(), Ordering::Release);
             return Ok(false);
         }
         self.rebind_locked().await?;
@@ -212,8 +256,18 @@ impl StreamProxyServer {
     }
 
     pub fn register_stream(&self, url: String, headers: HashMap<String, String>) -> String {
+        self.register_stream_with_format(url, headers, None)
+    }
+
+    pub fn register_stream_with_format(
+        &self,
+        url: String,
+        headers: HashMap<String, String>,
+        format: Option<&str>,
+    ) -> String {
         let id = Uuid::new_v4().to_string();
-        let is_hls = is_hls_response(&url, None);
+        let is_hls = format.is_some_and(|f| f.eq_ignore_ascii_case("hls"))
+            || is_hls_response(&url, None);
         if let Ok(mut reg) = self.state.streams.write() {
             reg.insert(id.clone(), RegisteredStream { url, headers });
         }
@@ -553,6 +607,13 @@ async fn proxy_media_url(
         }
     }
 
+    if status == StatusCode::OK
+        && content_length.is_some()
+        && resp.headers().get(reqwest::header::ACCEPT_RANGES).is_none()
+    {
+        builder = builder.header(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    }
+
     // Some providers (e.g. TRAnimeİzle `/w/<token>` and `/w/<token>/v0`) serve HLS
     // playlists with `Content-Type: application/octet-stream` and no `.m3u8` suffix.
     // Peek the first chunk and rewrite as HLS when it starts with `#EXTM3U`, while
@@ -830,6 +891,16 @@ fn make_proxy_asset_url(target_url: &str, port: u16, ref_id: &str, token: &str) 
         .unwrap_or_else(|_| target_url.to_ascii_lowercase());
     let hint = if path_lower.ends_with(".m3u8") {
         "/playlist.m3u8"
+    } else if path_lower.ends_with(".mp4") {
+        "/init.mp4"
+    } else if path_lower.ends_with(".m4s") {
+        "/segment.m4s"
+    } else if path_lower.ends_with(".m4a") {
+        "/audio.m4a"
+    } else if path_lower.ends_with(".vtt") {
+        "/subtitle.vtt"
+    } else if path_lower.ends_with(".key") || path_lower.ends_with(".bin") {
+        "/key.bin"
     } else if path_lower.ends_with(".ts")
         || path_lower.ends_with(".png")
         || path_lower.ends_with(".jpg")
@@ -1145,12 +1216,12 @@ mod tests {
             "tok-abc",
         );
 
-        assert!(rewritten.contains("http://127.0.0.1:45678/proxy-asset?u="));
+        assert!(rewritten.contains("http://127.0.0.1:45678/proxy-asset/key.bin?u="));
         assert!(rewritten.contains("&ref=stream-1&t=tok-abc"));
 
         let lines: Vec<&str> = rewritten.lines().collect();
         let key_line = lines[1];
-        assert!(key_line.starts_with("#EXT-X-KEY:METHOD=AES-128,URI=\"http://127.0.0.1:45678/proxy-asset?u="));
+        assert!(key_line.starts_with("#EXT-X-KEY:METHOD=AES-128,URI=\"http://127.0.0.1:45678/proxy-asset/key.bin?u="));
         let u_start = key_line.find("u=").unwrap() + 2;
         let u_end = key_line[u_start..].find('&').unwrap() + u_start;
         let decoded_key = base64url_decode_str(&key_line[u_start..u_end]).unwrap();
@@ -1467,5 +1538,35 @@ mod tests {
         assert_eq!(sub_resp.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
 
         let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn proxy_format_hint_fmp4_urls_and_liveness_cache() {
+        let proxy = StreamProxyServer::start().await.expect("proxy starts");
+
+        // Explicit HLS format appends .m3u8 even when upstream path has no extension
+        let hls_url = proxy.register_stream_with_format(
+            "https://example.com/w/opaque-token".to_string(),
+            HashMap::new(),
+            Some("HLS"),
+        );
+        assert!(
+            hls_url.contains(".m3u8?t="),
+            "expected .m3u8 suffix for HLS format hint, got {hls_url}"
+        );
+
+        // Cached ensure_alive fast-path succeeds without rebinding the port
+        let port_before = proxy.port();
+        let restarted = proxy.ensure_alive().await.expect("ensure_alive ok");
+        assert!(!restarted);
+        assert_eq!(proxy.port(), port_before);
+
+        // fMP4 & encryption key URL hints preserved for iOS AVPlayer
+        assert!(make_proxy_asset_url("https://cdn.example/init.mp4?x=1", 8080, "r", "t")
+            .contains("/proxy-asset/init.mp4?"));
+        assert!(make_proxy_asset_url("https://cdn.example/seg-1.m4s", 8080, "r", "t")
+            .contains("/proxy-asset/segment.m4s?"));
+        assert!(make_proxy_asset_url("https://cdn.example/enc.key", 8080, "r", "t")
+            .contains("/proxy-asset/key.bin?"));
     }
 }

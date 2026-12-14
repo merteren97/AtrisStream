@@ -444,9 +444,17 @@ export const api = {
     isTauriRuntime()
       ? invoke<ProxyStatus>("proxy_ensure_alive")
       : mockApi.proxyEnsureAlive(),
-  registerProxyStream: (url: string, headers: Record<string, string>) =>
+  registerProxyStream: (
+    url: string,
+    headers: Record<string, string>,
+    format?: string
+  ) =>
     isTauriRuntime()
-      ? invoke<string>("register_proxy_stream", { url, headers })
+      ? invoke<string>("register_proxy_stream", {
+          url,
+          headers,
+          format: format ?? null,
+        })
       : mockApi.registerProxyStream(url),
   registerProxySubtitle: (
     url: string,

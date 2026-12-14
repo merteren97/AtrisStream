@@ -223,8 +223,39 @@ function regenerateXcodeprojIfPossible(genAppleDir) {
 }
 
 const ORIENTATION_BRIDGE_MM = `#import <UIKit/UIKit.h>
+#import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 #include <stdint.h>
+
+@interface WKWebView (AtrisAutoplay)
+- (instancetype)atris_initWithFrame:(CGRect)frame
+                      configuration:(WKWebViewConfiguration *)configuration NS_METHOD_FAMILY(init);
+@end
+
+@implementation WKWebView (AtrisAutoplay)
+
+- (instancetype)atris_initWithFrame:(CGRect)frame
+                      configuration:(WKWebViewConfiguration *)configuration {
+    if (configuration != nil) {
+        configuration.allowsInlineMediaPlayback = YES;
+        configuration.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
+    }
+    return [self atris_initWithFrame:frame configuration:configuration];
+}
+
+@end
+
+static void atris_swizzle_wkwebview_autoplay(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        Class wkClass = [WKWebView class];
+        Method origMethod = class_getInstanceMethod(wkClass, @selector(initWithFrame:configuration:));
+        Method swizzledMethod = class_getInstanceMethod(wkClass, @selector(atris_initWithFrame:configuration:));
+        if (origMethod != NULL && swizzledMethod != NULL) {
+            method_exchangeImplementations(origMethod, swizzledMethod);
+        }
+    });
+}
 
 static UIInterfaceOrientationMask gAtrisOrientationMask = UIInterfaceOrientationMaskPortrait;
 static BOOL gAtrisStatusBarHidden = NO;
@@ -363,6 +394,7 @@ extern "C" void atris_register_open_url_callback(void (*cb)(const char *));
 @implementation AtrisOrientationBridgeLoader
 
 + (void)load {
+    atris_swizzle_wkwebview_autoplay();
     atris_register_orientation_callback(&atris_set_orientation_mode);
     atris_register_icon_callback(&atris_set_app_icon);
     atris_register_open_url_callback(&atris_open_url);

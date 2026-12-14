@@ -1116,7 +1116,7 @@ class SourceManager(
         const val PENDING_SCHEDULE_SOURCE_ID = "schedule_pending"
         const val MAX_REPO_INDEX_BYTES = 2 * 1024 * 1024
         const val MAX_PLUGIN_BYTES = 512 * 1024
-        private const val MAX_CACHED_JS_PROVIDERS = 3
+        private const val MAX_CACHED_JS_PROVIDERS = 12
 
         private val json = Json {
             ignoreUnknownKeys = true

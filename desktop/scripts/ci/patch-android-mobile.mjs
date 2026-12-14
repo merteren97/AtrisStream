@@ -115,7 +115,8 @@ function patchMainActivity(genAndroidDir) {
     kt.includes("__atrisAndroid") &&
     kt.includes("atris-orientation-change") &&
     kt.includes("OrientationEventListener") &&
-    kt.includes("downloadAndInstallApk")
+    kt.includes("downloadAndInstallApk") &&
+    kt.includes("mediaPlaybackRequiresUserGesture")
   ) {
     console.log(`MainActivity.kt already up to date (${mainActivityPath}).`);
     return;
@@ -250,6 +251,7 @@ ${onCreateOverride}
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
         atrisWebView = webView
+        webView.settings.mediaPlaybackRequiresUserGesture = false
         webView.addJavascriptInterface(AtrisOrientationBridge(this), "__atrisOrientation")
         webView.addJavascriptInterface(AtrisAndroidBridge(this), "__atrisAndroid")
         webView.setDownloadListener { url, _, _, _, _ ->

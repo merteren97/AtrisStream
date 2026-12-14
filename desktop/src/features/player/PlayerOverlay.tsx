@@ -214,7 +214,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   );
   const [audioTracks, setAudioTracks] = useState<PlayerAudioTrack[]>([]);
   const [selectedAudioIdx, setSelectedAudioIdx] = useState(0);
-  const [proxySubUrls, setProxySubUrls] = useState<Record<number, string>>({});
+  const [activeProxySubUrl, setActiveProxySubUrl] = useState<string | null>(
+    null
+  );
+  const [forceHlsJs, setForceHlsJs] = useState(false);
   const [extSubUrl, setExtSubUrl] = useState("");
   const [subDrawerTab, setSubDrawerTab] = useState<"tracks" | "appearance">(
     "tracks"
@@ -231,6 +234,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
   const subFileInputRef = useRef<HTMLInputElement>(null);
   const fallbackTrackRef = useRef<HTMLTrackElement>(null);
+  const proxySubCacheRef = useRef<Map<string, string>>(new Map());
   const gestureFeedbackTimerRef = useRef<number | null>(null);
   const suppressNextTapRef = useRef(false);
   const touchGestureRef = useRef<{
@@ -464,7 +468,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     setNativeSubTracks([]);
     setAudioTracks([]);
     setSelectedAudioIdx(0);
-    setProxySubUrls({});
+    setActiveProxySubUrl(null);
+    setForceHlsJs(false);
     setSelectedSubIdx(null);
     setSubSearchNotice(null);
     setSubDelaySecs(0);
@@ -491,9 +496,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
   const activeStream: StreamSource | undefined = streams[selectedStreamIdx];
 
-  // Reset subtitle sync offset when active stream changes
+  // Reset subtitle sync offset & iOS HLS.js fallback flag when active stream changes
   useEffect(() => {
     setSubDelaySecs(0);
+    setForceHlsJs(false);
   }, [activeStream]);
 
   const persistProgress = useCallback(
@@ -696,40 +702,66 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const allSubtitlesRef = useRef(allSubtitles);
   allSubtitlesRef.current = allSubtitles;
 
-  // Register newly added external subtitles (and re-register on proxy restart)
+  const selectedSubTrack =
+    selectedSubIdx !== null ? allSubtitles[selectedSubIdx] : undefined;
+
+  // Clear cached subtitle proxy URLs whenever the local proxy restarts
   useEffect(() => {
-    if (useLibmpv || !activeStream) return;
+    proxySubCacheRef.current.clear();
+  }, [proxyEpoch]);
+
+  // Lazily register ONLY the currently selected external subtitle (avoids 150+ IPC storm & iOS <track> addtrack feedback loop)
+  useEffect(() => {
+    if (
+      useLibmpv ||
+      !activeStream ||
+      !selectedSubTrack ||
+      selectedSubTrack.embeddedSource
+    ) {
+      setActiveProxySubUrl(null);
+      return;
+    }
+
+    const subUrl = selectedSubTrack.url;
+    const isLocalOrInline =
+      subUrl.startsWith("http://127.0.0.1:") ||
+      subUrl.startsWith("http://localhost:") ||
+      subUrl.startsWith("blob:");
+    if (isLocalOrInline) {
+      setActiveProxySubUrl(subUrl);
+      return;
+    }
+
+    const cacheKey = `${proxyEpoch}|${subUrl}|${selectedSubTrack.format}`;
+    const cached = proxySubCacheRef.current.get(cacheKey);
+    if (cached) {
+      setActiveProxySubUrl(cached);
+      return;
+    }
+
     let cancelled = false;
     (async () => {
-      const subEntries = await Promise.all(
-        allSubtitles.map(async (sub, i) => {
-          if (sub.embeddedSource) {
-            return [i, ""] as const;
-          }
-          const isLocalOrInline =
-            sub.url.startsWith("http://127.0.0.1:") ||
-            sub.url.startsWith("http://localhost:") ||
-            sub.url.startsWith("blob:");
-          const url = isLocalOrInline
-            ? sub.url
-            : await api.registerProxySubtitle(
-                sub.url,
-                sub.headers,
-                sub.format
-              );
-          return [i, url] as const;
-        })
-      );
-      if (!cancelled) {
-        setProxySubUrls(
-          Object.fromEntries(subEntries.filter(([, url]) => Boolean(url)))
+      try {
+        const proxied = await api.registerProxySubtitle(
+          subUrl,
+          selectedSubTrack.headers,
+          selectedSubTrack.format
         );
+        if (!cancelled) {
+          proxySubCacheRef.current.set(cacheKey, proxied);
+          setActiveProxySubUrl(proxied);
+        }
+      } catch {
+        if (!cancelled) {
+          setActiveProxySubUrl(null);
+        }
       }
     })();
+
     return () => {
       cancelled = true;
     };
-  }, [useLibmpv, activeStream, allSubtitles, proxyEpoch]);
+  }, [useLibmpv, activeStream, selectedSubTrack, proxyEpoch]);
 
   // Engine A: libmpv initialization & event listener
   useEffect(() => {
@@ -789,7 +821,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           k.toLowerCase().startsWith("x-atris-")
         );
         const mpvStreamUrl = needsLocalProxy
-          ? await api.registerProxyStream(activeStream.url, activeStream.headers)
+          ? await api.registerProxyStream(
+              activeStream.url,
+              activeStream.headers,
+              activeStream.format
+            )
           : activeStream.url;
         if (cancelled) return;
 
@@ -898,7 +934,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       try {
         const proxyUrl = await api.registerProxyStream(
           activeStream.url,
-          activeStream.headers
+          activeStream.headers,
+          activeStream.format
         );
         if (cancelled) return;
         setReconnectingProxy(false);
@@ -913,7 +950,49 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           activeStream.url.toLowerCase().includes(".m3u8");
         const canPlayNativeHls =
           iosRuntime &&
+          !forceHlsJs &&
           Boolean(video.canPlayType("application/vnd.apple.mpegurl"));
+
+        const attemptVideoPlay = () => {
+          const playPromise = video.play();
+          if (playPromise && typeof playPromise.catch === "function") {
+            playPromise.catch((err: unknown) => {
+              if (cancelled) return;
+              const name = err instanceof DOMException ? err.name : "";
+              if (name === "NotAllowedError") {
+                setPaused(true);
+                setBuffering(false);
+                setHudVisible(true);
+              }
+            });
+          }
+        };
+
+        const sameSubTracks = (
+          a: PlayerSubtitleTrack[],
+          b: PlayerSubtitleTrack[]
+        ) =>
+          a.length === b.length &&
+          a.every(
+            (t, idx) =>
+              t.id === b[idx].id &&
+              t.label === b[idx].label &&
+              t.language === b[idx].language &&
+              t.embeddedIndex === b[idx].embeddedIndex
+          );
+
+        const sameAudioTracks = (
+          a: PlayerAudioTrack[],
+          b: PlayerAudioTrack[]
+        ) =>
+          a.length === b.length &&
+          a.every(
+            (t, idx) =>
+              t.id === b[idx].id &&
+              t.label === b[idx].label &&
+              t.lang === b[idx].lang &&
+              t.index === b[idx].index
+          );
 
         let onLoadedMetadataSeek: (() => void) | null = null;
         let onDiscoverNativeTracks: (() => void) | null = null;
@@ -970,7 +1049,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                 embeddedIndex: idx,
               })
             );
-            setHlsSubTracks(subs);
+            setHlsSubTracks((prev) =>
+              sameSubTracks(prev, subs) ? prev : subs
+            );
 
             const audios: PlayerAudioTrack[] = (hls.audioTracks ?? []).map(
               (tr, idx) => ({
@@ -981,7 +1062,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                 index: idx,
               })
             );
-            setAudioTracks(audios);
+            setAudioTracks((prev) =>
+              sameAudioTracks(prev, audios) ? prev : audios
+            );
             if (hls.audioTrack >= 0) {
               setSelectedAudioIdx(hls.audioTrack);
             }
@@ -995,7 +1078,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               video.currentTime = targetResumeMs / 1000;
             }
             if (shouldAutoPlay) {
-              video.play().catch(() => {});
+              attemptVideoPlay();
             }
           });
           let networkRecoveryTries = 0;
@@ -1018,6 +1101,12 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                 hls.recoverMediaError();
                 return;
               }
+              if (streams.length > 1 && selectedStreamIdx < streams.length - 1) {
+                setSelectedStreamIdx((idx) => idx + 1);
+                setErrorMsg(null);
+                setBuffering(true);
+                return;
+              }
               setBuffering(false);
               setErrorMsg(`HLS Error: ${data.details}`);
             }
@@ -1028,11 +1117,17 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           const discoverNativeTracks = () => {
             if (cancelled) return;
             const fallbackTrack = fallbackTrackRef.current?.track;
+            const domTracks = new Set<TextTrack>();
+            video.querySelectorAll("track").forEach((el) => {
+              if (el.track) domTracks.add(el.track);
+            });
             const discoveredSubs: PlayerSubtitleTrack[] = [];
             if (video.textTracks) {
               for (let i = 0; i < video.textTracks.length; i++) {
                 const tr = video.textTracks[i];
-                if (fallbackTrack && tr === fallbackTrack) continue;
+                if ((fallbackTrack && tr === fallbackTrack) || domTracks.has(tr)) {
+                  continue;
+                }
                 if (tr.kind === "subtitles" || tr.kind === "captions") {
                   discoveredSubs.push({
                     id: `native-sub-${i}`,
@@ -1048,7 +1143,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                 }
               }
             }
-            setNativeSubTracks(discoveredSubs);
+            setNativeSubTracks((prev) =>
+              sameSubTracks(prev, discoveredSubs) ? prev : discoveredSubs
+            );
 
             if (nativeAudioTracks && nativeAudioTracks.length > 0) {
               const discoveredAudio: PlayerAudioTrack[] = [];
@@ -1064,7 +1161,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                   index: i,
                 });
               }
-              setAudioTracks(discoveredAudio);
+              setAudioTracks((prev) =>
+                sameAudioTracks(prev, discoveredAudio) ? prev : discoveredAudio
+              );
               setSelectedAudioIdx(activeIdx);
             }
           };
@@ -1089,7 +1188,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               }
             }
             if (shouldAutoPlay) {
-              video.play().catch(() => {});
+              attemptVideoPlay();
             }
           };
 
@@ -1107,7 +1206,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
           if (targetResumeMs <= 0) {
             if (shouldAutoPlay) {
-              video.play().catch(() => {});
+              attemptVideoPlay();
             }
           } else if (video.readyState >= 1) {
             if (onLoadedMetadataSeek) {
@@ -1131,10 +1230,16 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         hlsRef.current = null;
       }
     };
-  }, [useLibmpv, activeStream, session.resumePositionMs, proxyEpoch, iosRuntime]);
-
-  const selectedSubTrack =
-    selectedSubIdx !== null ? allSubtitles[selectedSubIdx] : undefined;
+  }, [
+    useLibmpv,
+    activeStream,
+    session.resumePositionMs,
+    proxyEpoch,
+    iosRuntime,
+    forceHlsJs,
+    streams.length,
+    selectedStreamIdx,
+  ]);
 
   // Sync embedded HLS / native textTracks with selectedSubIdx
   useEffect(() => {
@@ -1737,7 +1842,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
   const activeVttUrl =
     !useLibmpv && selectedSubIdx !== null && !selectedSubTrack?.embeddedSource
-      ? (proxySubUrls[selectedSubIdx] ?? null)
+      ? activeProxySubUrl
       : null;
 
   const handleAddExternalSub = async () => {
@@ -1923,12 +2028,42 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             void persistProgress(true);
           }}
           onError={() => {
-            setBuffering(false);
             const mediaErr = videoRef.current?.error;
+            if (hlsRef.current && !mediaErr) {
+              return;
+            }
+            const isActiveHls =
+              activeStream?.format === "HLS" ||
+              activeStream?.url.toLowerCase().includes(".m3u8");
+            if (iosRuntime && !forceHlsJs && isActiveHls && Hls.isSupported()) {
+              setForceHlsJs(true);
+              setErrorMsg(null);
+              setBuffering(true);
+              return;
+            }
+            if (streams.length > 1 && selectedStreamIdx < streams.length - 1) {
+              setSelectedStreamIdx((idx) => idx + 1);
+              setErrorMsg(null);
+              setBuffering(true);
+              return;
+            }
+            setBuffering(false);
+            const codeNames: Record<number, string> = {
+              1: "MEDIA_ERR_ABORTED",
+              2: "MEDIA_ERR_NETWORK",
+              3: "MEDIA_ERR_DECODE",
+              4: "MEDIA_ERR_SRC_NOT_SUPPORTED",
+            };
+            const codeLabel =
+              mediaErr?.code && codeNames[mediaErr.code]
+                ? codeNames[mediaErr.code]
+                : null;
             setErrorMsg(
               mediaErr?.message
                 ? `Playback error: ${mediaErr.message}`
-                : t.common.error
+                : codeLabel
+                  ? `Playback error (${codeLabel})`
+                  : t.common.error
             );
           }}
           className={`absolute inset-0 h-full w-full ${
@@ -2187,6 +2322,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                     type="button"
                     onClick={() => {
                       setErrorMsg(null);
+                      setForceHlsJs(false);
                       setBuffering(true);
                       if (streamError || streams.length === 0) {
                         void refetchStreams();
