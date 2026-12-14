@@ -228,19 +228,19 @@ const ORIENTATION_BRIDGE_MM = `#import <UIKit/UIKit.h>
 #include <stdint.h>
 
 @interface WKWebView (AtrisAutoplay)
-- (instancetype)atris_initWithFrame:(CGRect)frame
-                      configuration:(WKWebViewConfiguration *)configuration NS_METHOD_FAMILY(init);
+- (instancetype)initAtrisWithFrame:(CGRect)frame
+                     configuration:(WKWebViewConfiguration *)configuration;
 @end
 
 @implementation WKWebView (AtrisAutoplay)
 
-- (instancetype)atris_initWithFrame:(CGRect)frame
-                      configuration:(WKWebViewConfiguration *)configuration {
+- (instancetype)initAtrisWithFrame:(CGRect)frame
+                     configuration:(WKWebViewConfiguration *)configuration {
     if (configuration != nil) {
         configuration.allowsInlineMediaPlayback = YES;
         configuration.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     }
-    return [self atris_initWithFrame:frame configuration:configuration];
+    return [self initAtrisWithFrame:frame configuration:configuration];
 }
 
 @end
@@ -250,7 +250,7 @@ static void atris_swizzle_wkwebview_autoplay(void) {
     dispatch_once(&onceToken, ^{
         Class wkClass = [WKWebView class];
         Method origMethod = class_getInstanceMethod(wkClass, @selector(initWithFrame:configuration:));
-        Method swizzledMethod = class_getInstanceMethod(wkClass, @selector(atris_initWithFrame:configuration:));
+        Method swizzledMethod = class_getInstanceMethod(wkClass, @selector(initAtrisWithFrame:configuration:));
         if (origMethod != NULL && swizzledMethod != NULL) {
             method_exchangeImplementations(origMethod, swizzledMethod);
         }
