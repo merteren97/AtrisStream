@@ -1,5 +1,5 @@
 import { Search } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { MediaCardTile } from "../components/MediaCardTile";
 import { translate } from "../lib/i18n";
 import { tvApi } from "../lib/lunaClient";
@@ -17,16 +17,18 @@ export function SearchPage() {
   const [searched, setSearched] = useState(false);
   const [loading, setLoading] = useState(false);
 
+  const generation = useRef(0);
   const runSearch = async (textOverride?: string) => {
     const trimmed = (textOverride !== undefined ? textOverride : query).trim();
     if (!trimmed) return;
+    const request = ++generation.current;
     setLoading(true);
     setSearched(true);
     try {
       const res = await tvApi.searchMedia(trimmed, 1, null);
-      setResults(res);
+      if (request === generation.current) setResults(res);
     } finally {
-      setLoading(false);
+      if (request === generation.current) setLoading(false);
     }
   };
 

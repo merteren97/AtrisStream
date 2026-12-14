@@ -1,3 +1,5 @@
+import { readCatalog } from "./catalogCache";
+import { now, timings } from "./performance";
 import {
   AnimeScheduleResponse,
   AnimeSeason,
@@ -65,7 +67,28 @@ export function platformExit(): void {
   window.close();
 }
 
-async function callService<T>(
+async function callService<T>(method: string, parameters: Record<string, unknown> = {}, force = false): Promise<T> {
+  const request = async () => {
+    const start = now();
+    timings.calls++;
+    const result = await send<T>(method, parameters);
+    const elapsed = Math.round(now() - start);
+    if (method === "getHome") timings.home = elapsed;
+    if (method === "browseMedia") timings.browse = elapsed;
+    if (method === "searchMedia") timings.search = elapsed;
+    if (method === "getStreams") timings.streams = elapsed;
+    return result;
+  };
+  switch (method) {
+    case "getHome": case "browseMedia": case "getBrowsePresets":
+    case "searchMedia": case "getDetails": case "getEpisodes":
+      return readCatalog(method, parameters, request, force);
+    default:
+      return request();
+  }
+}
+
+async function send<T>(
   method: string,
   parameters: Record<string, unknown> = {}
 ): Promise<T> {
@@ -131,6 +154,10 @@ export const tvApi = {
       return probe();
     }
   },
+  getLibrarySnapshot: () => callService<{
+    sources: InstalledSource[]; prefs: AppPreferences; repos: SourceRepositoryView[]; paired: boolean; needsIndex: boolean;
+  }>("getLibrarySnapshot"),
+  getHomeHistory: () => callService<{ progress: WatchProgress[]; episodes: WatchlistItem[] }>("getHomeHistory"),
   getSources: () => callService<InstalledSource[]>("getSources"),
   addSourceFromUrl: (url: string) => callService<InstalledSource[]>("addSourceFromUrl", { url }),
   setSourceEnabled: (id: string, enabled: boolean) =>
@@ -151,8 +178,8 @@ export const tvApi = {
   updateAllSourcesFromRepo: (repoUrl: string) =>
     callService<InstalledSource[]>("updateAllSourcesFromRepo", { repoUrl }),
 
-  getHome: (sourceId?: string | null) =>
-    callService<HomeSection[]>("getHome", { sourceId: sourceId ?? null }),
+  getHome: (sourceId?: string | null, force = false) =>
+    callService<HomeSection[]>("getHome", { sourceId: sourceId ?? null }, force),
   getBrowsePresets: (sourceId: string, mediaType: MediaType) =>
     callService<BrowsePreset[]>("getBrowsePresets", { sourceId, mediaType }),
   browseMedia: (
@@ -222,8 +249,8 @@ export const tvApi = {
     callService<WatchProgress | null>("getLatestProgress", { sourceId, mediaId }),
   getAllProgress: (sourceId: string, mediaId: string) =>
     callService<WatchProgress[]>("getAllProgress", { sourceId, mediaId }),
-  saveWatchProgress: (progress: WatchProgress) =>
-    callService<boolean>("saveWatchProgress", { progress }),
+  saveWatchProgress: (progress: WatchProgress, checkpoint = false) =>
+    callService<boolean>("saveWatchProgress", { progress, checkpoint }),
   markWatchProgressCompleted: (
     sourceId: string,
     mediaId: string,

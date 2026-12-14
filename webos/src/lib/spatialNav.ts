@@ -1,3 +1,4 @@
+import { measureFocus, now } from "./performance";
 export const TV_KEYS = {
   BACK: 461,
   PLAY: 415,
@@ -48,19 +49,57 @@ export function ensureInitialTvFocus(scopeSelector = "#root"): void {
 
 export function moveSpatialFocus(direction: Direction, scopeSelector = "#root"): boolean {
   const scope = document.querySelector(scopeSelector) || document;
-  const all = Array.from(scope.querySelectorAll("[data-tv-focusable='true']")).filter(
-    isVisibleFocusable
-  );
-  if (all.length === 0) return false;
+  const start = now();
+  const active = document.activeElement;
+  // A horizontal rail already encodes the order in the DOM.
+  if (active instanceof HTMLElement && scope.contains(active) && active.parentElement?.classList.contains("tv-row")
+      && (direction === "left" || direction === "right")) {
+    const next = direction === "right" ? active.nextElementSibling : active.previousElementSibling;
+    if (next && isVisibleFocusable(next) && next.dataset.tvFocusable === "true") {
+      setTvFocus(next);
+      measureFocus(start);
+      return true;
+    }
+  }
 
-  const current =
-    document.activeElement instanceof HTMLElement &&
-    document.activeElement.dataset.tvFocusable === "true" &&
-    all.indexOf(document.activeElement) >= 0
-      ? document.activeElement
-      : all[0];
+  // For adjacent catalog rails only inspect the destination row. Other
+  // layouts (grids, drawers, mixed controls) retain geometric navigation.
+  if (active instanceof HTMLElement && scope.contains(active) && active.classList.contains("tv-card")
+      && active.parentElement?.classList.contains("tv-row") && (direction === "up" || direction === "down")) {
+    const section = active.closest(".tv-section");
+    const neighbor = direction === "up" ? section?.previousElementSibling : section?.nextElementSibling;
+    const row = neighbor?.querySelector<HTMLElement>(":scope > .tv-row");
+    if (row && scope.contains(row)) {
+      const current = active.getBoundingClientRect();
+      let distance = Infinity;
+      let nearest: HTMLElement | null = null;
+      for (const tile of Array.from(row.querySelectorAll<HTMLElement>(".tv-card:not(:disabled)"))) {
+        if (tile.dataset.tvFocusable !== "true" || tile.getAttribute("aria-disabled") === "true") continue;
+        const rect = tile.getBoundingClientRect();
+        const dx = Math.abs(rect.left + rect.width / 2 - current.left - current.width / 2);
+        if (rect.width && rect.height && dx < distance) {
+          nearest = tile;
+          distance = dx;
+        }
+      }
+      if (nearest) {
+        setTvFocus(nearest);
+        measureFocus(start);
+        return true;
+      }
+    }
+  }
 
-  const curRect = current.getBoundingClientRect();
+  const bounds = new Map<HTMLElement, DOMRect>();
+  scope.querySelectorAll<HTMLElement>("[data-tv-focusable='true']").forEach(el => {
+    if (el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true") return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width && rect.height) bounds.set(el, rect);
+  });
+  const all = Array.from(bounds.keys());
+  if (!all.length) return false;
+  const current = active instanceof HTMLElement && bounds.has(active) ? active : all[0];
+  const curRect = bounds.get(current)!;
   const cx = curRect.left + curRect.width / 2;
   const cy = curRect.top + curRect.height / 2;
 
@@ -70,7 +109,7 @@ export function moveSpatialFocus(direction: Direction, scopeSelector = "#root"):
   for (let i = 0; i < all.length; i += 1) {
     const cand = all[i];
     if (cand === current) continue;
-    const r = cand.getBoundingClientRect();
+    const r = bounds.get(cand)!;
     const tx = r.left + r.width / 2;
     const ty = r.top + r.height / 2;
     const dx = tx - cx;
@@ -105,6 +144,7 @@ export function moveSpatialFocus(direction: Direction, scopeSelector = "#root"):
 
   if (best) {
     setTvFocus(best);
+    measureFocus(start);
     return true;
   }
   return false;

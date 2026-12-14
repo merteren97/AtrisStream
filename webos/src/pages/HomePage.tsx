@@ -1,5 +1,6 @@
+import { CatalogRows } from "../components/CatalogRows";
 import { Info, Package, Play, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { MediaCardTile } from "../components/MediaCardTile";
 import { translate } from "../lib/i18n";
 import { tvApi } from "../lib/lunaClient";
@@ -26,30 +27,35 @@ export function HomePage() {
   const enabledSources = sources.filter((s) => s.enabled);
   const enabledSourceIds = enabledSources.map((s) => s.id).join(",");
 
-  const loadData = async () => {
+  const ready = useTvStore(s => s.bootstrapped);
+  const generation = useRef(0);
+  const selected = enabledSources.find(s => s.id === selectedSourceId);
+  const loadData = async (force = false) => {
+    const request = ++generation.current;
+    if (!ready || !selectedSourceId) return;
     setLoading(true);
     setErrorMsg(null);
     setSpotlightBroken(false);
+    void tvApi.getHomeHistory().then(({ progress, episodes }) => {
+      if (request !== generation.current) return;
+      setContinueList(progress);
+      setNewEpWatchlist(episodes);
+    }).catch(() => {});
     try {
-      const [cw, wl, home] = await Promise.all([
-        tvApi.getContinueWatching(15).catch(() => []),
-        tvApi.getWatchlist().catch(() => []),
-        selectedSourceId ? tvApi.getHome(selectedSourceId) : Promise.resolve([]),
-      ]);
-      setContinueList(cw);
-      setNewEpWatchlist(wl.filter((item) => item.hasNewEpisode));
-      setSections(home);
+      const home = await tvApi.getHome(selectedSourceId, force);
+      if (request === generation.current) setSections(home);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to load catalog");
-      setSections([]);
+      if (request === generation.current) setErrorMsg(err instanceof Error ? err.message : "Failed to load catalog");
     } finally {
-      setLoading(false);
+      if (request === generation.current) setLoading(false);
     }
   };
 
   useEffect(() => {
+    setSections([]);
     void loadData();
-  }, [selectedSourceId, enabledSourceIds]);
+    return () => { generation.current++; };
+  }, [ready, selectedSourceId, enabledSourceIds, selected?.sha256, selected?.version]);
 
   const featured = sections[0]?.items[0] || null;
 
@@ -82,7 +88,7 @@ export function HomePage() {
             type="button"
             data-tv-focusable="true"
             className="tv-btn"
-            onClick={() => void loadData()}
+            onClick={() => void loadData(true)}
           >
             <RefreshCw size={16} />
             <span>{t("refreshAll")}</span>
@@ -255,35 +261,7 @@ export function HomePage() {
               {errorMsg}
             </div>
           ) : (
-            sections.map((sec) => (
-              <section key={sec.title} className="tv-section">
-                <div className="tv-section-head">
-                  <h2 className="tv-section-title">{sec.title}</h2>
-                </div>
-                <div className="tv-row">
-                  {sec.items.slice(0, 20).map((card) => (
-                    <MediaCardTile
-                      key={`${card.sourceId}-${card.id}`}
-                      title={card.title}
-                      subtitle={
-                        card.year
-                          ? `${card.year}${card.rating ? ` · ★ ${card.rating}` : ""}`
-                          : card.subtitle
-                      }
-                      posterUrl={card.posterUrl}
-                      onSelect={() =>
-                        openDetails({
-                          sourceId: card.sourceId || selectedSourceId!,
-                          mediaId: card.id,
-                          mediaType: card.type,
-                          title: card.title,
-                        })
-                      }
-                    />
-                  ))}
-                </div>
-              </section>
-            ))
+            <CatalogRows key={selectedSourceId} source={selectedSourceId} sections={sections} />
           )}
         </>
       )}

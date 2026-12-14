@@ -42,6 +42,39 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_
     expect(field("6 Haneli PIN")).to_be_focused()
     press("ArrowRight")
     expect(field("Eşleştir")).to_be_focused()
+    page.close()
+    page = browser.new_page(viewport={"width": 1920, "height": 1080})
+    page.add_init_script('''window.logCalls=[];window.rects=0;
+ const rect=Element.prototype.getBoundingClientRect;
+ Element.prototype.getBoundingClientRect=function(){rects++;return rect.call(this)};
+ const items=Array.from({length:20},(_,i)=>({id:String(i),title:'Card '+i,sourceId:'sample',type:'MOVIE'}));
+ window.PalmServiceBridge=class {call(path,body){
+ const m=path.split('/').pop();logCalls.push([m,JSON.parse(body)]);
+ const result=({ping:{version:'0.2.23'},getLibrarySnapshot:{sources:[{name:"Sample",id:"sample",enabled:true,supportedTypes:["MOVIE"]}],prefs:{language:'tr',accentTheme:'cyan',hasSeenCategoryOrderHint:true},repos:[],paired:false},getHomeHistory:{progress:[],episodes:[]},getHome:Array.from({length:10},(_,i)=>({title:'List '+i,items})),getBrowsePresets:[{id:'trending',label:'Trending',isDefault:true}],browseMedia:{items}})[m] || [];
+ setTimeout(()=>this.onservicecallback(JSON.stringify({returnValue:true,result})),20)
+ } cancel(){} }''')
+
+    page.goto(f"http://127.0.0.1:{server.server_port}")
+    cards = page.locator(".tv-card")
+    expect(cards.first).to_be_visible()
+    assert cards.count() < 200
+    cards.first.focus()
+    reads = page.evaluate('''() => {
+        rects = 0;
+        window.dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowRight"}));
+        return rects;
+    }''')
+    assert reads < 10
+    expect(cards.nth(1)).to_be_focused()
+    for row in range(1, 10):
+        page.keyboard.press("ArrowDown")
+        expect(page.locator(".tv-section:has(.tv-card:focus) h2")).to_have_text(f"List {row}")
+    page.get_by_text("Filmler", exact=True).first.click()
+    expect(cards.first).to_be_visible()
+    assert page.evaluate('logCalls.filter(x=>x[0]==="browseMedia").length') == 1
+    page.get_by_text("Ana Sayfa", exact=True).first.click()
+    expect(page.get_by_text("List 0", exact=True)).to_be_visible()
+    assert page.evaluate('logCalls.filter(x=>x[0]==="getHome").length') == 1
     browser.close()
     server.shutdown()
     print("Production bridge guard, lazy HLS and remote pairing navigation passed")

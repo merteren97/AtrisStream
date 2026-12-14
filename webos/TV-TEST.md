@@ -55,3 +55,25 @@ a trusted plugin. Only the official repository paths use GitHub Contents
 with the raw media type. Verify that Sources shows the canonical URL once.
 Try pairing in both directions while the LAN page is open. Check progress
 sync and repeat after standby. Keep the PIN and token private.
+
+## Revision 3 performance checks
+
+Use AtrisStream-webOS-v0.2.23-r3.ipk. Confirm the revision in the service
+status, since the package version remains 0.2.23. Recheck R2 pairing and
+official repository downloads before promoting the preview.
+
+1. Open Home, browse several rows with the remote, visit Movies and go back.
+   Check that all rows remain reachable. Repeat with a different source.
+2. Compare a first visit with a repeat visit under Settings → Performance.
+   Refresh the measurements and check cache hits. Clear the catalog cache
+   and confirm a new Home visit fetches again. History should remain intact.
+3. Try an all-source search while a provider is slow. Check that the UI
+   and service status still respond. The first plugin call starts a worker
+   and can take longer than subsequent calls.
+4. Start a subtitled title, pause and resume, exit, reopen the app and
+   check the resume position. Verify completion and removal from history.
+
+The Chromium fixture has 10 rows of 20 cards. It checks request counts and
+layout reads, not hardware frame rate. The Node fixture holds a plugin HTTP
+response until the service answers a separate ping. Neither fixture measures
+Sunny hardware latency. Session measurements stay in memory.

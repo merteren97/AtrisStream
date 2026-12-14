@@ -1,3 +1,4 @@
+import { PerformancePanel } from "../components/PerformancePanel";
 import { ServiceStatus } from "../components/ServiceStatus";
 import { ArrowDown, ArrowUp, RotateCcw } from "lucide-react";
 import {
@@ -75,6 +76,7 @@ export function SettingsPage() {
         <h1 className="tv-title">{t("settingsTitle")}</h1>
       </div>
       <ServiceStatus />
+      <PerformancePanel tr={prefs.language === "tr"} />
 
       <div style={{ display: "grid", gap: 20 }}>
         {/* 1. App Theme (6 V4 Prism Themes + Logo Preview) */}

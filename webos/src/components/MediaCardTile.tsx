@@ -18,6 +18,8 @@ export function MediaCardTile({
   portrait = true,
   onSelect,
 }: MediaCardTileProps) {
+  // Resize only known public image variants. Leave signed URLs untouched.
+  const poster = posterUrl?.replace(/^https:\/\/image\.tmdb\.org\/t\/p\/(?:original|w500|w780|w1280)\/([a-zA-Z0-9_.-]+)$/, "https://image.tmdb.org/t/p/w342/$1");
   const [imgBroken, setImgBroken] = useState(false);
 
   useEffect(() => {
@@ -34,11 +36,15 @@ export function MediaCardTile({
       <div className={`tv-card-thumb${portrait ? " poster" : ""}`}>
         {posterUrl && !imgBroken ? (
           <img
-            src={posterUrl}
+            src={poster || posterUrl}
             alt={title}
             loading="lazy"
             decoding="async"
-            onError={() => setImgBroken(true)}
+            onError={e => {
+              if (poster !== posterUrl && e.currentTarget.getAttribute("src") === poster) {
+                e.currentTarget.src = posterUrl;
+              } else setImgBroken(true);
+            }}
           />
         ) : (
           <div

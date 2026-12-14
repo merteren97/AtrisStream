@@ -29,6 +29,10 @@ async function rpcCall(rpcBase, method, params = {}) {
 
 function startFixtureHttpServer() {
   const seenHeaders = [];
+  let notifyFeed;
+  const started = new Promise(resolve => { notifyFeed = resolve; });
+  let releaseFeed;
+  const hold = new Promise(resolve => { releaseFeed = resolve; });
   const server = http.createServer((req, res) => {
     const url = req.url || "/";
     if (url === "/repo.json") {
@@ -100,12 +104,15 @@ function startFixtureHttpServer() {
     }
 
     if (url === "/remote-feed.json") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(
-        JSON.stringify({
-          items: [{ id: "m1", sourceId: "fixture_js", title: "Sync Bridge Works", type: "MOVIE" }],
-        })
-      );
+      notifyFeed();
+      hold.then(() => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            items: [{ id: "m1", sourceId: "fixture_js", title: "Sync Bridge Works", type: "MOVIE" }],
+          })
+        );
+      });
       return;
     }
 
@@ -181,7 +188,7 @@ function startFixtureHttpServer() {
     server.listen(0, "127.0.0.1", () => {
       resolve({
         port: server.address().port,
-        seenHeaders,
+        seenHeaders, started, releaseFeed,
         close: () => new Promise((r) => server.close(r)),
       });
     });
@@ -237,7 +244,22 @@ test("bundled Node 12 service runs JS plugins, repos, HLS/SRT proxy, and LAN syn
     });
 
     // 2. Execute synchronous httpGet inside Node vm plugin!
-    const home = await rpcCall(rpcBase, "getHome", { sourceId: "fixture_js" });
+    const snapshot = await rpcCall(rpcBase, "getLibrarySnapshot");
+    assert.equal(snapshot.sources[0].id, "fixture_js");
+    assert.ok(!("rawConfig" in snapshot.sources[0]));
+    assert.ok((await rpcCall(rpcBase, "getSources"))[0].rawConfig);
+    const loading = rpcCall(rpcBase, "getHome", { sourceId: "fixture_js" });
+    const limit = (ms) => new Promise((_, reject) => {
+      setTimeout(() => reject(new Error("main service blocked by plugin")), ms).unref();
+    });
+    try {
+      await Promise.race([fixture.started, limit(6000)]);
+      const alive = await Promise.race([rpcCall(rpcBase, "ping"), limit(3000)]);
+      assert.equal(alive.ok, true);
+    } finally {
+      fixture.releaseFeed();
+    }
+    const home = await loading;
     assert.equal(home[0].items[0].title, "Sync Bridge Works");
 
     // 3. HLS manifest rewriting + Referer propagation to /proxy-asset + SRT -> VTT conversion
@@ -325,7 +347,7 @@ test("bundled Node 12 service runs JS plugins, repos, HLS/SRT proxy, and LAN syn
     assert.equal(infoResp.platform, "webos");
     const v1 = "http://127.0.0.1:" + syncInfo.port + "/api/v1";
     const versioned = await fetch(v1 + "/info").then(r => r.json());
-    assert.equal(versioned.revision, "r2");
+    assert.equal(versioned.revision, "r3");
     assert.equal(versioned.port, syncInfo.port);
     const post = (path, data, token = "") => fetch(v1 + path, {
       method: "POST", headers: { "Content-Type": "application/json", "X-Atris-Token": token },

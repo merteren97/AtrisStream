@@ -48,6 +48,7 @@ export class ServiceRuntime {
   }
 
   async shutdown(): Promise<void> {
+    await this.sourceEngine.plugins.close();
     await this.proxy.stop();
     await this.lanSync.stopServer();
   }
@@ -65,6 +66,21 @@ export class ServiceRuntime {
         };
 
       // Sources & Repositories
+      case "getLibrarySnapshot": {
+        this.sourceEngine.prepareDefaultRepository();
+        const sources = this.storage.getAllSources().map(({ rawConfig, ...metadata }) => metadata);
+        return {
+          sources, prefs: this.storage.getPreferences(),
+          repos: this.sourceEngine.getSourceRepositories(),
+          paired: this.storage.getPairedDevices().length > 0,
+          needsIndex: this.storage.getRepositories().some(r => !r.cachedIndexJson),
+        };
+      }
+      case "getHomeHistory":
+        return {
+          progress: this.storage.getContinueWatching(15),
+          episodes: this.storage.getWatchlist().filter(item => item.hasNewEpisode),
+        };
       case "getSources":
         return this.storage.getAllSources();
       case "addSourceFromUrl":
@@ -194,7 +210,7 @@ export class ServiceRuntime {
           String(params.mediaId || "")
         );
       case "saveWatchProgress":
-        this.storage.upsertWatchProgress(params.progress as WatchProgress);
+        this.storage.upsertWatchProgress(params.progress as WatchProgress, params.checkpoint === true);
         return true;
       case "markWatchProgressCompleted":
         this.storage.markWatchProgressCompleted(

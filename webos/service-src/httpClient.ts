@@ -7,6 +7,12 @@ import * as zlib from "zlib";
 import { execFileSync } from "child_process";
 import { URL } from "url";
 
+// Each service / HTTP helper owns a small socket pool. Avoid unbounded idle
+// connections when switching sources; keep the existing per-request deadlines.
+const agentOptions = { keepAlive: true, maxFreeSockets: 2, maxSockets: 8, timeout: 20000 };
+const plainAgent = new http.Agent(agentOptions);
+const secureAgent = new https.Agent(agentOptions);
+
 export interface HttpResponseData {
   status: number;
   url: string;
@@ -235,6 +241,7 @@ export function httpOpenStream(
     const req = transport.request(
       {
         protocol: parsed.protocol,
+        agent: parsed.protocol === "https:" ? secureAgent : plainAgent,
         hostname: parsed.hostname,
         port: parsed.port || undefined,
         path: parsed.pathname + parsed.search,
@@ -444,6 +451,7 @@ async function executeHttpPayload(req: SyncHttpPayload): Promise<SyncHttpResult>
 }
 
 interface WorkerThreadsModule {
+  threadId?: number;
   isMainThread: boolean;
   workerData?: { mode?: string };
   parentPort?: {
@@ -560,7 +568,7 @@ function runViaPersistentWorker(payload: SyncHttpPayload, entryPath: string): Sy
   workerCounter += 1;
   const replyFile = path.join(
     os.tmpdir(),
-    `atris-http-reply-${process.pid}-${workerCounter}.json`
+    `atris-http-reply-${process.pid}-${wt.threadId || 0}-${workerCounter}.json`
   );
   try {
     cachedWorker.postMessage({ payload, signalBuf, replyFile });

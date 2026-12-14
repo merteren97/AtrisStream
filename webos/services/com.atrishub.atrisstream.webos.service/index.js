@@ -65,47 +65,82 @@ var require_package = __commonJS({
   }
 });
 
-// service-src/activity.ts
-function sessionActivity(manager) {
-  let timer;
-  let active;
-  let pending = false;
-  function release() {
-    clearTimeout(timer);
-    timer = void 0;
-    if (active && manager) {
-      const previous = active;
-      active = void 0;
-      try {
-        manager.complete(previous, () => {
-        });
-      } catch {
-        console.warn("[webOS] ACTIVITY_COMPLETE_FAILED");
+// service-src/pluginPool.ts
+var Lane = class {
+  worker;
+  sequence = 0;
+  pending = /* @__PURE__ */ new Map();
+  start() {
+    const { Worker } = require("worker_threads");
+    const worker = new Worker(__filename, { workerData: { mode: "atris-plugin" } });
+    const stop = () => {
+      if (this.worker !== worker) return;
+      this.worker = void 0;
+      for (const job of this.pending.values()) {
+        clearTimeout(job.timer);
+        job.reject(new Error("PLUGIN_WORKER_STOPPED"));
       }
-    }
+      this.pending.clear();
+    };
+    worker.on("error", stop);
+    worker.on("exit", stop);
+    worker.on("message", ({ id, value, error }) => {
+      const job = this.pending.get(id);
+      if (!job) return;
+      clearTimeout(job.timer);
+      this.pending.delete(id);
+      if (error) job.reject(new Error(error));
+      else job.resolve(value);
+    });
+    worker.unref();
+    this.worker = worker;
+    return worker;
   }
-  return (enabled) => {
-    if (!enabled) return release();
-    if (!manager) return;
-    clearTimeout(timer);
-    timer = setTimeout(release, 45e3);
-    if (active || pending) return;
-    pending = true;
+  run(job, fallback) {
+    let worker;
     try {
-      manager.create("atrisStreamSession", (activity) => {
-        pending = false;
-        active = activity;
-        if (!timer) release();
-      });
+      worker = this.worker || this.start();
     } catch {
-      pending = false;
-      console.warn("[webOS] ACTIVITY_CREATE_FAILED");
+      return Promise.resolve(fallback());
     }
-  };
-}
-
-// service-src/index.ts
-var http4 = __toESM(require("http"), 1);
+    if (this.pending.size >= 24) return Promise.reject(new Error("PLUGIN_QUEUE_FULL"));
+    return new Promise((resolve, reject) => {
+      const id = ++this.sequence;
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error("PLUGIN_TIMEOUT"));
+        if (this.worker === worker) void worker.terminate();
+      }, 55e3);
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        worker.postMessage({ id, job });
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err);
+      }
+    });
+  }
+  close() {
+    var _a;
+    return (_a = this.worker) == null ? void 0 : _a.terminate();
+  }
+};
+var PluginPool = class {
+  lanes = [new Lane(), new Lane()];
+  owners = /* @__PURE__ */ new Map();
+  run(job, fallback) {
+    let lane = this.owners.get(job.source.id);
+    if (!lane) {
+      lane = this.lanes[this.owners.size % this.lanes.length];
+      this.owners.set(job.source.id, lane);
+    }
+    return lane.run(job, fallback);
+  }
+  async close() {
+    await Promise.all(this.lanes.map((lane) => lane.close()));
+  }
+};
 
 // service-src/httpClient.ts
 var fs = __toESM(require("fs"), 1);
@@ -116,6 +151,9 @@ var path = __toESM(require("path"), 1);
 var zlib = __toESM(require("zlib"), 1);
 var import_child_process = require("child_process");
 var import_url = require("url");
+var agentOptions = { keepAlive: true, maxFreeSockets: 2, maxSockets: 8, timeout: 2e4 };
+var plainAgent = new http.Agent(agentOptions);
+var secureAgent = new https.Agent(agentOptions);
 var DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 function normalizeIncomingHeaders(raw) {
   const out = {};
@@ -265,6 +303,7 @@ function httpOpenStream(targetUrl, options, redirectCount = 0) {
     const req = transport.request(
       {
         protocol: parsed.protocol,
+        agent: parsed.protocol === "https:" ? secureAgent : plainAgent,
         hostname: parsed.hostname,
         port: parsed.port || void 0,
         path: parsed.pathname + parsed.search,
@@ -511,7 +550,7 @@ function runViaPersistentWorker(payload, entryPath) {
   workerCounter += 1;
   const replyFile = path.join(
     os.tmpdir(),
-    `atris-http-reply-${process.pid}-${workerCounter}.json`
+    `atris-http-reply-${process.pid}-${wt.threadId || 0}-${workerCounter}.json`
   );
   try {
     cachedWorker.postMessage({ payload, signalBuf, replyFile });
@@ -576,475 +615,6 @@ async function executeHttpWorkerFromStdin() {
     process.stdout.write(JSON.stringify({ ok: false, error: message }));
   }
 }
-
-// service-src/version.ts
-var APP_VERSION = require_package().version;
-
-// service-src/animeSchedule.ts
-var ANILIST_GRAPHQL_URL = "https://graphql.anilist.co";
-function stripHtmlTags(raw) {
-  if (!raw) return null;
-  return raw.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() || null;
-}
-function mapMediaNode(node, storage, overrideAiringAt, overrideAiringEp) {
-  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n;
-  const english = ((_a = node.title) == null ? void 0 : _a.english) || null;
-  const romaji = ((_b = node.title) == null ? void 0 : _b.romaji) || null;
-  const native = ((_c = node.title) == null ? void 0 : _c.native) || null;
-  const title = english || romaji || ((_d = node.title) == null ? void 0 : _d.userPreferred) || native || `AniList #${node.id}`;
-  const altSet = /* @__PURE__ */ new Set();
-  if (english) altSet.add(english);
-  if (romaji) altSet.add(romaji);
-  if (native) altSet.add(native);
-  (node.synonyms || []).forEach((s) => {
-    if (s && s.trim()) altSet.add(s.trim());
-  });
-  const watchlist = storage.getWatchlist();
-  const linked = watchlist.find(
-    (w) => {
-      var _a2, _b2;
-      return ((_a2 = w.externalIds) == null ? void 0 : _a2.anilistId) === node.id || node.idMal && ((_b2 = w.externalIds) == null ? void 0 : _b2.malId) === node.idMal || w.title.toLowerCase() === title.toLowerCase();
-    }
-  );
-  return {
-    id: `anilist:${node.id}`,
-    title,
-    englishTitle: english,
-    romajiTitle: romaji,
-    nativeTitle: native,
-    altTitles: Array.from(altSet),
-    posterUrl: ((_e = node.coverImage) == null ? void 0 : _e.extraLarge) || ((_f = node.coverImage) == null ? void 0 : _f.large) || null,
-    bannerUrl: node.bannerImage || null,
-    format: node.format || null,
-    season: node.season || null,
-    seasonYear: (_g = node.seasonYear) != null ? _g : null,
-    episodes: (_h = node.episodes) != null ? _h : null,
-    nextAiringEpisode: (_j = overrideAiringEp != null ? overrideAiringEp : (_i = node.nextAiringEpisode) == null ? void 0 : _i.episode) != null ? _j : null,
-    nextAiringAt: overrideAiringAt != null ? overrideAiringAt * 1e3 : ((_k = node.nextAiringEpisode) == null ? void 0 : _k.airingAt) != null ? node.nextAiringEpisode.airingAt * 1e3 : null,
-    rating: node.averageScore != null ? Math.round(node.averageScore / 10 * 10) / 10 : null,
-    popularity: (_l = node.popularity) != null ? _l : null,
-    studios: (((_m = node.studios) == null ? void 0 : _m.nodes) || []).map((s) => (s.name || "").trim()).filter(Boolean),
-    genres: Array.isArray(node.genres) ? node.genres : [],
-    description: stripHtmlTags(node.description),
-    externalIds: {
-      anilistId: node.id,
-      malId: (_n = node.idMal) != null ? _n : null
-    },
-    providerSource: "anilist",
-    isInWatchlist: Boolean(linked),
-    linkedSourceId: (linked == null ? void 0 : linked.sourceId) || null,
-    linkedMediaId: (linked == null ? void 0 : linked.mediaId) || null
-  };
-}
-async function fetchSeasonalAnime(storage, season, year) {
-  var _a, _b;
-  const query = `
-    query ($season: MediaSeason, $seasonYear: Int) {
-      Page(page: 1, perPage: 40) {
-        media(season: $season, seasonYear: $seasonYear, type: ANIME, sort: POPULARITY_DESC, isAdult: false) {
-          id idMal format season seasonYear episodes averageScore popularity description genres synonyms
-          title { romaji english native userPreferred }
-          coverImage { large extraLarge }
-          bannerImage
-          studios(isMain: true) { nodes { name } }
-          nextAiringEpisode { episode airingAt }
-        }
-      }
-    }
-  `;
-  const raw = await httpPostText(
-    ANILIST_GRAPHQL_URL,
-    JSON.stringify({ query, variables: { season, seasonYear: year } }),
-    "application/json",
-    { Accept: "application/json" }
-  );
-  const parsed = JSON.parse(raw);
-  const nodes = ((_b = (_a = parsed.data) == null ? void 0 : _a.Page) == null ? void 0 : _b.media) || [];
-  return {
-    items: nodes.map((n) => mapMediaNode(n, storage)),
-    season,
-    seasonYear: year,
-    providerUsed: "anilist",
-    cachedAt: Date.now()
-  };
-}
-async function fetchWeeklyAnimeSchedule(storage) {
-  var _a, _b;
-  const nowSec = Math.floor(Date.now() / 1e3);
-  const startSec = nowSec - 12 * 3600;
-  const endSec = nowSec + 7 * 24 * 3600;
-  const query = `
-    query ($start: Int, $end: Int) {
-      Page(page: 1, perPage: 50) {
-        airingSchedules(airingAt_greater: $start, airingAt_lesser: $end, sort: TIME) {
-          airingAt
-          episode
-          media {
-            id idMal format season seasonYear episodes averageScore popularity description genres synonyms isAdult
-            title { romaji english native userPreferred }
-            coverImage { large extraLarge }
-            bannerImage
-            studios(isMain: true) { nodes { name } }
-          }
-        }
-      }
-    }
-  `;
-  const raw = await httpPostText(
-    ANILIST_GRAPHQL_URL,
-    JSON.stringify({ query, variables: { start: startSec, end: endSec } }),
-    "application/json",
-    { Accept: "application/json" }
-  );
-  const parsed = JSON.parse(raw);
-  const schedules = ((_b = (_a = parsed.data) == null ? void 0 : _a.Page) == null ? void 0 : _b.airingSchedules) || [];
-  const items = [];
-  for (let i = 0; i < schedules.length; i += 1) {
-    const s = schedules[i];
-    if (!s.media || s.media.isAdult) continue;
-    items.push(mapMediaNode(s.media, storage, s.airingAt, s.episode));
-  }
-  return {
-    items,
-    season: null,
-    seasonYear: null,
-    providerUsed: "anilist",
-    cachedAt: Date.now()
-  };
-}
-
-// service-src/lanSync.ts
-var http2 = __toESM(require("http"), 1);
-var os2 = __toESM(require("os"), 1);
-function listLocalIpv4Addresses() {
-  let ifaces;
-  try {
-    ifaces = os2.networkInterfaces();
-  } catch {
-    return [];
-  }
-  const out = [];
-  const names = Object.keys(ifaces);
-  for (let i = 0; i < names.length; i += 1) {
-    const entries = ifaces[names[i]] || [];
-    for (let j = 0; j < entries.length; j += 1) {
-      const info = entries[j];
-      if (!info.internal && info.family === "IPv4") {
-        out.push(info.address);
-      }
-    }
-  }
-  return out;
-}
-function coerceCanonicalMedia(raw) {
-  const ext = raw.externalIds && typeof raw.externalIds === "object" ? raw.externalIds : {};
-  return {
-    canonicalId: String(raw.canonicalId || ""),
-    mediaType: String(raw.mediaType || raw.type || "MOVIE").toUpperCase(),
-    primaryTitle: String(raw.primaryTitle || raw.title || ""),
-    posterUrl: typeof raw.posterUrl === "string" ? raw.posterUrl : null,
-    year: typeof raw.year === "number" ? raw.year : null,
-    anilistId: typeof raw.anilistId === "number" ? raw.anilistId : typeof ext.anilistId === "number" ? ext.anilistId : null,
-    malId: typeof raw.malId === "number" ? raw.malId : typeof ext.malId === "number" ? ext.malId : null,
-    tmdbId: typeof raw.tmdbId === "number" ? raw.tmdbId : typeof ext.tmdbId === "number" ? ext.tmdbId : null,
-    imdbId: typeof raw.imdbId === "string" ? raw.imdbId : typeof ext.imdbId === "string" ? ext.imdbId : null,
-    livechartId: typeof raw.livechartId === "number" ? raw.livechartId : typeof ext.livechartId === "number" ? ext.livechartId : null,
-    preferredSourceId: typeof raw.preferredSourceId === "string" ? raw.preferredSourceId : null,
-    preferredMediaId: typeof raw.preferredMediaId === "string" ? raw.preferredMediaId : null,
-    updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : typeof raw.createdAt === "number" ? raw.createdAt : 0
-  };
-}
-function coerceMediaSourceLink(raw) {
-  return {
-    sourceId: String(raw.sourceId || ""),
-    mediaId: String(raw.mediaId || ""),
-    canonicalId: String(raw.canonicalId || ""),
-    mediaType: String(raw.mediaType || raw.type || "MOVIE").toUpperCase(),
-    sourceTitle: typeof raw.sourceTitle === "string" ? raw.sourceTitle : typeof raw.title === "string" ? raw.title : null,
-    matchKind: typeof raw.matchKind === "string" ? raw.matchKind : "manual",
-    episodeOffset: typeof raw.episodeOffset === "number" ? raw.episodeOffset : 0,
-    linkedAt: typeof raw.linkedAt === "number" ? raw.linkedAt : 0
-  };
-}
-function parseSyncPayload(raw) {
-  const canonicalRaw = Array.isArray(raw.canonicalMedia) ? raw.canonicalMedia : [];
-  const linkRaw = Array.isArray(raw.mediaSourceLinks) ? raw.mediaSourceLinks : [];
-  return {
-    sources: Array.isArray(raw.sources) ? raw.sources : [],
-    watchProgress: Array.isArray(raw.watchProgress) ? raw.watchProgress : [],
-    watchlist: Array.isArray(raw.watchlist) ? raw.watchlist : [],
-    repositories: Array.isArray(raw.repositories) ? raw.repositories : [],
-    canonicalMedia: canonicalRaw.map(
-      (item) => coerceCanonicalMedia(item || {})
-    ),
-    mediaSourceLinks: linkRaw.map(
-      (item) => coerceMediaSourceLink(item || {})
-    )
-  };
-}
-async function probePeer(base) {
-  for (const prefix of ["/api/v1", "/api"]) {
-    const response = await httpRequestRaw(base + prefix + "/info", {
-      timeoutMs: 5e3,
-      maxRedirects: 0,
-      maxBytes: 65536
-    });
-    if (response.status === 404 && prefix === "/api/v1") continue;
-    if (response.status !== 200) throw new Error("LAN_INFO_FAILED");
-    const info = JSON.parse(response.buffer.toString("utf8"));
-    if (!info || !info.deviceName && info.app !== "AtrisStream") throw new Error("LAN_INFO_FAILED");
-    return { endpoint: base + prefix, info };
-  }
-  throw new Error("LAN_INFO_FAILED");
-}
-async function peerPost(url, payload, syncToken) {
-  const response = await httpRequestRaw(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    syncToken,
-    maxRedirects: 0,
-    maxBytes: 8 * 1024 * 1024
-  });
-  if (response.status === 401) throw new Error(syncToken ? "LAN_TOKEN" : "LAN_PIN");
-  if (response.status !== 200) throw new Error("LAN_HTTP_" + response.status);
-  return JSON.parse(response.buffer.toString("utf8"));
-}
-var LanSyncManager = class {
-  constructor(storage) {
-    this.storage = storage;
-  }
-  server = null;
-  port = 0;
-  async startServer(preferredPort = 8787) {
-    if (!this.server) {
-      this.server = http2.createServer((req, res) => {
-        this.handleHttp(req, res).catch(() => {
-          if (!res.headersSent) {
-            res.writeHead(500, { "Content-Type": "application/json" });
-          }
-          res.end(
-            JSON.stringify({
-              error: "LAN_REQUEST_FAILED"
-            })
-          );
-        });
-      });
-      const listenPort = (p) => new Promise((resolve, reject) => {
-        const srv = this.server;
-        const onErr = (e) => reject(e);
-        srv.once("error", onErr);
-        srv.listen(p, "0.0.0.0", () => {
-          srv.removeListener("error", onErr);
-          const addr = srv.address();
-          resolve(addr && typeof addr === "object" ? addr.port : p);
-        });
-      });
-      try {
-        this.port = await listenPort(preferredPort);
-      } catch {
-        try {
-          this.port = await listenPort(0);
-        } catch (err) {
-          this.server = null;
-          throw err;
-        }
-      }
-    }
-    return this.getServerInfo();
-  }
-  async stopServer() {
-    if (!this.server) return;
-    await new Promise((resolve) => {
-      this.server.close(() => resolve());
-    });
-    this.server = null;
-    this.port = 0;
-  }
-  getServerInfo() {
-    const hosts = listLocalIpv4Addresses();
-    return {
-      running: Boolean(this.server && this.port > 0),
-      deviceName: os2.hostname() || "AtrisStream webOS TV",
-      host: hosts[0] || "127.0.0.1",
-      hosts,
-      port: this.port || 8787,
-      pin: this.storage.getSyncPin(),
-      version: APP_VERSION
-    };
-  }
-  regeneratePin() {
-    this.storage.regenerateSyncPin();
-    return this.getServerInfo();
-  }
-  buildLocalPayload() {
-    return {
-      sources: this.storage.getAllSources(),
-      watchProgress: this.storage.getAllWatchProgress(),
-      watchlist: this.storage.getWatchlist(),
-      repositories: this.storage.getRepositories().map((r) => r.repository),
-      canonicalMedia: this.storage.getCanonicalMedia(),
-      mediaSourceLinks: this.storage.getMediaSourceLinks().map((link) => {
-        var _a;
-        return { ...link, sourceTitle: (_a = link.sourceTitle) != null ? _a : "" };
-      })
-    };
-  }
-  async pairWithDevice(host, port, pin) {
-    const base = `http://${host.trim()}:${port}`;
-    const { endpoint, info } = await probePeer(base);
-    const pairResp = await peerPost(endpoint + "/pair", {
-      pin: pin.trim(),
-      deviceName: os2.hostname() || "AtrisStream webOS TV"
-    });
-    if (typeof pairResp.token !== "string" || !pairResp.token) throw new Error("LAN_TOKEN");
-    const device = {
-      id: `${host.trim()}:${port}`,
-      name: pairResp.deviceName || info.deviceName || host.trim(),
-      host: host.trim(),
-      port,
-      token: pairResp.token,
-      lastSyncedAt: null,
-      platform: info.platform || null
-    };
-    this.storage.upsertPairedDevice(device);
-    return device;
-  }
-  async syncWithDevice(deviceId) {
-    const dev = this.storage.getPairedDevices().find((d) => d.id === deviceId);
-    if (!dev) {
-      throw new Error(`Paired device not found: ${deviceId}`);
-    }
-    const base = `http://${dev.host}:${dev.port}`;
-    const { endpoint } = await probePeer(base);
-    const parsed = parseSyncPayload(await peerPost(endpoint + "/sync", this.buildLocalPayload(), dev.token));
-    const summary = this.storage.mergeIncomingSync({
-      sources: parsed.sources,
-      watchProgress: parsed.watchProgress,
-      watchlist: parsed.watchlist,
-      repositories: parsed.repositories || [],
-      canonicalMedia: parsed.canonicalMedia || [],
-      mediaSourceLinks: parsed.mediaSourceLinks || []
-    });
-    this.storage.upsertPairedDevice({
-      ...dev,
-      lastSyncedAt: Date.now()
-    });
-    return summary;
-  }
-  async syncAllPairedDevices() {
-    const devices = this.storage.getPairedDevices();
-    const outcomes = [];
-    for (let i = 0; i < devices.length; i += 1) {
-      const d = devices[i];
-      try {
-        const summary = await this.syncWithDevice(d.id);
-        outcomes.push({
-          deviceId: d.id,
-          deviceName: d.name,
-          ok: true,
-          summary,
-          error: null
-        });
-      } catch (err) {
-        outcomes.push({
-          deviceId: d.id,
-          deviceName: d.name,
-          ok: false,
-          summary: null,
-          error: err instanceof Error ? err.message : String(err)
-        });
-      }
-    }
-    return outcomes;
-  }
-  async handleHttp(req, res) {
-    const method = (req.method || "GET").toUpperCase();
-    const pathName = (req.url || "/").split("?")[0].replace(/^\/api\/v1\//, "/api/");
-    if (method === "GET" && pathName === "/api/info") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(
-        JSON.stringify({
-          app: "AtrisStream",
-          version: APP_VERSION,
-          deviceName: os2.hostname() || "AtrisStream webOS TV",
-          platform: "webos",
-          port: this.port,
-          protocol: 1,
-          revision: "r2",
-          pairRequired: true
-        })
-      );
-      return;
-    }
-    const bodyStr = await new Promise((resolve, reject) => {
-      const chunks = [];
-      let total = 0;
-      req.on("data", (chunk) => {
-        total += chunk.length;
-        if (total > 8 * 1024 * 1024) {
-          reject(new Error("Payload too large"));
-          return;
-        }
-        chunks.push(chunk);
-      });
-      req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-      req.on("error", reject);
-    });
-    if (method === "POST" && pathName === "/api/pair") {
-      const parsed = JSON.parse(bodyStr || "{}");
-      if (typeof (parsed == null ? void 0 : parsed.pin) !== "string" || parsed.pin.trim() !== this.storage.getSyncPin()) {
-        res.writeHead(401, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "Invalid PIN" }));
-        return;
-      }
-      const token = this.storage.issueSyncToken();
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(
-        JSON.stringify({
-          token,
-          platform: "webos",
-          deviceName: os2.hostname() || "AtrisStream webOS TV"
-        })
-      );
-      return;
-    }
-    if (method === "POST" && pathName === "/api/sync") {
-      const tokenHeader = req.headers["x-atris-token"];
-      const token = Array.isArray(tokenHeader) ? tokenHeader[0] : tokenHeader;
-      if (!this.storage.isAuthorizedSyncToken(token)) {
-        res.writeHead(401, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "Unauthorized" }));
-        return;
-      }
-      let parsed;
-      try {
-        parsed = parseSyncPayload(JSON.parse(bodyStr || "{}"));
-      } catch (err) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(
-          JSON.stringify({
-            error: err instanceof Error ? err.message : "Invalid sync payload"
-          })
-        );
-        return;
-      }
-      this.storage.mergeIncomingSync({
-        sources: parsed.sources,
-        watchProgress: parsed.watchProgress,
-        watchlist: parsed.watchlist,
-        repositories: parsed.repositories || [],
-        canonicalMedia: parsed.canonicalMedia || [],
-        mediaSourceLinks: parsed.mediaSourceLinks || []
-      });
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(this.buildLocalPayload()));
-      return;
-    }
-    res.writeHead(404, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: "Not found" }));
-  }
-};
 
 // service-src/semver.ts
 function compareSemver(aRaw, bRaw) {
@@ -1145,6 +715,9 @@ async function download(url, maxBytes) {
     }
   }
 }
+
+// service-src/version.ts
+var APP_VERSION = require_package().version;
 
 // service-src/sourceEngine.ts
 var crypto = __toESM(require("crypto"), 1);
@@ -1564,11 +1137,44 @@ function parseM3uEntries(sourceId, content) {
   }
   return out;
 }
+function pluginExecutor() {
+  const cache = /* @__PURE__ */ new Map();
+  return ({ source, method, args }) => {
+    const raw = source.rawConfig || "";
+    if (!raw.trim()) throw new Error("Empty plugin configuration");
+    const url = source.manifestUrl || source.baseUrl;
+    const key = JSON.stringify([source.version, url, sha256Hex(raw)]);
+    let entry = cache.get(source.id);
+    if (!entry || entry.key !== key) {
+      entry = { key, runner: new JsPluginRunner(raw, url, source.id) };
+      if (cache.size >= 12) cache.delete(cache.keys().next().value);
+      cache.set(source.id, entry);
+    }
+    if (method === "presets") return entry.runner.browsePresets;
+    return Reflect.apply(entry.runner[method], entry.runner, args);
+  };
+}
+function startPluginWorker() {
+  const { parentPort } = require("worker_threads");
+  const execute = pluginExecutor();
+  parentPort.on("message", ({ id, job }) => {
+    try {
+      parentPort.postMessage({ id, value: execute(job) });
+    } catch (err) {
+      parentPort.postMessage({ id, error: err instanceof Error ? err.message : "Plugin failed" });
+    }
+  });
+}
 var SourceEngine = class {
   constructor(storage) {
     this.storage = storage;
   }
-  pluginCache = /* @__PURE__ */ new Map();
+  plugins = new PluginPool();
+  local = pluginExecutor();
+  async invoke(source, method, ...args) {
+    const job = { source, method, args };
+    return await this.plugins.run(job, () => this.local(job));
+  }
   parseRepoIndex(content, official = false) {
     let parsed;
     try {
@@ -1740,7 +1346,6 @@ var SourceEngine = class {
       };
     }
     this.storage.upsertSource(source);
-    this.pluginCache.delete(source.id);
     this.storage.savePreferences({ lastPastedSourceUrl: trimmed });
     return this.storage.getAllSources();
   }
@@ -1816,7 +1421,6 @@ var SourceEngine = class {
       status: "sample",
       playbackMode: "hls"
     });
-    this.pluginCache.delete("open_cinema_demo");
     return this.storage.getAllSources();
   }
   // Make the first snapshot local. The UI refreshes this record in the background
@@ -1942,7 +1546,6 @@ var SourceEngine = class {
       playbackMode: entry.playbackMode || null
     };
     this.storage.upsertSource(source);
-    this.pluginCache.delete(source.id);
     return source;
   }
   async updateAllSourcesFromRepo(repoUrl) {
@@ -1954,20 +1557,6 @@ var SourceEngine = class {
       }
     }
     return updated;
-  }
-  getJsRunner(source) {
-    const raw = source.rawConfig || "";
-    if (!raw.trim()) {
-      throw new Error(`Source '${source.id}' has empty script configuration`);
-    }
-    const key = `${source.version}:${sha256Hex(raw)}`;
-    const cached = this.pluginCache.get(source.id);
-    if (cached && cached.key === key) {
-      return cached.runner;
-    }
-    const runner = new JsPluginRunner(raw, source.manifestUrl || source.baseUrl, source.id);
-    this.pluginCache.set(source.id, { key, runner });
-    return runner;
   }
   async testSource(sourceId) {
     const start = Date.now();
@@ -2018,15 +1607,16 @@ var SourceEngine = class {
       return sections.slice(0, 12);
     }
     if (target.driverType === "JS_PLUGIN") {
-      return this.getJsRunner(target).getHome();
+      return this.invoke(target, "getHome");
     }
     return [];
   }
-  getBrowsePresets(sourceId, mediaType) {
+  async getBrowsePresets(sourceId, mediaType) {
     const target = this.storage.getSourceById(sourceId);
     if (!target || target.driverType !== "JS_PLUGIN") return [];
-    const runner = this.getJsRunner(target);
-    return runner.browsePresets.filter(
+    const job = { source: target, method: "presets", args: [] };
+    const presets = await this.plugins.run(job, () => this.local(job));
+    return presets.filter(
       (p) => !p.mediaTypes || p.mediaTypes.length === 0 || p.mediaTypes.indexOf(mediaType) >= 0
     );
   }
@@ -2054,22 +1644,20 @@ var SourceEngine = class {
       };
     }
     if (target.driverType === "JS_PLUGIN") {
-      return this.getJsRunner(target).browse(mediaType, page, filter);
+      return this.invoke(target, "browse", mediaType, page, filter);
     }
     return { items: [], page, hasNextPage: false };
   }
   async searchMedia(query, page, sourceId) {
     const targets = sourceId ? this.storage.getAllSources().filter((s) => s.id === sourceId) : this.storage.getEnabledSources();
     const qLower = (query || "").trim().toLowerCase();
-    const results = [];
-    for (let i = 0; i < targets.length; i += 1) {
-      const src = targets[i];
+    const results = await Promise.all(targets.map(async (src) => {
       try {
         if (src.driverType === "M3U_PLAYLIST") {
           const entries = parseM3uEntries(src.id, src.rawConfig || "").filter(
             (e) => e.title.toLowerCase().indexOf(qLower) >= 0 || e.group.toLowerCase().indexOf(qLower) >= 0
           );
-          results.push({
+          return {
             sourceId: src.id,
             sourceName: src.name,
             result: {
@@ -2084,19 +1672,20 @@ var SourceEngine = class {
               page,
               hasNextPage: false
             }
-          });
+          };
         } else if (src.driverType === "JS_PLUGIN") {
-          const res = this.getJsRunner(src).search(query, page);
-          results.push({
+          const res = await this.invoke(src, "search", query, page);
+          return {
             sourceId: src.id,
             sourceName: src.name,
             result: res
-          });
+          };
         }
       } catch {
       }
-    }
-    return results;
+      return null;
+    }));
+    return results.filter((item) => item !== null);
   }
   async getDetails(sourceId, mediaId, mediaType) {
     const src = this.storage.getSourceById(sourceId);
@@ -2118,11 +1707,10 @@ var SourceEngine = class {
       };
     }
     if (src.driverType === "JS_PLUGIN") {
-      const runner = this.getJsRunner(src);
-      const details = runner.getDetails(mediaId, mediaType);
+      const details = await this.invoke(src, "getDetails", mediaId, mediaType);
       if ((details.type === "TV" || details.type === "ANIME") && details.seasons.length === 0) {
         try {
-          const eps = runner.getEpisodes(details.id, 1);
+          const eps = await this.invoke(src, "getEpisodes", details.id, 1);
           if (eps.length > 0) {
             details.seasons = [
               {
@@ -2144,7 +1732,7 @@ var SourceEngine = class {
     const src = this.storage.getSourceById(sourceId);
     if (!src) throw new Error(`Source not found: ${sourceId}`);
     if (src.driverType === "JS_PLUGIN") {
-      return this.getJsRunner(src).getEpisodes(mediaId, season);
+      return this.invoke(src, "getEpisodes", mediaId, season);
     }
     return [];
   }
@@ -2168,7 +1756,7 @@ var SourceEngine = class {
       };
     }
     if (src.driverType === "JS_PLUGIN") {
-      return this.getJsRunner(src).getStreams(mediaId, mediaType, season, episode);
+      return this.invoke(src, "getStreams", mediaId, mediaType, season, episode);
     }
     return { streams: [], subtitles: [] };
   }
@@ -2244,6 +1832,514 @@ var SourceEngine = class {
   }
 };
 
+// service-src/activity.ts
+function sessionActivity(manager) {
+  let timer;
+  let active;
+  let pending = false;
+  function release() {
+    clearTimeout(timer);
+    timer = void 0;
+    if (active && manager) {
+      const previous = active;
+      active = void 0;
+      try {
+        manager.complete(previous, () => {
+        });
+      } catch {
+        console.warn("[webOS] ACTIVITY_COMPLETE_FAILED");
+      }
+    }
+  }
+  return (enabled) => {
+    if (!enabled) return release();
+    if (!manager) return;
+    clearTimeout(timer);
+    timer = setTimeout(release, 45e3);
+    if (active || pending) return;
+    pending = true;
+    try {
+      manager.create("atrisStreamSession", (activity) => {
+        pending = false;
+        active = activity;
+        if (!timer) release();
+      });
+    } catch {
+      pending = false;
+      console.warn("[webOS] ACTIVITY_CREATE_FAILED");
+    }
+  };
+}
+
+// service-src/index.ts
+var http4 = __toESM(require("http"), 1);
+
+// service-src/animeSchedule.ts
+var ANILIST_GRAPHQL_URL = "https://graphql.anilist.co";
+function stripHtmlTags(raw) {
+  if (!raw) return null;
+  return raw.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() || null;
+}
+function mapMediaNode(node, storage, overrideAiringAt, overrideAiringEp) {
+  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n;
+  const english = ((_a = node.title) == null ? void 0 : _a.english) || null;
+  const romaji = ((_b = node.title) == null ? void 0 : _b.romaji) || null;
+  const native = ((_c = node.title) == null ? void 0 : _c.native) || null;
+  const title = english || romaji || ((_d = node.title) == null ? void 0 : _d.userPreferred) || native || `AniList #${node.id}`;
+  const altSet = /* @__PURE__ */ new Set();
+  if (english) altSet.add(english);
+  if (romaji) altSet.add(romaji);
+  if (native) altSet.add(native);
+  (node.synonyms || []).forEach((s) => {
+    if (s && s.trim()) altSet.add(s.trim());
+  });
+  const watchlist = storage.getWatchlist();
+  const linked = watchlist.find(
+    (w) => {
+      var _a2, _b2;
+      return ((_a2 = w.externalIds) == null ? void 0 : _a2.anilistId) === node.id || node.idMal && ((_b2 = w.externalIds) == null ? void 0 : _b2.malId) === node.idMal || w.title.toLowerCase() === title.toLowerCase();
+    }
+  );
+  return {
+    id: `anilist:${node.id}`,
+    title,
+    englishTitle: english,
+    romajiTitle: romaji,
+    nativeTitle: native,
+    altTitles: Array.from(altSet),
+    posterUrl: ((_e = node.coverImage) == null ? void 0 : _e.extraLarge) || ((_f = node.coverImage) == null ? void 0 : _f.large) || null,
+    bannerUrl: node.bannerImage || null,
+    format: node.format || null,
+    season: node.season || null,
+    seasonYear: (_g = node.seasonYear) != null ? _g : null,
+    episodes: (_h = node.episodes) != null ? _h : null,
+    nextAiringEpisode: (_j = overrideAiringEp != null ? overrideAiringEp : (_i = node.nextAiringEpisode) == null ? void 0 : _i.episode) != null ? _j : null,
+    nextAiringAt: overrideAiringAt != null ? overrideAiringAt * 1e3 : ((_k = node.nextAiringEpisode) == null ? void 0 : _k.airingAt) != null ? node.nextAiringEpisode.airingAt * 1e3 : null,
+    rating: node.averageScore != null ? Math.round(node.averageScore / 10 * 10) / 10 : null,
+    popularity: (_l = node.popularity) != null ? _l : null,
+    studios: (((_m = node.studios) == null ? void 0 : _m.nodes) || []).map((s) => (s.name || "").trim()).filter(Boolean),
+    genres: Array.isArray(node.genres) ? node.genres : [],
+    description: stripHtmlTags(node.description),
+    externalIds: {
+      anilistId: node.id,
+      malId: (_n = node.idMal) != null ? _n : null
+    },
+    providerSource: "anilist",
+    isInWatchlist: Boolean(linked),
+    linkedSourceId: (linked == null ? void 0 : linked.sourceId) || null,
+    linkedMediaId: (linked == null ? void 0 : linked.mediaId) || null
+  };
+}
+async function fetchSeasonalAnime(storage, season, year) {
+  var _a, _b;
+  const query = `
+    query ($season: MediaSeason, $seasonYear: Int) {
+      Page(page: 1, perPage: 40) {
+        media(season: $season, seasonYear: $seasonYear, type: ANIME, sort: POPULARITY_DESC, isAdult: false) {
+          id idMal format season seasonYear episodes averageScore popularity description genres synonyms
+          title { romaji english native userPreferred }
+          coverImage { large extraLarge }
+          bannerImage
+          studios(isMain: true) { nodes { name } }
+          nextAiringEpisode { episode airingAt }
+        }
+      }
+    }
+  `;
+  const raw = await httpPostText(
+    ANILIST_GRAPHQL_URL,
+    JSON.stringify({ query, variables: { season, seasonYear: year } }),
+    "application/json",
+    { Accept: "application/json" }
+  );
+  const parsed = JSON.parse(raw);
+  const nodes = ((_b = (_a = parsed.data) == null ? void 0 : _a.Page) == null ? void 0 : _b.media) || [];
+  return {
+    items: nodes.map((n) => mapMediaNode(n, storage)),
+    season,
+    seasonYear: year,
+    providerUsed: "anilist",
+    cachedAt: Date.now()
+  };
+}
+async function fetchWeeklyAnimeSchedule(storage) {
+  var _a, _b;
+  const nowSec = Math.floor(Date.now() / 1e3);
+  const startSec = nowSec - 12 * 3600;
+  const endSec = nowSec + 7 * 24 * 3600;
+  const query = `
+    query ($start: Int, $end: Int) {
+      Page(page: 1, perPage: 50) {
+        airingSchedules(airingAt_greater: $start, airingAt_lesser: $end, sort: TIME) {
+          airingAt
+          episode
+          media {
+            id idMal format season seasonYear episodes averageScore popularity description genres synonyms isAdult
+            title { romaji english native userPreferred }
+            coverImage { large extraLarge }
+            bannerImage
+            studios(isMain: true) { nodes { name } }
+          }
+        }
+      }
+    }
+  `;
+  const raw = await httpPostText(
+    ANILIST_GRAPHQL_URL,
+    JSON.stringify({ query, variables: { start: startSec, end: endSec } }),
+    "application/json",
+    { Accept: "application/json" }
+  );
+  const parsed = JSON.parse(raw);
+  const schedules = ((_b = (_a = parsed.data) == null ? void 0 : _a.Page) == null ? void 0 : _b.airingSchedules) || [];
+  const items = [];
+  for (let i = 0; i < schedules.length; i += 1) {
+    const s = schedules[i];
+    if (!s.media || s.media.isAdult) continue;
+    items.push(mapMediaNode(s.media, storage, s.airingAt, s.episode));
+  }
+  return {
+    items,
+    season: null,
+    seasonYear: null,
+    providerUsed: "anilist",
+    cachedAt: Date.now()
+  };
+}
+
+// service-src/lanSync.ts
+var http2 = __toESM(require("http"), 1);
+var os2 = __toESM(require("os"), 1);
+function listLocalIpv4Addresses() {
+  let ifaces;
+  try {
+    ifaces = os2.networkInterfaces();
+  } catch {
+    return [];
+  }
+  const out = [];
+  const names = Object.keys(ifaces);
+  for (let i = 0; i < names.length; i += 1) {
+    const entries = ifaces[names[i]] || [];
+    for (let j = 0; j < entries.length; j += 1) {
+      const info = entries[j];
+      if (!info.internal && info.family === "IPv4") {
+        out.push(info.address);
+      }
+    }
+  }
+  return out;
+}
+function coerceCanonicalMedia(raw) {
+  const ext = raw.externalIds && typeof raw.externalIds === "object" ? raw.externalIds : {};
+  return {
+    canonicalId: String(raw.canonicalId || ""),
+    mediaType: String(raw.mediaType || raw.type || "MOVIE").toUpperCase(),
+    primaryTitle: String(raw.primaryTitle || raw.title || ""),
+    posterUrl: typeof raw.posterUrl === "string" ? raw.posterUrl : null,
+    year: typeof raw.year === "number" ? raw.year : null,
+    anilistId: typeof raw.anilistId === "number" ? raw.anilistId : typeof ext.anilistId === "number" ? ext.anilistId : null,
+    malId: typeof raw.malId === "number" ? raw.malId : typeof ext.malId === "number" ? ext.malId : null,
+    tmdbId: typeof raw.tmdbId === "number" ? raw.tmdbId : typeof ext.tmdbId === "number" ? ext.tmdbId : null,
+    imdbId: typeof raw.imdbId === "string" ? raw.imdbId : typeof ext.imdbId === "string" ? ext.imdbId : null,
+    livechartId: typeof raw.livechartId === "number" ? raw.livechartId : typeof ext.livechartId === "number" ? ext.livechartId : null,
+    preferredSourceId: typeof raw.preferredSourceId === "string" ? raw.preferredSourceId : null,
+    preferredMediaId: typeof raw.preferredMediaId === "string" ? raw.preferredMediaId : null,
+    updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : typeof raw.createdAt === "number" ? raw.createdAt : 0
+  };
+}
+function coerceMediaSourceLink(raw) {
+  return {
+    sourceId: String(raw.sourceId || ""),
+    mediaId: String(raw.mediaId || ""),
+    canonicalId: String(raw.canonicalId || ""),
+    mediaType: String(raw.mediaType || raw.type || "MOVIE").toUpperCase(),
+    sourceTitle: typeof raw.sourceTitle === "string" ? raw.sourceTitle : typeof raw.title === "string" ? raw.title : null,
+    matchKind: typeof raw.matchKind === "string" ? raw.matchKind : "manual",
+    episodeOffset: typeof raw.episodeOffset === "number" ? raw.episodeOffset : 0,
+    linkedAt: typeof raw.linkedAt === "number" ? raw.linkedAt : 0
+  };
+}
+function parseSyncPayload(raw) {
+  const canonicalRaw = Array.isArray(raw.canonicalMedia) ? raw.canonicalMedia : [];
+  const linkRaw = Array.isArray(raw.mediaSourceLinks) ? raw.mediaSourceLinks : [];
+  return {
+    sources: Array.isArray(raw.sources) ? raw.sources : [],
+    watchProgress: Array.isArray(raw.watchProgress) ? raw.watchProgress : [],
+    watchlist: Array.isArray(raw.watchlist) ? raw.watchlist : [],
+    repositories: Array.isArray(raw.repositories) ? raw.repositories : [],
+    canonicalMedia: canonicalRaw.map(
+      (item) => coerceCanonicalMedia(item || {})
+    ),
+    mediaSourceLinks: linkRaw.map(
+      (item) => coerceMediaSourceLink(item || {})
+    )
+  };
+}
+async function probePeer(base) {
+  for (const prefix of ["/api/v1", "/api"]) {
+    const response = await httpRequestRaw(base + prefix + "/info", {
+      timeoutMs: 5e3,
+      maxRedirects: 0,
+      maxBytes: 65536
+    });
+    if (response.status === 404 && prefix === "/api/v1") continue;
+    if (response.status !== 200) throw new Error("LAN_INFO_FAILED");
+    const info = JSON.parse(response.buffer.toString("utf8"));
+    if (!info || !info.deviceName && info.app !== "AtrisStream") throw new Error("LAN_INFO_FAILED");
+    return { endpoint: base + prefix, info };
+  }
+  throw new Error("LAN_INFO_FAILED");
+}
+async function peerPost(url, payload, syncToken) {
+  const response = await httpRequestRaw(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    syncToken,
+    maxRedirects: 0,
+    maxBytes: 8 * 1024 * 1024
+  });
+  if (response.status === 401) throw new Error(syncToken ? "LAN_TOKEN" : "LAN_PIN");
+  if (response.status !== 200) throw new Error("LAN_HTTP_" + response.status);
+  return JSON.parse(response.buffer.toString("utf8"));
+}
+var LanSyncManager = class {
+  constructor(storage) {
+    this.storage = storage;
+  }
+  server = null;
+  port = 0;
+  async startServer(preferredPort = 8787) {
+    if (!this.server) {
+      this.server = http2.createServer((req, res) => {
+        this.handleHttp(req, res).catch(() => {
+          if (!res.headersSent) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+          }
+          res.end(
+            JSON.stringify({
+              error: "LAN_REQUEST_FAILED"
+            })
+          );
+        });
+      });
+      const listenPort = (p) => new Promise((resolve, reject) => {
+        const srv = this.server;
+        const onErr = (e) => reject(e);
+        srv.once("error", onErr);
+        srv.listen(p, "0.0.0.0", () => {
+          srv.removeListener("error", onErr);
+          const addr = srv.address();
+          resolve(addr && typeof addr === "object" ? addr.port : p);
+        });
+      });
+      try {
+        this.port = await listenPort(preferredPort);
+      } catch {
+        try {
+          this.port = await listenPort(0);
+        } catch (err) {
+          this.server = null;
+          throw err;
+        }
+      }
+    }
+    return this.getServerInfo();
+  }
+  async stopServer() {
+    if (!this.server) return;
+    await new Promise((resolve) => {
+      this.server.close(() => resolve());
+    });
+    this.server = null;
+    this.port = 0;
+  }
+  getServerInfo() {
+    const hosts = listLocalIpv4Addresses();
+    return {
+      running: Boolean(this.server && this.port > 0),
+      deviceName: os2.hostname() || "AtrisStream webOS TV",
+      host: hosts[0] || "127.0.0.1",
+      hosts,
+      port: this.port || 8787,
+      pin: this.storage.getSyncPin(),
+      version: APP_VERSION
+    };
+  }
+  regeneratePin() {
+    this.storage.regenerateSyncPin();
+    return this.getServerInfo();
+  }
+  buildLocalPayload() {
+    return {
+      sources: this.storage.getAllSources(),
+      watchProgress: this.storage.getAllWatchProgress(),
+      watchlist: this.storage.getWatchlist(),
+      repositories: this.storage.getRepositories().map((r) => r.repository),
+      canonicalMedia: this.storage.getCanonicalMedia(),
+      mediaSourceLinks: this.storage.getMediaSourceLinks().map((link) => {
+        var _a;
+        return { ...link, sourceTitle: (_a = link.sourceTitle) != null ? _a : "" };
+      })
+    };
+  }
+  async pairWithDevice(host, port, pin) {
+    const base = `http://${host.trim()}:${port}`;
+    const { endpoint, info } = await probePeer(base);
+    const pairResp = await peerPost(endpoint + "/pair", {
+      pin: pin.trim(),
+      deviceName: os2.hostname() || "AtrisStream webOS TV"
+    });
+    if (typeof pairResp.token !== "string" || !pairResp.token) throw new Error("LAN_TOKEN");
+    const device = {
+      id: `${host.trim()}:${port}`,
+      name: pairResp.deviceName || info.deviceName || host.trim(),
+      host: host.trim(),
+      port,
+      token: pairResp.token,
+      lastSyncedAt: null,
+      platform: info.platform || null
+    };
+    this.storage.upsertPairedDevice(device);
+    return device;
+  }
+  async syncWithDevice(deviceId) {
+    const dev = this.storage.getPairedDevices().find((d) => d.id === deviceId);
+    if (!dev) {
+      throw new Error(`Paired device not found: ${deviceId}`);
+    }
+    const base = `http://${dev.host}:${dev.port}`;
+    const { endpoint } = await probePeer(base);
+    const parsed = parseSyncPayload(await peerPost(endpoint + "/sync", this.buildLocalPayload(), dev.token));
+    const summary = this.storage.mergeIncomingSync({
+      sources: parsed.sources,
+      watchProgress: parsed.watchProgress,
+      watchlist: parsed.watchlist,
+      repositories: parsed.repositories || [],
+      canonicalMedia: parsed.canonicalMedia || [],
+      mediaSourceLinks: parsed.mediaSourceLinks || []
+    });
+    this.storage.upsertPairedDevice({
+      ...dev,
+      lastSyncedAt: Date.now()
+    });
+    return summary;
+  }
+  async syncAllPairedDevices() {
+    const devices = this.storage.getPairedDevices();
+    const outcomes = [];
+    for (let i = 0; i < devices.length; i += 1) {
+      const d = devices[i];
+      try {
+        const summary = await this.syncWithDevice(d.id);
+        outcomes.push({
+          deviceId: d.id,
+          deviceName: d.name,
+          ok: true,
+          summary,
+          error: null
+        });
+      } catch (err) {
+        outcomes.push({
+          deviceId: d.id,
+          deviceName: d.name,
+          ok: false,
+          summary: null,
+          error: err instanceof Error ? err.message : String(err)
+        });
+      }
+    }
+    return outcomes;
+  }
+  async handleHttp(req, res) {
+    const method = (req.method || "GET").toUpperCase();
+    const pathName = (req.url || "/").split("?")[0].replace(/^\/api\/v1\//, "/api/");
+    if (method === "GET" && pathName === "/api/info") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          app: "AtrisStream",
+          version: APP_VERSION,
+          deviceName: os2.hostname() || "AtrisStream webOS TV",
+          platform: "webos",
+          port: this.port,
+          protocol: 1,
+          revision: "r3",
+          pairRequired: true
+        })
+      );
+      return;
+    }
+    const bodyStr = await new Promise((resolve, reject) => {
+      const chunks = [];
+      let total = 0;
+      req.on("data", (chunk) => {
+        total += chunk.length;
+        if (total > 8 * 1024 * 1024) {
+          reject(new Error("Payload too large"));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+      req.on("error", reject);
+    });
+    if (method === "POST" && pathName === "/api/pair") {
+      const parsed = JSON.parse(bodyStr || "{}");
+      if (typeof (parsed == null ? void 0 : parsed.pin) !== "string" || parsed.pin.trim() !== this.storage.getSyncPin()) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Invalid PIN" }));
+        return;
+      }
+      const token = this.storage.issueSyncToken();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          token,
+          platform: "webos",
+          deviceName: os2.hostname() || "AtrisStream webOS TV"
+        })
+      );
+      return;
+    }
+    if (method === "POST" && pathName === "/api/sync") {
+      const tokenHeader = req.headers["x-atris-token"];
+      const token = Array.isArray(tokenHeader) ? tokenHeader[0] : tokenHeader;
+      if (!this.storage.isAuthorizedSyncToken(token)) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+      let parsed;
+      try {
+        parsed = parseSyncPayload(JSON.parse(bodyStr || "{}"));
+      } catch (err) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: err instanceof Error ? err.message : "Invalid sync payload"
+          })
+        );
+        return;
+      }
+      this.storage.mergeIncomingSync({
+        sources: parsed.sources,
+        watchProgress: parsed.watchProgress,
+        watchlist: parsed.watchlist,
+        repositories: parsed.repositories || [],
+        canonicalMedia: parsed.canonicalMedia || [],
+        mediaSourceLinks: parsed.mediaSourceLinks || []
+      });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(this.buildLocalPayload()));
+      return;
+    }
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: "Not found" }));
+  }
+};
+
 // service-src/storage.ts
 var fs2 = __toESM(require("fs"), 1);
 var os3 = __toESM(require("os"), 1);
@@ -2296,6 +2392,9 @@ function deriveCanonicalId(mediaType, title, ext, fallbackSourceId, fallbackMedi
 var ServiceStorage = class {
   filePath;
   state;
+  get checkpointPath() {
+    return this.filePath + ".progress";
+  }
   constructor(dataDir) {
     const dir = dataDir || resolveDefaultDataDir();
     fs2.mkdirSync(dir, { recursive: true });
@@ -2329,9 +2428,16 @@ var ServiceStorage = class {
       }
       const raw = fs2.readFileSync(this.filePath, "utf8");
       const parsed = JSON.parse(raw);
+      if (parsed.revision && fs2.existsSync(this.checkpointPath)) {
+        const delta = JSON.parse(fs2.readFileSync(this.checkpointPath, "utf8"));
+        if (delta.revision === parsed.revision && Array.isArray(delta.watchProgress)) {
+          parsed.watchProgress = delta.watchProgress;
+        }
+      }
       const base = this.createEmptyState();
       return {
         version: 1,
+        revision: parsed.revision,
         sources: Array.isArray(parsed.sources) ? parsed.sources : [],
         repositories: Array.isArray(parsed.repositories) ? parsed.repositories : [],
         watchProgress: Array.isArray(parsed.watchProgress) ? parsed.watchProgress : [],
@@ -2355,11 +2461,21 @@ var ServiceStorage = class {
       throw new Error("STORAGE_UNAVAILABLE");
     }
   }
-  flush() {
-    const tmpPath = `${this.filePath}.${process.pid}.tmp`;
+  flush(checkpoint = false) {
+    const small = checkpoint && !!this.state.revision;
+    const destination = small ? this.checkpointPath : this.filePath;
+    const tmpPath = `${destination}.${process.pid}.tmp`;
     try {
-      fs2.writeFileSync(tmpPath, JSON.stringify(this.state), "utf8");
-      fs2.renameSync(tmpPath, this.filePath);
+      if (!small) this.state.revision = crypto2.randomBytes(12).toString("hex");
+      const data = small ? { revision: this.state.revision, watchProgress: this.state.watchProgress } : this.state;
+      fs2.writeFileSync(tmpPath, JSON.stringify(data), "utf8");
+      fs2.renameSync(tmpPath, destination);
+      if (!small && fs2.existsSync(this.checkpointPath)) {
+        try {
+          fs2.unlinkSync(this.checkpointPath);
+        } catch {
+        }
+      }
     } catch {
       this.state = this.loadFromDisk();
       throw new Error("STORAGE_UNAVAILABLE");
@@ -2474,7 +2590,7 @@ var ServiceStorage = class {
       (p) => p.sourceId === sourceId && p.mediaId === mediaId
     );
   }
-  upsertWatchProgress(progress) {
+  upsertWatchProgress(progress, checkpoint = false) {
     var _a;
     const key = watchProgressKey(progress);
     const idx = this.state.watchProgress.findIndex((p) => watchProgressKey(p) === key);
@@ -2500,7 +2616,7 @@ var ServiceStorage = class {
       this.state.watchProgress.sort((a, b) => b.updatedAt - a.updatedAt);
       this.state.watchProgress = this.state.watchProgress.slice(0, 600);
     }
-    this.flush();
+    this.flush(checkpoint && !progress.isCompleted);
   }
   markWatchProgressCompleted(sourceId, mediaId, seasonNumber, episodeNumber) {
     const existing = this.state.watchProgress.find(
@@ -3441,6 +3557,7 @@ var ServiceRuntime = class {
     await Promise.all([this.proxy.ensureStarted(), this.ensureLan()]);
   }
   async shutdown() {
+    await this.sourceEngine.plugins.close();
     await this.proxy.stop();
     await this.lanSync.stopServer();
   }
@@ -3456,6 +3573,22 @@ var ServiceRuntime = class {
           syncServer: this.lanSync.getServerInfo()
         };
       // Sources & Repositories
+      case "getLibrarySnapshot": {
+        this.sourceEngine.prepareDefaultRepository();
+        const sources = this.storage.getAllSources().map(({ rawConfig, ...metadata }) => metadata);
+        return {
+          sources,
+          prefs: this.storage.getPreferences(),
+          repos: this.sourceEngine.getSourceRepositories(),
+          paired: this.storage.getPairedDevices().length > 0,
+          needsIndex: this.storage.getRepositories().some((r) => !r.cachedIndexJson)
+        };
+      }
+      case "getHomeHistory":
+        return {
+          progress: this.storage.getContinueWatching(15),
+          episodes: this.storage.getWatchlist().filter((item) => item.hasNewEpisode)
+        };
       case "getSources":
         return this.storage.getAllSources();
       case "addSourceFromUrl":
@@ -3580,7 +3713,7 @@ var ServiceRuntime = class {
           String(params.mediaId || "")
         );
       case "saveWatchProgress":
-        this.storage.upsertWatchProgress(params.progress);
+        this.storage.upsertWatchProgress(params.progress, params.checkpoint === true);
         return true;
       case "markWatchProgressCompleted":
         this.storage.markWatchProgressCompleted(
@@ -3693,6 +3826,8 @@ var ServiceRuntime = class {
 // service-src/index.ts
 var RPC_METHODS = [
   "ping",
+  "getLibrarySnapshot",
+  "getHomeHistory",
   "setSessionActivity",
   "getSources",
   "addSourceFromUrl",
@@ -3869,15 +4004,19 @@ async function main() {
     `[atrisstream-webos-service] RPC http://127.0.0.1:${rpcPort} | Proxy http://127.0.0.1:${runtime.proxy.getPort()} | Sync :${runtime.lanSync.getServerInfo().port}`
   );
 }
-function isHttpWorkerThread() {
+function workerMode() {
+  var _a;
   try {
     const wt = require("worker_threads");
-    return Boolean(!wt.isMainThread && wt.workerData && wt.workerData.mode === "atris-http-worker");
+    return wt.isMainThread ? void 0 : (_a = wt.workerData) == null ? void 0 : _a.mode;
   } catch {
-    return false;
+    return void 0;
   }
 }
-if (isHttpWorkerThread()) {
+var mode = workerMode();
+if (mode === "atris-plugin") {
+  startPluginWorker();
+} else if (mode === "atris-http-worker") {
   runHttpWorkerThread();
 } else {
   main().catch((err) => {

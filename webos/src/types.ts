@@ -122,6 +122,7 @@ export interface StreamResult {
 }
 
 export interface InstalledSource {
+  sha256?: string | null;
   id: string;
   name: string;
   version: string;
