@@ -8,9 +8,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,8 +24,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -72,6 +78,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.nativeKeyCode
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -242,7 +249,8 @@ fun PlayerSeekBar(
     bufferedPositionMs: Long,
     onSeekBy: (Long) -> Unit,
     onUserInteraction: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSeekTo: (Long) -> Unit = {}
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val accentColor = LocalPlayerAccentColor.current
@@ -253,7 +261,35 @@ fun PlayerSeekBar(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(24.dp)
+                .height(28.dp)
+                .pointerInput(durationMs) {
+                    detectTapGestures { offset ->
+                        if (durationMs > 0L && size.width > 0) {
+                            val fraction = (offset.x / size.width).coerceIn(0f, 1f)
+                            onUserInteraction()
+                            onSeekTo((fraction * durationMs).toLong())
+                        }
+                    }
+                }
+                .pointerInput(durationMs) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            if (durationMs > 0L && size.width > 0) {
+                                val fraction = (offset.x / size.width).coerceIn(0f, 1f)
+                                onUserInteraction()
+                                onSeekTo((fraction * durationMs).toLong())
+                            }
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            if (durationMs > 0L && size.width > 0) {
+                                val fraction = (change.position.x / size.width).coerceIn(0f, 1f)
+                                onUserInteraction()
+                                onSeekTo((fraction * durationMs).toLong())
+                            }
+                        }
+                    )
+                }
                 .onFocusChanged {
                     isFocused = it.isFocused
                     if (it.isFocused) onUserInteraction()
@@ -379,111 +415,118 @@ fun PlayerBottomBar(
             durationMs = playerState.durationMs,
             bufferedPositionMs = playerState.bufferedPositionMs,
             onSeekBy = { delta -> playerState.seekBy(delta) },
+            onSeekTo = { position -> playerState.seekTo(position) },
             onUserInteraction = onUserInteraction
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Transport controls
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .widthIn(min = maxWidth),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TvPlayerButton(
-                    onClick = {
-                        onUserInteraction()
-                        playerState.seekBy(-10_000L)
-                    },
-                    icon = Icons.Rounded.Replay10,
-                    onFocused = onUserInteraction
-                )
-                TvPlayerButton(
-                    onClick = {
-                        onUserInteraction()
-                        playerState.togglePlayPause()
-                    },
-                    icon = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    label = stringResource(
-                        if (playerState.isPlaying) R.string.player_pause else R.string.player_play
-                    ),
-                    isHighlighted = true,
-                    onFocused = onUserInteraction,
-                    modifier = Modifier.focusRequester(playPauseFocusRequester)
-                )
-                TvPlayerButton(
-                    onClick = {
-                        onUserInteraction()
-                        playerState.seekBy(10_000L)
-                    },
-                    icon = Icons.Rounded.Forward10,
-                    onFocused = onUserInteraction
-                )
-                if (hasNextEpisode) {
+                // Transport controls
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     TvPlayerButton(
                         onClick = {
                             onUserInteraction()
-                            onNextEpisode()
+                            playerState.seekBy(-10_000L)
                         },
-                        icon = Icons.Rounded.SkipNext,
-                        label = stringResource(R.string.player_next),
+                        icon = Icons.Rounded.Replay10,
+                        onFocused = onUserInteraction
+                    )
+                    TvPlayerButton(
+                        onClick = {
+                            onUserInteraction()
+                            playerState.togglePlayPause()
+                        },
+                        icon = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        label = stringResource(
+                            if (playerState.isPlaying) R.string.player_pause else R.string.player_play
+                        ),
+                        isHighlighted = true,
+                        onFocused = onUserInteraction,
+                        modifier = Modifier.focusRequester(playPauseFocusRequester)
+                    )
+                    TvPlayerButton(
+                        onClick = {
+                            onUserInteraction()
+                            playerState.seekBy(10_000L)
+                        },
+                        icon = Icons.Rounded.Forward10,
+                        onFocused = onUserInteraction
+                    )
+                    if (hasNextEpisode) {
+                        TvPlayerButton(
+                            onClick = {
+                                onUserInteraction()
+                                onNextEpisode()
+                            },
+                            icon = Icons.Rounded.SkipNext,
+                            label = stringResource(R.string.player_next),
+                            onFocused = onUserInteraction
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                // Quick settings drawers
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TvPlayerButton(
+                        onClick = { onOpenDrawer(PlayerDrawerType.QUALITY) },
+                        icon = Icons.Rounded.HighQuality,
+                        label = stringResource(R.string.player_quality),
+                        isHighlighted = activeDrawer == PlayerDrawerType.QUALITY,
+                        onFocused = onUserInteraction
+                    )
+                    TvPlayerButton(
+                        onClick = { onOpenDrawer(PlayerDrawerType.SUBTITLES) },
+                        icon = Icons.Rounded.Subtitles,
+                        label = stringResource(R.string.player_subtitles),
+                        isHighlighted = activeDrawer == PlayerDrawerType.SUBTITLES ||
+                            activeDrawer == PlayerDrawerType.SUBTITLE_STYLE ||
+                            activeDrawer == PlayerDrawerType.ADD_SUBTITLE_URL ||
+                            activeDrawer == PlayerDrawerType.SUBTITLE_SEARCH,
+                        onFocused = onUserInteraction
+                    )
+                    TvPlayerButton(
+                        onClick = { onOpenDrawer(PlayerDrawerType.SERVERS) },
+                        icon = Icons.Rounded.Dns,
+                        label = stringResource(R.string.player_servers),
+                        isHighlighted = activeDrawer == PlayerDrawerType.SERVERS,
+                        onFocused = onUserInteraction
+                    )
+                    TvPlayerButton(
+                        onClick = { onOpenDrawer(PlayerDrawerType.AUDIO) },
+                        icon = Icons.Rounded.Audiotrack,
+                        label = stringResource(R.string.player_audio),
+                        isHighlighted = activeDrawer == PlayerDrawerType.AUDIO,
+                        onFocused = onUserInteraction
+                    )
+                    TvPlayerButton(
+                        onClick = { onOpenDrawer(PlayerDrawerType.SPEED) },
+                        icon = Icons.Rounded.Speed,
+                        label = "${playerState.playbackSpeed}x",
+                        isHighlighted = activeDrawer == PlayerDrawerType.SPEED,
+                        onFocused = onUserInteraction
+                    )
+                    TvPlayerButton(
+                        onClick = { onOpenDrawer(PlayerDrawerType.ASPECT) },
+                        icon = Icons.Rounded.AspectRatio,
+                        label = stringResource(R.string.player_aspect),
+                        isHighlighted = activeDrawer == PlayerDrawerType.ASPECT,
                         onFocused = onUserInteraction
                     )
                 }
-            }
-
-            // Quick settings drawers
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TvPlayerButton(
-                    onClick = { onOpenDrawer(PlayerDrawerType.QUALITY) },
-                    icon = Icons.Rounded.HighQuality,
-                    label = stringResource(R.string.player_quality),
-                    isHighlighted = activeDrawer == PlayerDrawerType.QUALITY,
-                    onFocused = onUserInteraction
-                )
-                TvPlayerButton(
-                    onClick = { onOpenDrawer(PlayerDrawerType.SUBTITLES) },
-                    icon = Icons.Rounded.Subtitles,
-                    label = stringResource(R.string.player_subtitles),
-                    isHighlighted = activeDrawer == PlayerDrawerType.SUBTITLES ||
-                        activeDrawer == PlayerDrawerType.SUBTITLE_STYLE ||
-                        activeDrawer == PlayerDrawerType.ADD_SUBTITLE_URL ||
-                        activeDrawer == PlayerDrawerType.SUBTITLE_SEARCH,
-                    onFocused = onUserInteraction
-                )
-                TvPlayerButton(
-                    onClick = { onOpenDrawer(PlayerDrawerType.SERVERS) },
-                    icon = Icons.Rounded.Dns,
-                    label = stringResource(R.string.player_servers),
-                    isHighlighted = activeDrawer == PlayerDrawerType.SERVERS,
-                    onFocused = onUserInteraction
-                )
-                TvPlayerButton(
-                    onClick = { onOpenDrawer(PlayerDrawerType.AUDIO) },
-                    icon = Icons.Rounded.Audiotrack,
-                    label = stringResource(R.string.player_audio),
-                    isHighlighted = activeDrawer == PlayerDrawerType.AUDIO,
-                    onFocused = onUserInteraction
-                )
-                TvPlayerButton(
-                    onClick = { onOpenDrawer(PlayerDrawerType.SPEED) },
-                    icon = Icons.Rounded.Speed,
-                    label = "${playerState.playbackSpeed}x",
-                    isHighlighted = activeDrawer == PlayerDrawerType.SPEED,
-                    onFocused = onUserInteraction
-                )
-                TvPlayerButton(
-                    onClick = { onOpenDrawer(PlayerDrawerType.ASPECT) },
-                    icon = Icons.Rounded.AspectRatio,
-                    label = stringResource(R.string.player_aspect),
-                    isHighlighted = activeDrawer == PlayerDrawerType.ASPECT,
-                    onFocused = onUserInteraction
-                )
             }
         }
     }

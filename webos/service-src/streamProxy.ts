@@ -74,24 +74,56 @@ function isHlsHeaderOrUrl(url: string, contentType?: string): boolean {
   return pathPart.slice(-5) === ".m3u8";
 }
 
+const BINARY_SEGMENT_SUFFIXES = [
+  ".ts",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".mp4",
+  ".m4s",
+  ".aac",
+  ".vtt",
+  ".srt",
+  ".key",
+  ".webp",
+];
+
+function hasBinarySegmentSuffix(url: string): boolean {
+  const pathPart = url.split("?")[0].split("#")[0].toLowerCase();
+  for (let i = 0; i < BINARY_SEGMENT_SUFFIXES.length; i += 1) {
+    const ext = BINARY_SEGMENT_SUFFIXES[i];
+    if (pathPart.slice(-ext.length) === ext) return true;
+  }
+  return false;
+}
+
+function isPlaylistMimeOrUrl(url: string, contentType?: string): boolean {
+  if (isHlsHeaderOrUrl(url, contentType)) return true;
+  const ct = (contentType || "").toLowerCase();
+  if (ct.indexOf("text/plain") >= 0) return true;
+  if (ct.indexOf("octet-stream") >= 0 && !hasBinarySegmentSuffix(url)) return true;
+  return false;
+}
+
 function shouldSniffPayload(
   url: string,
   contentType: string | undefined,
-  contentLength: number | undefined,
-  customHeaders: Record<string, string>
+  contentLength: number | undefined
 ): boolean {
-  if (findHeaderCaseInsensitive(customHeaders, XOR_KEY_HEADER)) return true;
-  if (isHlsHeaderOrUrl(url, contentType)) return true;
   if (contentLength !== undefined && contentLength > MAX_SNIFFED_HLS_BYTES) {
     return false;
   }
   const ct = (contentType || "").toLowerCase();
-  if (!ct) return true;
-  return !(
+  if (
     ct.indexOf("video/") === 0 ||
     ct.indexOf("audio/") === 0 ||
     ct.indexOf("image/") === 0
-  );
+  ) {
+    return false;
+  }
+  if (isHlsHeaderOrUrl(url, contentType)) return true;
+  if (hasBinarySegmentSuffix(url)) return false;
+  return true;
 }
 
 function looksLikeHlsMagic(buf: Buffer): boolean {
@@ -417,34 +449,29 @@ export class LocalStreamProxy {
       !isHead &&
       isOk &&
       !incomingRange &&
-      shouldSniffPayload(opened.finalUrl, contentType, contentLength, customHeaders)
+      shouldSniffPayload(opened.finalUrl, contentType, contentLength)
     ) {
       // Buffer up to 2 MB ONLY to check if disguised / XOR-encrypted HLS playlist
       const chunks: Buffer[] = [];
       let total = 0;
       let exceeded = false;
+      const playlistCandidate = isPlaylistMimeOrUrl(opened.finalUrl, contentType);
 
       await new Promise<void>((resolve, reject) => {
         const stream = opened.stream;
         stream.on("data", (chunk: Buffer) => {
           total += chunk.length;
           chunks.push(chunk);
-          // Peek first chunk immediately: if not text/HLS/XOR and larger than 64 KB, switch to direct streaming!
-          if (chunks.length === 1 && !findHeaderCaseInsensitive(customHeaders, XOR_KEY_HEADER)) {
-            const firstDecoded =
-              encoding.indexOf("gzip") >= 0 || encoding.indexOf("deflate") >= 0
-                ? chunk
-                : chunk;
-            if (
-              !isHlsHeaderOrUrl(opened.finalUrl, contentType) &&
-              !looksLikeHlsMagic(firstDecoded) &&
-              total > 64 * 1024
-            ) {
-              exceeded = true;
-              stream.pause();
-              resolve();
-              return;
-            }
+          // Early-exit at 64 KB for non-M3U8 binary streams unless MIME/URL indicates a playlist
+          if (
+            total > 64 * 1024 &&
+            !playlistCandidate &&
+            !looksLikeHlsMagic(chunks[0])
+          ) {
+            exceeded = true;
+            stream.pause();
+            resolve();
+            return;
           }
           if (total > MAX_SNIFFED_HLS_BYTES) {
             exceeded = true;
@@ -528,8 +555,12 @@ function buildPassthroughHeaders(
   upstreamHeaders: Record<string, string>,
   contentType?: string
 ): Record<string, string> {
+  const normalizedCt =
+    contentType && contentType.toLowerCase().indexOf("image/") === 0
+      ? "video/mp2t"
+      : contentType || "application/octet-stream";
   const out: Record<string, string> = {
-    "Content-Type": contentType || "application/octet-stream",
+    "Content-Type": normalizedCt,
     "Cache-Control": "no-store",
   };
   const copyKeys = ["content-range", "accept-ranges", "content-length", "content-encoding"];

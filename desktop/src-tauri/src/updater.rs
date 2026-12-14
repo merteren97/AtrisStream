@@ -574,6 +574,7 @@ pub fn validate_download_url(raw_url: &str) -> Result<reqwest::Url, String> {
     Ok(parsed)
 }
 
+#[cfg(test)]
 pub fn compute_sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);

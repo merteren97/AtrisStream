@@ -26,8 +26,11 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 var http4 = __toESM(require("http"), 1);
 
 // service-src/httpClient.ts
+var fs = __toESM(require("fs"), 1);
 var http = __toESM(require("http"), 1);
 var https = __toESM(require("https"), 1);
+var os = __toESM(require("os"), 1);
+var path = __toESM(require("path"), 1);
 var zlib = __toESM(require("zlib"), 1);
 var import_child_process = require("child_process");
 var import_url = require("url");
@@ -71,24 +74,67 @@ function mergeRequestHeaders(customHeaders, defaults = {}) {
 }
 function storeSetCookies(jar, hostname2, setCookieHeader) {
   if (!jar || !setCookieHeader) return;
+  const hostLower = hostname2.toLowerCase();
   const list = Array.isArray(setCookieHeader) ? setCookieHeader : [setCookieHeader];
-  if (!jar[hostname2]) jar[hostname2] = {};
   for (let i = 0; i < list.length; i += 1) {
-    const firstPart = String(list[i] || "").split(";")[0];
+    const parts = String(list[i] || "").split(";");
+    const firstPart = parts[0] || "";
     const eq = firstPart.indexOf("=");
-    if (eq > 0) {
-      const name = firstPart.slice(0, eq).trim();
-      const val = firstPart.slice(eq + 1).trim();
-      if (name) jar[hostname2][name] = val;
+    if (eq <= 0) continue;
+    const name = firstPart.slice(0, eq).trim();
+    const val = firstPart.slice(eq + 1).trim();
+    if (!name) continue;
+    let storeKey = hostLower;
+    for (let j = 1; j < parts.length; j += 1) {
+      const attr = parts[j].trim();
+      const attrEq = attr.indexOf("=");
+      if (attrEq > 0 && attr.slice(0, attrEq).trim().toLowerCase() === "domain") {
+        const cleanDom = attr.slice(attrEq + 1).trim().replace(/^\.+/, "").toLowerCase();
+        if (cleanDom && (hostLower === cleanDom || hostLower.slice(-(cleanDom.length + 1)) === `.${cleanDom}`)) {
+          storeKey = `.${cleanDom}`;
+        }
+      }
     }
+    if (!jar[storeKey]) jar[storeKey] = {};
+    jar[storeKey][name] = val;
   }
 }
 function buildCookieHeaderFromJar(jar, hostname2) {
-  if (!jar || !jar[hostname2]) return void 0;
-  const map = jar[hostname2];
-  const keys = Object.keys(map);
+  if (!jar) return void 0;
+  const hostLower = hostname2.toLowerCase();
+  const merged = {};
+  const parts = hostLower.split(".");
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const domainKey = `.${parts.slice(i).join(".")}`;
+    const domMap = jar[domainKey];
+    if (domMap) {
+      const domKeys = Object.keys(domMap);
+      for (let j = 0; j < domKeys.length; j += 1) {
+        merged[domKeys[j]] = domMap[domKeys[j]];
+      }
+    }
+  }
+  const exactMap = jar[hostLower];
+  if (exactMap) {
+    const exactKeys = Object.keys(exactMap);
+    for (let j = 0; j < exactKeys.length; j += 1) {
+      merged[exactKeys[j]] = exactMap[exactKeys[j]];
+    }
+  }
+  const keys = Object.keys(merged);
   if (keys.length === 0) return void 0;
-  return keys.map((k) => `${k}=${map[k]}`).join("; ");
+  return keys.map((k) => `${k}=${merged[k]}`).join("; ");
+}
+function stripCookieHeader(headers) {
+  if (!headers) return void 0;
+  const out = {};
+  const keys = Object.keys(headers);
+  for (let i = 0; i < keys.length; i += 1) {
+    if (keys[i].toLowerCase() !== "cookie") {
+      out[keys[i]] = headers[keys[i]];
+    }
+  }
+  return out;
 }
 function decompressBody(buf, encoding) {
   const enc = (encoding || "").toLowerCase();
@@ -119,6 +165,7 @@ function httpOpenStream(targetUrl, options, redirectCount = 0) {
     const defaultHdrs = {
       "User-Agent": DEFAULT_USER_AGENT,
       Accept: "*/*",
+      "Accept-Language": "en-US,en;q=0.9",
       "Accept-Encoding": opts.acceptEncoding !== void 0 ? opts.acceptEncoding : "gzip, deflate"
     };
     if (jarCookie) {
@@ -150,19 +197,23 @@ function httpOpenStream(targetUrl, options, redirectCount = 0) {
             reject(new Error("Too many redirects"));
             return;
           }
-          let nextUrl;
+          let nextParsed;
           try {
-            nextUrl = new import_url.URL(loc, parsed.toString()).toString();
+            nextParsed = new import_url.URL(loc, parsed.toString());
           } catch {
             reject(new Error("Invalid redirect location"));
             return;
           }
+          const nextUrl = nextParsed.toString();
+          const isCrossHost = nextParsed.hostname.toLowerCase() !== parsed.hostname.toLowerCase();
+          const nextHeaders = isCrossHost ? stripCookieHeader(opts.headers) : opts.headers;
           const nextMethod = status === 303 ? "GET" : opts.method || "GET";
           const nextBody = status === 303 ? void 0 : bodyStr;
           httpOpenStream(
             nextUrl,
             {
               ...opts,
+              headers: nextHeaders,
               method: nextMethod,
               body: nextBody
             },
@@ -242,35 +293,8 @@ async function httpPostText(url, body, contentType, headers) {
   }
   return res.buffer.toString("utf8");
 }
-function runSyncHttpBridge(payload) {
-  const entryPath = process.env.ATRIS_HTTP_WORKER_ENTRY || __filename;
-  const raw = (0, import_child_process.execFileSync)(process.execPath, [entryPath, "--http-worker"], {
-    input: JSON.stringify(payload),
-    encoding: "utf8",
-    timeout: 18e3,
-    maxBuffer: 6 * 1024 * 1024
-  });
-  const parsed = JSON.parse(raw);
-  if (parsed.cookieJar && payload.cookieJar) {
-    const hosts = Object.keys(parsed.cookieJar);
-    for (let i = 0; i < hosts.length; i += 1) {
-      payload.cookieJar[hosts[i]] = parsed.cookieJar[hosts[i]];
-    }
-  }
-  if (!parsed.ok) {
-    throw new Error(parsed.error || "Sync HTTP worker failed");
-  }
-  return parsed.data || "";
-}
-async function executeHttpWorkerFromStdin() {
-  const chunks = [];
-  await new Promise((resolve, reject) => {
-    process.stdin.on("data", (c) => chunks.push(c));
-    process.stdin.on("end", () => resolve());
-    process.stdin.on("error", reject);
-  });
+async function executeHttpPayload(req) {
   try {
-    const req = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     const jar = req.cookieJar || {};
     const isPost = req.action === "post" || req.action === "postResponse";
     const hdrs = mergeRequestHeaders(
@@ -293,15 +317,155 @@ async function executeHttpWorkerFromStdin() {
         headers: res.headers,
         body: text
       };
-      process.stdout.write(
-        JSON.stringify({ ok: true, data: JSON.stringify(dto), cookieJar: jar })
-      );
-      return;
+      return { ok: true, data: JSON.stringify(dto), cookieJar: jar };
     }
     if (res.status < 200 || res.status >= 300) {
       throw new Error(`HTTP ${res.status} for ${req.url}`);
     }
-    process.stdout.write(JSON.stringify({ ok: true, data: text, cookieJar: jar }));
+    return { ok: true, data: text, cookieJar: jar };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: message };
+  }
+}
+var cachedWorker = null;
+var workerCounter = 0;
+function getWorkerThreadsModule() {
+  try {
+    return require("worker_threads");
+  } catch {
+    return null;
+  }
+}
+function runHttpWorkerThread() {
+  const wt = getWorkerThreadsModule();
+  if (!wt || !wt.parentPort) return;
+  wt.parentPort.on("message", (msg) => {
+    executeHttpPayload(msg.payload).then((result) => {
+      if (msg.port) {
+        msg.port.postMessage(result);
+      } else if (msg.replyFile) {
+        fs.writeFileSync(msg.replyFile, JSON.stringify(result), "utf8");
+      }
+    }).catch((err) => {
+      const fail = {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err)
+      };
+      if (msg.port) {
+        msg.port.postMessage(fail);
+      } else if (msg.replyFile) {
+        fs.writeFileSync(msg.replyFile, JSON.stringify(fail), "utf8");
+      }
+    }).then(() => {
+      const view = new Int32Array(msg.signalBuf);
+      Atomics.store(view, 0, 1);
+      Atomics.notify(view, 0, 1);
+    });
+  });
+}
+function runViaPersistentWorker(payload, entryPath) {
+  if (typeof SharedArrayBuffer === "undefined" || typeof Atomics === "undefined") {
+    return null;
+  }
+  const wt = getWorkerThreadsModule();
+  if (!wt || !wt.Worker) return null;
+  if (!cachedWorker) {
+    const worker = new wt.Worker(entryPath, {
+      workerData: { mode: "atris-http-worker" }
+    });
+    worker.unref();
+    worker.on("exit", () => {
+      if (cachedWorker === worker) cachedWorker = null;
+    });
+    worker.on("error", () => {
+      if (cachedWorker === worker) cachedWorker = null;
+    });
+    cachedWorker = worker;
+  }
+  const signalBuf = new SharedArrayBuffer(4);
+  const signalView = new Int32Array(signalBuf);
+  if (typeof wt.receiveMessageOnPort === "function" && typeof wt.MessageChannel === "function") {
+    const channel = new wt.MessageChannel();
+    cachedWorker.postMessage(
+      { payload, signalBuf, port: channel.port2 },
+      [channel.port2]
+    );
+    const status = Atomics.wait(signalView, 0, 0, 18e3);
+    if (status === "timed-out" && Atomics.load(signalView, 0) === 0) {
+      channel.port1.close();
+      throw new Error("Sync HTTP worker timed out");
+    }
+    const received = wt.receiveMessageOnPort(channel.port1);
+    channel.port1.close();
+    if (!received) {
+      throw new Error("Sync HTTP worker returned empty message");
+    }
+    return received.message;
+  }
+  workerCounter += 1;
+  const replyFile = path.join(
+    os.tmpdir(),
+    `atris-http-reply-${process.pid}-${workerCounter}.json`
+  );
+  try {
+    cachedWorker.postMessage({ payload, signalBuf, replyFile });
+    const status = Atomics.wait(signalView, 0, 0, 18e3);
+    if (status === "timed-out" && Atomics.load(signalView, 0) === 0) {
+      throw new Error("Sync HTTP worker timed out");
+    }
+    const raw = fs.readFileSync(replyFile, "utf8");
+    return JSON.parse(raw);
+  } finally {
+    try {
+      if (fs.existsSync(replyFile)) fs.unlinkSync(replyFile);
+    } catch {
+    }
+  }
+}
+function runSyncHttpBridge(payload) {
+  const entryPath = process.env.ATRIS_HTTP_WORKER_ENTRY || __filename;
+  let parsed = null;
+  try {
+    parsed = runViaPersistentWorker(payload, entryPath);
+  } catch (err) {
+    if (cachedWorker === null) {
+      parsed = null;
+    } else {
+      throw err;
+    }
+  }
+  if (!parsed) {
+    const raw = (0, import_child_process.execFileSync)(process.execPath, [entryPath, "--http-worker"], {
+      input: JSON.stringify(payload),
+      encoding: "utf8",
+      timeout: 18e3,
+      maxBuffer: 6 * 1024 * 1024
+    });
+    parsed = JSON.parse(raw);
+  }
+  if (parsed.cookieJar && payload.cookieJar) {
+    const hosts = Object.keys(parsed.cookieJar);
+    for (let i = 0; i < hosts.length; i += 1) {
+      payload.cookieJar[hosts[i]] = parsed.cookieJar[hosts[i]];
+    }
+  }
+  if (!parsed.ok) {
+    throw new Error(parsed.error || "Sync HTTP worker failed");
+  }
+  return parsed.data || "";
+}
+async function executeHttpWorkerFromStdin() {
+  const chunks = [];
+  await new Promise((resolve, reject) => {
+    process.stdin.on("data", (c) => chunks.push(c));
+    process.stdin.on("end", () => resolve());
+    process.stdin.on("error", reject);
+  });
+  try {
+    const req = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const result = await executeHttpPayload(req);
+    process.stdout.write(JSON.stringify(result));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     process.stdout.write(JSON.stringify({ ok: false, error: message }));
@@ -443,10 +607,10 @@ async function fetchWeeklyAnimeSchedule(storage) {
 
 // service-src/lanSync.ts
 var http2 = __toESM(require("http"), 1);
-var os = __toESM(require("os"), 1);
+var os2 = __toESM(require("os"), 1);
 var APP_VERSION = "0.2.14";
 function listLocalIpv4Addresses() {
-  const ifaces = os.networkInterfaces();
+  const ifaces = os2.networkInterfaces();
   const out = [];
   const names = Object.keys(ifaces);
   for (let i = 0; i < names.length; i += 1) {
@@ -556,7 +720,7 @@ var LanSyncManager = class {
     const hosts = listLocalIpv4Addresses();
     return {
       running: Boolean(this.server && this.port > 0),
-      deviceName: os.hostname() || "AtrisStream webOS TV",
+      deviceName: os2.hostname() || "AtrisStream webOS TV",
       host: hosts[0] || "127.0.0.1",
       hosts,
       port: this.port || 8787,
@@ -586,7 +750,7 @@ var LanSyncManager = class {
       `${base}/api/pair`,
       JSON.stringify({
         pin: pin.trim(),
-        deviceName: os.hostname() || "AtrisStream webOS TV"
+        deviceName: os2.hostname() || "AtrisStream webOS TV"
       })
     );
     const pairResp = JSON.parse(pairRaw);
@@ -668,7 +832,7 @@ var LanSyncManager = class {
         JSON.stringify({
           app: "AtrisStream",
           version: APP_VERSION,
-          deviceName: os.hostname() || "AtrisStream webOS TV",
+          deviceName: os2.hostname() || "AtrisStream webOS TV",
           platform: "webos",
           pairRequired: true
         })
@@ -701,7 +865,7 @@ var LanSyncManager = class {
       res.end(
         JSON.stringify({
           token,
-          deviceName: os.hostname() || "AtrisStream webOS TV"
+          deviceName: os2.hostname() || "AtrisStream webOS TV"
         })
       );
       return;
@@ -1019,7 +1183,7 @@ var JsPluginRunner = class {
       URLSearchParams
     };
     const vmPolyfills = [
-      "if (!String.prototype.replaceAll) { String.prototype.replaceAll = function(s, r) { return String(this).split(s).join(r); }; }",
+      'if (!String.prototype.replaceAll) { String.prototype.replaceAll = function(s, r) { var str = String(this); if (s instanceof RegExp) { if (!s.global) { throw new TypeError("String.prototype.replaceAll called with a non-global RegExp argument"); } return str.replace(s, r); } return typeof r === "function" ? str.replace(new RegExp(String(s).replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&"), "g"), r) : str.split(String(s)).join(String(r)); }; }',
       "if (!Array.prototype.at) { Array.prototype.at = function(n) { var i = n >= 0 ? n : this.length + n; return i >= 0 && i < this.length ? this[i] : undefined; }; }",
       "if (!Object.fromEntries) { Object.fromEntries = function(entries) { var o = {}; if (entries) { for (var i = 0; i < entries.length; i++) { o[entries[i][0]] = entries[i][1]; } } return o; }; }"
     ].join("\n");
@@ -1029,7 +1193,7 @@ var JsPluginRunner = class {
   }
   evalJson(expr) {
     const wrapped = `(function(){ var r = ${expr}; return typeof r === 'string' ? r : JSON.stringify(r); })()`;
-    const raw = vm.runInContext(wrapped, this.context, { timeout: 15e3 });
+    const raw = vm.runInContext(wrapped, this.context, { timeout: 45e3 });
     return JSON.parse(raw);
   }
   hasFunction(name) {
@@ -1860,9 +2024,9 @@ var SourceEngine = class {
 };
 
 // service-src/storage.ts
-var fs = __toESM(require("fs"), 1);
-var os2 = __toESM(require("os"), 1);
-var path = __toESM(require("path"), 1);
+var fs2 = __toESM(require("fs"), 1);
+var os3 = __toESM(require("os"), 1);
+var path2 = __toESM(require("path"), 1);
 var crypto2 = __toESM(require("crypto"), 1);
 var DEFAULT_PREFERENCES = {
   language: "tr",
@@ -1892,8 +2056,8 @@ function resolveDefaultDataDir() {
   if (process.env.ATRIS_WEBOS_DATA_DIR && process.env.ATRIS_WEBOS_DATA_DIR.trim()) {
     return process.env.ATRIS_WEBOS_DATA_DIR.trim();
   }
-  const home = os2.homedir() || os2.tmpdir();
-  return path.join(home, ".atrisstream-webos");
+  const home = os3.homedir() || os3.tmpdir();
+  return path2.join(home, ".atrisstream-webos");
 }
 function watchProgressKey(p) {
   var _a, _b;
@@ -1912,8 +2076,8 @@ var ServiceStorage = class {
   state;
   constructor(dataDir) {
     const dir = dataDir || resolveDefaultDataDir();
-    fs.mkdirSync(dir, { recursive: true });
-    this.filePath = path.join(dir, "atrisstream-tv-state.json");
+    fs2.mkdirSync(dir, { recursive: true });
+    this.filePath = path2.join(dir, "atrisstream-tv-state.json");
     this.state = this.loadFromDisk();
   }
   createEmptyState() {
@@ -1938,10 +2102,10 @@ var ServiceStorage = class {
   loadFromDisk() {
     var _a;
     try {
-      if (!fs.existsSync(this.filePath)) {
+      if (!fs2.existsSync(this.filePath)) {
         return this.createEmptyState();
       }
-      const raw = fs.readFileSync(this.filePath, "utf8");
+      const raw = fs2.readFileSync(this.filePath, "utf8");
       const parsed = JSON.parse(raw);
       const base = this.createEmptyState();
       return {
@@ -1971,8 +2135,8 @@ var ServiceStorage = class {
   }
   flush() {
     const tmpPath = `${this.filePath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(this.state), "utf8");
-    fs.renameSync(tmpPath, this.filePath);
+    fs2.writeFileSync(tmpPath, JSON.stringify(this.state), "utf8");
+    fs2.renameSync(tmpPath, this.filePath);
   }
   isDefaultRepoSeeded() {
     return Boolean(this.state.defaultRepoSeeded);
@@ -2507,15 +2671,45 @@ function isHlsHeaderOrUrl(url, contentType) {
   const pathPart = url.split("?")[0].split("#")[0].toLowerCase();
   return pathPart.slice(-5) === ".m3u8";
 }
-function shouldSniffPayload(url, contentType, contentLength, customHeaders) {
-  if (findHeaderCaseInsensitive(customHeaders, XOR_KEY_HEADER)) return true;
+var BINARY_SEGMENT_SUFFIXES = [
+  ".ts",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".mp4",
+  ".m4s",
+  ".aac",
+  ".vtt",
+  ".srt",
+  ".key",
+  ".webp"
+];
+function hasBinarySegmentSuffix(url) {
+  const pathPart = url.split("?")[0].split("#")[0].toLowerCase();
+  for (let i = 0; i < BINARY_SEGMENT_SUFFIXES.length; i += 1) {
+    const ext = BINARY_SEGMENT_SUFFIXES[i];
+    if (pathPart.slice(-ext.length) === ext) return true;
+  }
+  return false;
+}
+function isPlaylistMimeOrUrl(url, contentType) {
   if (isHlsHeaderOrUrl(url, contentType)) return true;
+  const ct = (contentType || "").toLowerCase();
+  if (ct.indexOf("text/plain") >= 0) return true;
+  if (ct.indexOf("octet-stream") >= 0 && !hasBinarySegmentSuffix(url)) return true;
+  return false;
+}
+function shouldSniffPayload(url, contentType, contentLength) {
   if (contentLength !== void 0 && contentLength > MAX_SNIFFED_HLS_BYTES) {
     return false;
   }
   const ct = (contentType || "").toLowerCase();
-  if (!ct) return true;
-  return !(ct.indexOf("video/") === 0 || ct.indexOf("audio/") === 0 || ct.indexOf("image/") === 0);
+  if (ct.indexOf("video/") === 0 || ct.indexOf("audio/") === 0 || ct.indexOf("image/") === 0) {
+    return false;
+  }
+  if (isHlsHeaderOrUrl(url, contentType)) return true;
+  if (hasBinarySegmentSuffix(url)) return false;
+  return true;
 }
 function looksLikeHlsMagic(buf) {
   const slice = buf.length >= 3 && buf[0] === 239 && buf[1] === 187 && buf[2] === 191 ? buf.slice(3) : buf;
@@ -2790,23 +2984,21 @@ var LocalStreamProxy = class {
     const contentLength = contentLengthHeader && /^\d+$/.test(contentLengthHeader) ? Number(contentLengthHeader) : void 0;
     const isOk = opened.status >= 200 && opened.status < 300;
     const encoding = (opened.headers["content-encoding"] || "").toLowerCase();
-    if (!isHead && isOk && !incomingRange && shouldSniffPayload(opened.finalUrl, contentType, contentLength, customHeaders)) {
+    if (!isHead && isOk && !incomingRange && shouldSniffPayload(opened.finalUrl, contentType, contentLength)) {
       const chunks = [];
       let total = 0;
       let exceeded = false;
+      const playlistCandidate = isPlaylistMimeOrUrl(opened.finalUrl, contentType);
       await new Promise((resolve, reject) => {
         const stream = opened.stream;
         stream.on("data", (chunk) => {
           total += chunk.length;
           chunks.push(chunk);
-          if (chunks.length === 1 && !findHeaderCaseInsensitive(customHeaders, XOR_KEY_HEADER)) {
-            const firstDecoded = encoding.indexOf("gzip") >= 0 || encoding.indexOf("deflate") >= 0 ? chunk : chunk;
-            if (!isHlsHeaderOrUrl(opened.finalUrl, contentType) && !looksLikeHlsMagic(firstDecoded) && total > 64 * 1024) {
-              exceeded = true;
-              stream.pause();
-              resolve();
-              return;
-            }
+          if (total > 64 * 1024 && !playlistCandidate && !looksLikeHlsMagic(chunks[0])) {
+            exceeded = true;
+            stream.pause();
+            resolve();
+            return;
           }
           if (total > MAX_SNIFFED_HLS_BYTES) {
             exceeded = true;
@@ -2875,8 +3067,9 @@ var LocalStreamProxy = class {
   }
 };
 function buildPassthroughHeaders(upstreamHeaders, contentType) {
+  const normalizedCt = contentType && contentType.toLowerCase().indexOf("image/") === 0 ? "video/mp2t" : contentType || "application/octet-stream";
   const out = {
-    "Content-Type": contentType || "application/octet-stream",
+    "Content-Type": normalizedCt,
     "Cache-Control": "no-store"
   };
   const copyKeys = ["content-range", "accept-ranges", "content-length", "content-encoding"];
@@ -3390,7 +3583,19 @@ async function main() {
     `[atrisstream-webos-service] RPC http://127.0.0.1:${rpcPort} | Proxy http://127.0.0.1:${runtime.proxy.getPort()} | Sync :${runtime.lanSync.getServerInfo().port}`
   );
 }
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+function isHttpWorkerThread() {
+  try {
+    const wt = require("worker_threads");
+    return Boolean(!wt.isMainThread && wt.workerData && wt.workerData.mode === "atris-http-worker");
+  } catch {
+    return false;
+  }
+}
+if (isHttpWorkerThread()) {
+  runHttpWorkerThread();
+} else {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

@@ -131,15 +131,26 @@ function startFixtureHttpServer() {
       return;
     }
 
-    if (url === "/disguised-xor") {
+    if (url === "/disguised-xor" || url === "/xor-playlist.m3u8") {
       const key = Buffer.from("secretkey");
-      const plain = Buffer.from("#EXTM3U\n#EXTINF:5.0,\nseg0.ts\n", "utf8");
+      const plain = Buffer.from("#EXTM3U\n#EXTINF:5.0,\nseg0.png\n", "utf8");
       const cipher = Buffer.alloc(plain.length);
       for (let i = 0; i < plain.length; i += 1) {
         cipher[i] = plain[i] ^ key[i % key.length];
       }
       res.writeHead(200, { "Content-Type": "application/octet-stream" });
       res.end(cipher.toString("base64"));
+      return;
+    }
+
+    if (url === "/seg0.png") {
+      seenHeaders.push({
+        url,
+        referer: req.headers.referer || "",
+        acceptLanguage: req.headers["accept-language"] || "",
+      });
+      res.writeHead(200, { "Content-Type": "image/png" });
+      res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x47, 0x40, 0x00, 0x01]));
       return;
     }
 
@@ -263,10 +274,10 @@ test("bundled Node 12 service runs JS plugins, repos, HLS/SRT proxy, and LAN syn
     assert.ok(subText.startsWith("WEBVTT"));
     assert.ok(subText.includes("00:00:01.000 --> 00:00:03.500"));
 
-    // 3b. Disguised XOR HLS playlist decryption + MP4 streaming range passthrough
+    // 3b. Disguised XOR HLS playlist decryption + .png segment passthrough (no XOR corruption, normalized to video/mp2t)
     const xorKeyB64 = Buffer.from("secretkey").toString("base64");
     const disguisedProxyUrl = await rpcCall(rpcBase, "registerProxyStream", {
-      url: `http://127.0.0.1:${fixture.port}/disguised-xor`,
+      url: `http://127.0.0.1:${fixture.port}/xor-playlist.m3u8`,
       headers: {
         "x-atris-playlist-xor-key": xorKeyB64,
         Referer: "https://ref.example.com/",
@@ -279,6 +290,22 @@ test("bundled Node 12 service runs JS plugins, repos, HLS/SRT proxy, and LAN syn
     const disguisedBody = await disguisedRes.text();
     assert.ok(disguisedBody.startsWith("#EXTM3U"));
     assert.ok(disguisedBody.includes("/proxy-asset?token="));
+
+    const pngSegLine = disguisedBody
+      .split("\n")
+      .find((l) => l.startsWith("http://127.0.0.1:"));
+    assert.ok(pngSegLine);
+    const pngSegRes = await fetch(pngSegLine);
+    assert.equal(pngSegRes.status, 200);
+    assert.equal(pngSegRes.headers.get("content-type"), "video/mp2t");
+    const pngSegBytes = Buffer.from(await pngSegRes.arrayBuffer());
+    assert.deepEqual(
+      pngSegBytes,
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x47, 0x40, 0x00, 0x01])
+    );
+    const pngHeaderRecord = fixture.seenHeaders.find((h) => h.url === "/seg0.png");
+    assert.ok(pngHeaderRecord);
+    assert.equal(pngHeaderRecord.acceptLanguage, "en-US,en;q=0.9");
 
     const mp4ProxyUrl = await rpcCall(rpcBase, "registerProxyStream", {
       url: `http://127.0.0.1:${fixture.port}/movie.mp4`,

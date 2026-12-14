@@ -59,17 +59,23 @@ export function TitleBar({
     document.addEventListener("fullscreenchange", syncWindowState);
     window.addEventListener("resize", syncWindowState);
 
+    let disposed = false;
     let unlistenResize: (() => void) | undefined;
     getCurrentWindow()
       .onResized(() => {
         void syncWindowState();
       })
       .then((fn) => {
-        unlistenResize = fn;
+        if (disposed) {
+          fn();
+        } else {
+          unlistenResize = fn;
+        }
       })
       .catch(() => {});
 
     return () => {
+      disposed = true;
       document.removeEventListener("fullscreenchange", syncWindowState);
       window.removeEventListener("resize", syncWindowState);
       unlistenResize?.();

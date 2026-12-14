@@ -47,6 +47,7 @@
     <string name="player_no_audio_tracks">No alternate audio tracks available.</string>
     <string name="player_error_title">Playback Error</string>
     <string name="player_error_retry">Retry</string>
+    <string name="player_error_switch_server">Switch Server</string>
     <string name="player_error_back">Back</string>
     <string name="player_selected">Selected</string>
 </resources>

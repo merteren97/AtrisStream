@@ -130,17 +130,23 @@ export default function App() {
     void syncFrameEdge();
     document.addEventListener("fullscreenchange", syncFrameEdge);
 
+    let disposed = false;
     let unlistenResize: (() => void) | undefined;
     getCurrentWindow()
       .onResized(() => {
         void syncFrameEdge();
       })
       .then((fn) => {
-        unlistenResize = fn;
+        if (disposed) {
+          fn();
+        } else {
+          unlistenResize = fn;
+        }
       })
       .catch(() => {});
 
     return () => {
+      disposed = true;
       document.removeEventListener("fullscreenchange", syncFrameEdge);
       unlistenResize?.();
     };

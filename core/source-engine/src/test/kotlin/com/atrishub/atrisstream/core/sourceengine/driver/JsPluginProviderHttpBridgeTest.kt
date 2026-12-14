@@ -1,5 +1,6 @@
 package com.atrishub.atrisstream.core.sourceengine.driver
 
+import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.core.model.ProviderManifest
 import com.atrishub.atrisstream.core.network.AtrisNetworkClient
 import com.atrishub.atrisstream.core.network.SessionCookieJar
@@ -261,5 +262,68 @@ class JsPluginProviderHttpBridgeTest {
                 """.trimIndent()
             )
         )
+    }
+
+    @Test
+    fun `bridge post and postResponse respect caller Content-Type header`() {
+        val provider = JsPluginProvider(
+            manifest = ProviderManifest(
+                id = "test-ct",
+                name = "Test CT",
+                version = "1.0.0",
+                baseUrl = baseUrl
+            ),
+            script = "",
+            networkClient = AtrisNetworkClient()
+        )
+        try {
+            val postText = provider.bridge.post(
+                url = "$baseUrl/submit",
+                body = "a=1&b=2",
+                contentType = "application/json",
+                headersJson = """{"Content-Type":"application/x-www-form-urlencoded","X-Action":"form"}"""
+            )
+            assertTrue(postText.startsWith("application/x-www-form-urlencoded"))
+            assertTrue(postText.endsWith("|form|a=1&b=2"))
+
+            val postJson = provider.bridge.postResponse(
+                url = "$baseUrl/submit",
+                body = "x=9",
+                contentType = "application/json",
+                headersJson = """{"content-type":"text/plain","X-Action":"raw"}"""
+            )
+            val postObj = Json.parseToJsonElement(postJson).jsonObject
+            assertTrue(postObj["body"]!!.jsonPrimitive.content.startsWith("text/plain"))
+        } finally {
+            provider.close()
+        }
+    }
+
+    @Test
+    fun `getBrowsePresets extracts manifest presets without QuickJS runtime`() {
+        val script = """
+            const manifest = {
+                id: "preset-test",
+                name: "Preset Test",
+                version: "1.0.0",
+                browsePresets: [
+                    { id: "trending", label: "Trending", query: "trending", mediaTypes: ["ANIME"], isDefault: true },
+                    { id: "movies", label: "Movies", query: "movies", mediaTypes: ["MOVIE"] }
+                ]
+            };
+        """.trimIndent()
+        val provider = JsPluginProvider(
+            manifest = JsPluginProvider.extractManifest(script),
+            script = script,
+            networkClient = AtrisNetworkClient()
+        )
+        try {
+            val animePresets = provider.getBrowsePresets(MediaType.ANIME)
+            assertEquals(listOf("trending"), animePresets.map { it.id })
+            val moviePresets = provider.getBrowsePresets(MediaType.MOVIE)
+            assertEquals(listOf("movies"), moviePresets.map { it.id })
+        } finally {
+            provider.close()
+        }
     }
 }

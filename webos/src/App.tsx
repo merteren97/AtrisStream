@@ -61,12 +61,22 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (playerSession) return;
-      const scope = exitConfirmOpen || categoryHintOpen ? ".tv-modal" : "#root";
+      const activeDrawer = document.querySelector<HTMLElement>(".tv-drawer");
+      const scope =
+        exitConfirmOpen || categoryHintOpen
+          ? ".tv-modal"
+          : activeDrawer
+          ? ".tv-drawer"
+          : "#root";
 
       if (e.keyCode === TV_KEYS.BACK || e.key === "Escape") {
         e.preventDefault();
         if (categoryHintOpen) {
           void updatePreferences({ hasSeenCategoryOrderHint: true });
+          return;
+        }
+        if (activeDrawer) {
+          activeDrawer.querySelector<HTMLElement>("[data-tv-switcher-close='true']")?.click();
           return;
         }
         if (!goBack()) {
@@ -79,6 +89,10 @@ export default function App() {
         e.preventDefault();
         if (categoryHintOpen) {
           void updatePreferences({ hasSeenCategoryOrderHint: true });
+          return;
+        }
+        if (activeDrawer) {
+          activeDrawer.querySelector<HTMLElement>("[data-tv-switcher-close='true']")?.click();
           return;
         }
         if (!goBack()) {

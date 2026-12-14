@@ -13,17 +13,18 @@ use std::{
     collections::{HashMap, VecDeque},
     net::SocketAddr,
     sync::{
-        atomic::{AtomicU16, Ordering},
+        atomic::{AtomicBool, AtomicU16, Ordering},
         Arc, RwLock,
     },
     time::Duration,
 };
 use tokio::net::TcpListener;
-use url::Url;
+use url::{Host, Url};
 use uuid::Uuid;
 
 const MAX_REGISTRY_ENTRIES: usize = 64;
 const MAX_SNIFFED_HLS_BYTES: usize = 2 * 1024 * 1024;
+const MAX_TEXT_ASSET_BYTES: usize = 4 * 1024 * 1024;
 const INTERNAL_PLAYLIST_XOR_KEY_HEADER: &str = "x-atris-playlist-xor-key";
 
 #[derive(Clone)]
@@ -81,6 +82,7 @@ struct ProxyState {
     client: reqwest::Client,
     streams: Arc<RwLock<Registry<RegisteredStream>>>,
     subtitles: Arc<RwLock<Registry<RegisteredSubtitle>>>,
+    allow_loopback_upstream: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -122,6 +124,7 @@ impl StreamProxyServer {
             client,
             streams: Arc::new(RwLock::new(Registry::default())),
             subtitles: Arc::new(RwLock::new(Registry::default())),
+            allow_loopback_upstream: Arc::new(AtomicBool::new(false)),
         };
 
         let server = Self {
@@ -131,6 +134,13 @@ impl StreamProxyServer {
         };
         server.rebind_locked().await?;
         Ok(server)
+    }
+
+    #[cfg(test)]
+    pub fn set_allow_loopback_upstream(&self, allow: bool) {
+        self.state
+            .allow_loopback_upstream
+            .store(allow, Ordering::Release);
     }
 
     async fn rebind_locked(&self) -> Result<(), String> {
@@ -375,6 +385,13 @@ async fn handle_proxy_asset(
         return (StatusCode::BAD_REQUEST, "Invalid base64url").into_response();
     };
 
+    if let Err((status, msg)) = validate_upstream_url(
+        &target_url,
+        state.allow_loopback_upstream.load(Ordering::Acquire),
+    ) {
+        return (status, msg).into_response();
+    }
+
     let ref_id = query.ref_id.unwrap_or_default();
     let custom_headers = if !ref_id.is_empty() {
         state
@@ -390,6 +407,82 @@ async fn handle_proxy_asset(
     proxy_media_url(&state, &target_url, &custom_headers, &ref_id, &incoming_headers).await
 }
 
+fn validate_upstream_url(
+    target_url: &str,
+    allow_loopback: bool,
+) -> Result<Url, (StatusCode, String)> {
+    let parsed = Url::parse(target_url)
+        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid target URL".to_string()))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        scheme => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("Unsupported URL scheme: {scheme}"),
+            ))
+        }
+    }
+    let Some(host) = parsed.host() else {
+        return Err((StatusCode::BAD_REQUEST, "Target URL missing host".to_string()));
+    };
+    let is_ipv4_blocked = |ip: std::net::Ipv4Addr| -> bool {
+        ip.is_unspecified() || ip.is_link_local() || (!allow_loopback && ip.is_loopback())
+    };
+    let blocked = match host {
+        Host::Domain(domain) => {
+            let lower = domain.trim_end_matches('.').to_ascii_lowercase();
+            !allow_loopback && (lower == "localhost" || lower.ends_with(".localhost"))
+        }
+        Host::Ipv4(ip) => is_ipv4_blocked(ip),
+        Host::Ipv6(ip) => {
+            let is_link_local_v6 = (ip.segments()[0] & 0xffc0) == 0xfe80;
+            let is_mapped_blocked = ip.to_ipv4_mapped().is_some_and(is_ipv4_blocked);
+            ip.is_unspecified()
+                || is_link_local_v6
+                || (!allow_loopback && ip.is_loopback())
+                || is_mapped_blocked
+        }
+    };
+    if blocked {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Upstream host is not allowed".to_string(),
+        ));
+    }
+    Ok(parsed)
+}
+
+async fn read_text_with_limit(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+) -> Result<String, Response> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err((
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("{label} exceeds {max_bytes} byte limit"),
+            )
+                .into_response());
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
+        (StatusCode::BAD_GATEWAY, format!("Failed to read {label}: {e}")).into_response()
+    })? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err((
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("{label} exceeds {max_bytes} byte limit"),
+            )
+                .into_response());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8(buf)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+
 async fn proxy_media_url(
     state: &ProxyState,
     target_url: &str,
@@ -397,6 +490,12 @@ async fn proxy_media_url(
     ref_id: &str,
     incoming_headers: &HeaderMap,
 ) -> Response {
+    if let Err((status, msg)) = validate_upstream_url(
+        target_url,
+        state.allow_loopback_upstream.load(Ordering::Acquire),
+    ) {
+        return (status, msg).into_response();
+    }
     let req_headers = build_upstream_headers(custom_headers, incoming_headers);
     let resp = match state.client.get(target_url).headers(req_headers).send().await {
         Ok(r) => r,
@@ -413,12 +512,9 @@ async fn proxy_media_url(
     let content_length = resp.content_length();
 
     if status.is_success() && is_hls_response(&final_url, content_type.as_deref()) {
-        let playlist_text = match resp.text().await {
+        let playlist_text = match read_text_with_limit(resp, MAX_TEXT_ASSET_BYTES, "M3U8").await {
             Ok(t) => t,
-            Err(e) => {
-                return (StatusCode::BAD_GATEWAY, format!("Failed to read M3U8: {e}"))
-                    .into_response()
-            }
+            Err(err_resp) => return err_resp,
         };
 
         return build_rewritten_hls_response(
@@ -630,15 +726,9 @@ async fn handle_subtitle(
                 .into_response();
         }
 
-        match resp.text().await {
+        match read_text_with_limit(resp, MAX_TEXT_ASSET_BYTES, "subtitle").await {
             Ok(t) => t,
-            Err(e) => {
-                return (
-                    StatusCode::BAD_GATEWAY,
-                    format!("Failed to read subtitle: {e}"),
-                )
-                    .into_response()
-            }
+            Err(err_resp) => return err_resp,
         }
     };
 
@@ -1286,5 +1376,96 @@ mod tests {
         assert_eq!(normalize_media_content_type("image/png"), "video/mp2t");
         assert_eq!(normalize_media_content_type("IMAGE/JPEG"), "video/mp2t");
         assert_eq!(normalize_media_content_type("video/mp2t"), "video/mp2t");
+    }
+
+    #[tokio::test]
+    async fn proxy_rejects_ssrf_schemes_and_private_hosts() {
+        let proxy = StreamProxyServer::start().await.expect("proxy starts");
+        let client = reqwest::Client::new();
+
+        for bad_url in [
+            "file:///etc/passwd",
+            "ftp://example.com/a.mp4",
+            "http://127.0.0.1:8080/secret",
+            "http://localhost:8787/api/v1/info",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://0.0.0.0:8080/",
+            "http://[::1]:8080/",
+            "http://[fe80::1]/",
+        ] {
+            let encoded = base64url_encode(bad_url.as_bytes());
+            let req_url = format!(
+                "{}/proxy-asset?u={}&t={}",
+                proxy.base_url(),
+                encoded,
+                proxy.state.auth_token
+            );
+            let resp = client.get(&req_url).send().await.expect("request completes");
+            assert!(
+                resp.status() == reqwest::StatusCode::FORBIDDEN
+                    || resp.status() == reqwest::StatusCode::BAD_REQUEST,
+                "expected 400/403 for {bad_url}, got {}",
+                resp.status()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn proxy_caps_oversized_m3u8_and_subtitles() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let oversized_len = MAX_TEXT_ASSET_BYTES + 1024;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut req_buf = [0u8; 1024];
+                    let _ = stream.read(&mut req_buf).await;
+                    let req_str = String::from_utf8_lossy(&req_buf);
+                    let ct = if req_str.contains("/big.m3u8") {
+                        "application/vnd.apple.mpegurl"
+                    } else {
+                        "text/vtt"
+                    };
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {oversized_len}\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.flush().await;
+                    let _ = stream.shutdown().await;
+                }
+            }
+        });
+
+        let proxy = StreamProxyServer::start().await.expect("proxy starts");
+        proxy.set_allow_loopback_upstream(true);
+        let client = reqwest::Client::new();
+
+        let m3u8_proxy_url = proxy.register_stream(
+            format!("http://{addr}/big.m3u8"),
+            HashMap::new(),
+        );
+        let m3u8_resp = client
+            .get(&m3u8_proxy_url)
+            .send()
+            .await
+            .expect("m3u8 request completes");
+        assert_eq!(m3u8_resp.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+
+        let sub_proxy_url = proxy.register_subtitle(
+            format!("http://{addr}/big.vtt"),
+            HashMap::new(),
+            SubtitleFormat::VTT,
+        );
+        let sub_resp = client
+            .get(&sub_proxy_url)
+            .send()
+            .await
+            .expect("subtitle request completes");
+        assert_eq!(sub_resp.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+
+        let _ = server.await;
     }
 }

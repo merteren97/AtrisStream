@@ -1,5 +1,5 @@
 import * as http from "http";
-import { executeHttpWorkerFromStdin } from "./httpClient";
+import { executeHttpWorkerFromStdin, runHttpWorkerThread } from "./httpClient";
 import { ServiceRuntime } from "./rpcRouter";
 
 const RPC_METHODS = [
@@ -179,7 +179,24 @@ async function main(): Promise<void> {
   );
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+function isHttpWorkerThread(): boolean {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const wt = require("worker_threads") as {
+      isMainThread?: boolean;
+      workerData?: { mode?: string };
+    };
+    return Boolean(!wt.isMainThread && wt.workerData && wt.workerData.mode === "atris-http-worker");
+  } catch {
+    return false;
+  }
+}
+
+if (isHttpWorkerThread()) {
+  runHttpWorkerThread();
+} else {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

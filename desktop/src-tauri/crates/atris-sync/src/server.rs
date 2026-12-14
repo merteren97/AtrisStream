@@ -14,7 +14,8 @@ use std::{
     future::Future,
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     pin::Pin,
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
+    time::{Duration, Instant},
 };
 use tokio::net::TcpListener;
 use uuid::Uuid;
@@ -22,6 +23,8 @@ use uuid::Uuid;
 use crate::SERVICE_TYPE;
 
 pub const DEFAULT_SYNC_PORT: u16 = 8787;
+const PAIR_MAX_FAILED_ATTEMPTS: usize = 5;
+const PAIR_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
 
 pub type AddSourceCallback =
     Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
@@ -57,6 +60,7 @@ struct SyncServerState {
     port: u16,
     pin: Arc<RwLock<String>>,
     allowed_tokens: Arc<RwLock<HashSet<String>>>,
+    pair_failed_attempts: Arc<Mutex<Vec<Instant>>>,
     on_add_source: Option<AddSourceCallback>,
 }
 
@@ -251,6 +255,7 @@ impl LocalSyncServer {
             port,
             pin: Arc::new(RwLock::new(pin)),
             allowed_tokens: Arc::new(RwLock::new(persisted_tokens)),
+            pair_failed_attempts: Arc::new(Mutex::new(Vec::new())),
             on_add_source,
         };
 
@@ -354,17 +359,49 @@ async fn handle_info(State(state): State<SyncServerState>) -> Json<InfoResponse>
     })
 }
 
+fn is_authorized(state: &SyncServerState, headers: &HeaderMap) -> bool {
+    let token = headers
+        .get("X-Atris-Token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("");
+
+    state
+        .allowed_tokens
+        .read()
+        .map(|tokens| !token.is_empty() && tokens.contains(token))
+        .unwrap_or(false)
+}
+
 async fn handle_pair(
     State(state): State<SyncServerState>,
     Json(req): Json<PairRequest>,
 ) -> Response {
+    let now = Instant::now();
+    if let Ok(mut attempts) = state.pair_failed_attempts.lock() {
+        attempts.retain(|t| now.duration_since(*t) < PAIR_RATE_LIMIT_WINDOW);
+        if attempts.len() >= PAIR_MAX_FAILED_ATTEMPTS {
+            return json_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many failed pairing attempts; please wait before retrying",
+            );
+        }
+    }
+
     let expected_pin = match state.pin.read() {
         Ok(g) => g.clone(),
         Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "PIN state unavailable"),
     };
 
     if req.pin.trim() != expected_pin {
+        if let Ok(mut attempts) = state.pair_failed_attempts.lock() {
+            attempts.push(now);
+        }
         return json_error(StatusCode::UNAUTHORIZED, "Invalid PIN");
+    }
+
+    if let Ok(mut attempts) = state.pair_failed_attempts.lock() {
+        attempts.clear();
     }
 
     let peer_name = req.device_name;
@@ -403,19 +440,7 @@ async fn handle_sync(
     headers: HeaderMap,
     Json(remote_payload): Json<SyncPayload>,
 ) -> Response {
-    let token = headers
-        .get("X-Atris-Token")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .unwrap_or("");
-
-    let authorized = state
-        .allowed_tokens
-        .read()
-        .map(|tokens| !token.is_empty() && tokens.contains(token))
-        .unwrap_or(false);
-
-    if !authorized {
+    if !is_authorized(&state, &headers) {
         return json_error(StatusCode::UNAUTHORIZED, "Invalid or missing sync token");
     }
 
@@ -437,8 +462,12 @@ async fn handle_sync(
 
 async fn handle_add(
     State(state): State<SyncServerState>,
+    headers: HeaderMap,
     Json(req): Json<AddSourceRequest>,
 ) -> Response {
+    if !is_authorized(&state, &headers) {
+        return json_error(StatusCode::UNAUTHORIZED, "Invalid or missing sync token");
+    }
     let url = req.url.trim().to_string();
     if url.is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "Source URL is empty");
@@ -629,9 +658,18 @@ mod tests {
             assert_eq!(stale_pair.status(), StatusCode::UNAUTHORIZED);
         }
 
-        // 7. POST /add returns 200 OK
+        // 7. POST /add requires valid X-Atris-Token
+        let unauth_add = client
+            .post(format!("{base}/add"))
+            .json(&serde_json::json!({ "url": "https://example.com/source.json" }))
+            .send()
+            .await
+            .expect("unauth add request");
+        assert_eq!(unauth_add.status(), StatusCode::UNAUTHORIZED);
+
         let add_resp = client
             .post(format!("{base}/add"))
+            .header("X-Atris-Token", token)
             .json(&serde_json::json!({ "url": "https://example.com/source.json" }))
             .send()
             .await
@@ -641,6 +679,34 @@ mod tests {
         server.shutdown();
         let _ = std::fs::remove_file(server_db_path);
         let _ = std::fs::remove_file(client_db_path);
+    }
+
+    #[tokio::test]
+    async fn pair_rate_limits_after_five_failed_attempts() {
+        let (server, _storage, db_path) = spawn_test_server().await;
+        let base = format!("http://127.0.0.1:{}", server.port());
+        let client = reqwest::Client::new();
+
+        for _ in 0..PAIR_MAX_FAILED_ATTEMPTS {
+            let resp = client
+                .post(format!("{base}/api/v1/pair"))
+                .json(&serde_json::json!({ "pin": "000000" }))
+                .send()
+                .await
+                .expect("failed pair attempt");
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        let throttled = client
+            .post(format!("{base}/api/v1/pair"))
+            .json(&serde_json::json!({ "pin": server.pin() }))
+            .send()
+            .await
+            .expect("rate-limited pair attempt");
+        assert_eq!(throttled.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        server.shutdown();
+        let _ = std::fs::remove_file(db_path);
     }
 
     #[tokio::test]
@@ -699,7 +765,7 @@ mod tests {
             let base = format!("http://127.0.0.1:{}", server.port());
             let sync_resp = client
                 .post(format!("{base}/api/v1/sync"))
-                .header("X-Atris-Token", &token)
+                .header("X-Atris-Token", token)
                 .json(&SyncPayload::default())
                 .send()
                 .await

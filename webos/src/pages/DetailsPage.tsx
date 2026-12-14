@@ -7,7 +7,7 @@ import {
   Film,
   Play,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { SourceSwitcherOverlay } from "../components/SourceSwitcherOverlay";
 import { translate } from "../lib/i18n";
 import { tvApi } from "../lib/lunaClient";
@@ -27,6 +27,7 @@ export function DetailsPage() {
   const [details, setDetails] = useState<MediaDetails | null>(null);
   const [selectedSeason, setSelectedSeason] = useState(1);
   const [episodes, setEpisodes] = useState<Episode[]>([]);
+  const [episodePage, setEpisodePage] = useState(0);
   const [saved, setSaved] = useState(false);
   const [allProgress, setAllProgress] = useState<WatchProgress[]>([]);
   const [latestProgress, setLatestProgress] = useState<WatchProgress | null>(null);
@@ -35,6 +36,7 @@ export function DetailsPage() {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const lastFetchedEpisodesKeyRef = useRef<string | null>(null);
 
   const sourceName = useMemo(() => {
     if (!target) return "";
@@ -58,6 +60,8 @@ export function DetailsPage() {
     setDescExpanded(false);
     setPosterBroken(false);
     setSwitcherOpen(false);
+    setEpisodePage(0);
+    lastFetchedEpisodesKeyRef.current = null;
 
     Promise.all([
       tvApi.getDetails(target.sourceId, target.mediaId, target.mediaType),
@@ -92,6 +96,7 @@ export function DetailsPage() {
     };
   }, [target]);
 
+  const seasonCount = details?.seasons.length ?? 0;
   const effectiveSeasons = useMemo(() => {
     if (!details) return [];
     if (details.seasons.length > 0) return details.seasons;
@@ -105,20 +110,33 @@ export function DetailsPage() {
       ];
     }
     return [];
-  }, [details, lang]);
+  }, [details, seasonCount, lang]);
 
   useEffect(() => {
+    setEpisodePage(0);
     if (!details || effectiveSeasons.length === 0) return;
     const match = effectiveSeasons.find((s) => s.seasonNumber === selectedSeason);
     if (match && match.episodes && match.episodes.length > 0) {
       setEpisodes(match.episodes);
       return;
     }
+    const fetchKey = `${details.sourceId}:${details.id}:${selectedSeason}`;
+    if (lastFetchedEpisodesKeyRef.current === fetchKey) return;
+    lastFetchedEpisodesKeyRef.current = fetchKey;
+
+    let cancelled = false;
     void tvApi
       .getEpisodes(details.sourceId, details.id, selectedSeason)
-      .then(setEpisodes)
-      .catch(() => setEpisodes([]));
-  }, [details, effectiveSeasons, selectedSeason]);
+      .then((list) => {
+        if (!cancelled) setEpisodes(list);
+      })
+      .catch(() => {
+        if (!cancelled) setEpisodes([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [details?.sourceId, details?.id, details?.type, seasonCount, selectedSeason]);
 
   const progressByEp = useMemo(() => {
     const map = new Map<string, WatchProgress>();
@@ -351,6 +369,28 @@ export function DetailsPage() {
                 ))}
               </div>
 
+              {episodes.length > 80 && (
+                <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
+                  {Array.from({ length: Math.ceil(episodes.length / 80) }, (_, pageIdx) => {
+                    const startNum = pageIdx * 80 + 1;
+                    const endNum = Math.min(episodes.length, (pageIdx + 1) * 80);
+                    return (
+                      <button
+                        key={`ep-page-${pageIdx}`}
+                        type="button"
+                        data-tv-focusable="true"
+                        className={`tv-btn${episodePage === pageIdx ? " tv-btn-primary" : ""}`}
+                        onClick={() => setEpisodePage(pageIdx)}
+                      >
+                        <span>
+                          {startNum}–{endNum}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               <div
                 style={{
                   display: "grid",
@@ -358,7 +398,7 @@ export function DetailsPage() {
                   gap: 14,
                 }}
               >
-                {episodes.slice(0, 80).map((ep) => {
+                {episodes.slice(episodePage * 80, (episodePage + 1) * 80).map((ep) => {
                   const prog = progressByEp.get(`${ep.seasonNumber}:${ep.episodeNumber}`);
                   const pct =
                     prog && prog.durationMs > 0

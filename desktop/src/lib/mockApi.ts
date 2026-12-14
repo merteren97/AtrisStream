@@ -1290,6 +1290,7 @@ export const mockApi = {
   mpvSetVolume: async (): Promise<void> => {},
   mpvSetSpeed: async (): Promise<void> => {},
   mpvSelectSubtitle: async (): Promise<void> => {},
+  mpvSelectAudio: async (): Promise<void> => {},
   mpvAddSubtitle: async (): Promise<void> => {},
   mpvSetSubDelay: async (): Promise<void> => {},
   mpvStop: async (): Promise<void> => {},

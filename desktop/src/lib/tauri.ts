@@ -497,6 +497,10 @@ export const api = {
     isTauriRuntime()
       ? invoke<void>("mpv_select_subtitle", { trackId })
       : mockApi.mpvSelectSubtitle(),
+  mpvSelectAudio: (trackId: number | null) =>
+    isTauriRuntime()
+      ? invoke<void>("mpv_select_audio", { trackId })
+      : mockApi.mpvSelectAudio(),
   mpvAddSubtitle: (url: string, headers: Record<string, string>) =>
     isTauriRuntime()
       ? invoke<void>("mpv_add_subtitle", { url, headers })

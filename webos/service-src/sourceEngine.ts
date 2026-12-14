@@ -348,7 +348,7 @@ class JsPluginRunner {
     };
 
     const vmPolyfills = [
-      'if (!String.prototype.replaceAll) { String.prototype.replaceAll = function(s, r) { return String(this).split(s).join(r); }; }',
+      'if (!String.prototype.replaceAll) { String.prototype.replaceAll = function(s, r) { var str = String(this); if (s instanceof RegExp) { if (!s.global) { throw new TypeError("String.prototype.replaceAll called with a non-global RegExp argument"); } return str.replace(s, r); } return typeof r === "function" ? str.replace(new RegExp(String(s).replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&"), "g"), r) : str.split(String(s)).join(String(r)); }; }',
       'if (!Array.prototype.at) { Array.prototype.at = function(n) { var i = n >= 0 ? n : this.length + n; return i >= 0 && i < this.length ? this[i] : undefined; }; }',
       'if (!Object.fromEntries) { Object.fromEntries = function(entries) { var o = {}; if (entries) { for (var i = 0; i < entries.length; i++) { o[entries[i][0]] = entries[i][1]; } } return o; }; }',
     ].join("\n");
@@ -360,7 +360,7 @@ class JsPluginRunner {
 
   private evalJson<T>(expr: string): T {
     const wrapped = `(function(){ var r = ${expr}; return typeof r === 'string' ? r : JSON.stringify(r); })()`;
-    const raw = vm.runInContext(wrapped, this.context, { timeout: 15000 }) as string;
+    const raw = vm.runInContext(wrapped, this.context, { timeout: 45000 }) as string;
     return JSON.parse(raw) as T;
   }
 

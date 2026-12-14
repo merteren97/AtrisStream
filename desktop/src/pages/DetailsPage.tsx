@@ -12,6 +12,7 @@ import {
   Globe,
   Link2,
   Play,
+  RefreshCw,
   Star,
   X,
 } from "lucide-react";
@@ -62,7 +63,13 @@ export function DetailsPage() {
     enabled: Boolean(target),
   });
 
-  const { data: details, isLoading } = useQuery({
+  const {
+    data: details,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
     queryKey: ["details", target?.sourceId, target?.mediaId, target?.mediaType],
     queryFn: () =>
       api.getDetails(target!.sourceId, target!.mediaId, target!.mediaType),
@@ -461,9 +468,87 @@ export function DetailsPage() {
 
   if (!target) return null;
 
+  const navTitle = (target as { title?: string }).title?.trim() || "";
+
+  if (isError) {
+    return (
+      <div className="space-y-6 pb-12">
+        <button
+          type="button"
+          onClick={goBack}
+          aria-label={t.player.back}
+          title={t.player.back}
+          className="btn-obsidian-glass inline-flex h-10 w-10 items-center justify-center rounded-full text-[#CBD5E1] transition-all hover:border-[var(--accent-ice)]/40 hover:text-[#F8FAFC] active:scale-95"
+        >
+          <ChevronLeft className="h-5 w-5" strokeWidth={2.25} />
+        </button>
+
+        <div className="mx-auto max-w-lg rounded-2xl border border-rose-500/30 bg-[#111318] p-8 text-center shadow-2xl">
+          <p className="text-sm font-medium text-rose-300">
+            {error instanceof Error ? error.message : String(error || t.common.error)}
+          </p>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void refetch()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[var(--accent-ice)] px-4 py-2 text-xs font-semibold text-[#0B0E14] transition hover:bg-[var(--accent-ice)]/90"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>{t.common.retry}</span>
+            </button>
+            {navTitle && (
+              <button
+                type="button"
+                onClick={() => setSourceSwitcherOpen(true)}
+                className="btn-obsidian-glass inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
+                <span>{t.sourceSwitch.changeSource}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={goBack}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-xs font-medium text-slate-300 transition hover:bg-white/15 hover:text-white"
+            >
+              <span>{t.player.back}</span>
+            </button>
+          </div>
+        </div>
+
+        {navTitle && (
+          <SourceSwitcherSheet
+            open={sourceSwitcherOpen}
+            onClose={() => setSourceSwitcherOpen(false)}
+            currentSourceId={target.sourceId}
+            currentMediaId={target.mediaId}
+            mediaType={target.mediaType}
+            title={navTitle}
+            onSwitched={(result) => {
+              openDetails({
+                sourceId: result.newSourceId,
+                mediaId: result.newMediaId,
+                mediaType: target.mediaType,
+              });
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+
   if (isLoading || !details) {
     return (
       <div className="space-y-6">
+        <button
+          type="button"
+          onClick={goBack}
+          aria-label={t.player.back}
+          title={t.player.back}
+          className="btn-obsidian-glass inline-flex h-10 w-10 items-center justify-center rounded-full text-[#CBD5E1] transition-all hover:border-[var(--accent-ice)]/40 hover:text-[#F8FAFC] active:scale-95"
+        >
+          <ChevronLeft className="h-5 w-5" strokeWidth={2.25} />
+        </button>
         <div className="h-[320px] w-full animate-pulse rounded-2xl bg-[#111318]" />
         <div className="h-8 w-64 animate-pulse rounded-lg bg-[#111318]" />
       </div>

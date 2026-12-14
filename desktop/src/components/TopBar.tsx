@@ -33,6 +33,7 @@ export function TopBar() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (useAppStore.getState().playerSession) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         searchInputRef.current?.focus();

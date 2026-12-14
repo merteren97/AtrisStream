@@ -44,11 +44,13 @@ const persistedBrowseState: {
   selectedByType: Partial<Record<MediaType, string>>;
   selectedPresetByKey: Record<string, string>;
   listsByKey: Record<string, CachedBrowseList>;
+  sourcesSignature: string;
 } = {
   animeTab: "explore",
   selectedByType: {},
   selectedPresetByKey: {},
   listsByKey: {},
+  sourcesSignature: "",
 };
 
 export function BrowsePage({ mediaType, title }: BrowsePageProps) {
@@ -80,6 +82,22 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
     queryKey: ["sources"],
     queryFn: api.getSources,
   });
+
+  const sourcesSignature = useMemo(
+    () =>
+      sources
+        .map((s) => `${s.id}:${s.version}:${s.enabled ? 1 : 0}`)
+        .sort()
+        .join("|"),
+    [sources]
+  );
+
+  if (sources.length > 0 && persistedBrowseState.sourcesSignature !== sourcesSignature) {
+    if (persistedBrowseState.sourcesSignature !== "") {
+      persistedBrowseState.listsByKey = {};
+    }
+    persistedBrowseState.sourcesSignature = sourcesSignature;
+  }
 
   const categorySources = useMemo(
     () =>
@@ -168,7 +186,9 @@ export function BrowsePage({ mediaType, title }: BrowsePageProps) {
     return def?.id ?? null;
   }, [selectedPresetByKey, presetKey, presets]);
 
-  const listCacheKey = `${targetSourceId}:${mediaType}:${activePresetId ?? "default"}`;
+  const targetSourceVersion =
+    categorySources.find((s) => s.id === targetSourceId)?.version ?? "0";
+  const listCacheKey = `${targetSourceId}@${targetSourceVersion}:${mediaType}:${activePresetId ?? "default"}`;
 
   const [page, setPage] = useState(() => persistedBrowseState.listsByKey[listCacheKey]?.page ?? 1);
   const [items, setItems] = useState<MediaCard[]>(() => persistedBrowseState.listsByKey[listCacheKey]?.items ?? []);

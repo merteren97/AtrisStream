@@ -1,21 +1,25 @@
 package com.atrishub.atrisstream.core.network
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Cache
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import okhttp3.logging.HttpLoggingInterceptor
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.io.File
 import java.io.IOException
-import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * HTTP response metadata and body returned by [AtrisNetworkClient.getResponse] and
@@ -53,10 +57,13 @@ open class AtrisNetworkClient(
         .addNetworkInterceptor(
             Interceptor { chain ->
                 val request = chain.request()
-                val updated = if (request.header("User-Agent") == null) {
-                    request.newBuilder()
-                        .header("User-Agent", DEFAULT_USER_AGENT)
-                        .build()
+                val needsUa = request.header("User-Agent") == null
+                val needsLang = request.header("Accept-Language") == null
+                val updated = if (needsUa || needsLang) {
+                    request.newBuilder().apply {
+                        if (needsUa) header("User-Agent", DEFAULT_USER_AGENT)
+                        if (needsLang) header("Accept-Language", DEFAULT_ACCEPT_LANGUAGE)
+                    }.build()
                 } else {
                     request
                 }
@@ -77,9 +84,9 @@ open class AtrisNetworkClient(
     suspend fun getText(
         url: String,
         headers: Map<String, String> = emptyMap()
-    ): String = withContext(Dispatchers.IO) {
+    ): String {
         val request = buildRequest(url, headers).get().build()
-        baseClient.newCall(request).execute().use { response ->
+        return baseClient.newCall(request).await { response ->
             if (!response.isSuccessful) {
                 throw IOException("HTTP ${response.code} for GET $url")
             }
@@ -92,10 +99,10 @@ open class AtrisNetworkClient(
         body: String,
         contentType: String = "application/json",
         headers: Map<String, String> = emptyMap()
-    ): String = withContext(Dispatchers.IO) {
+    ): String {
         val requestBody = body.toRequestBody(contentType.toMediaType())
         val request = buildRequest(url, headers).post(requestBody).build()
-        baseClient.newCall(request).execute().use { response ->
+        return baseClient.newCall(request).await { response ->
             if (!response.isSuccessful) {
                 throw IOException("HTTP ${response.code} for POST $url")
             }
@@ -106,9 +113,9 @@ open class AtrisNetworkClient(
     suspend fun getResponse(
         url: String,
         headers: Map<String, String> = emptyMap()
-    ): HttpResponseData = withContext(Dispatchers.IO) {
+    ): HttpResponseData {
         val request = buildRequest(url, headers).get().build()
-        executeResponse(request)
+        return baseClient.newCall(request).await(::mapResponseData)
     }
 
     suspend fun postResponse(
@@ -116,10 +123,10 @@ open class AtrisNetworkClient(
         body: String,
         contentType: String = "application/json",
         headers: Map<String, String> = emptyMap()
-    ): HttpResponseData = withContext(Dispatchers.IO) {
+    ): HttpResponseData {
         val requestBody = body.toRequestBody(contentType.toMediaType())
         val request = buildRequest(url, headers).post(requestBody).build()
-        executeResponse(request)
+        return baseClient.newCall(request).await(::mapResponseData)
     }
 
     suspend fun getDocument(
@@ -133,19 +140,12 @@ open class AtrisNetworkClient(
     suspend fun headStatus(
         url: String,
         headers: Map<String, String> = emptyMap()
-    ): Int = withContext(Dispatchers.IO) {
+    ): Int {
         val request = buildRequest(url, headers).head().build()
-        baseClient.newCall(request).execute().use { response ->
-            response.code
-        }
+        return baseClient.newCall(request).await { it.code }
     }
 
-    private val headerClientCache = Collections.synchronizedMap(
-        object : LinkedHashMap<Map<String, String>, OkHttpClient>(8, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Map<String, String>, OkHttpClient>?): Boolean =
-                size > 8
-        }
-    )
+    private val headerClientCache = ConcurrentHashMap<Map<String, String>, OkHttpClient>()
 
     /**
      * Returns an [OkHttpClient] sharing [cookieJar] and base configuration,
@@ -155,36 +155,62 @@ open class AtrisNetworkClient(
         if (headers.isEmpty()) {
             return baseClient
         }
-        headerClientCache[headers]?.let { return it }
-        val derived = baseClient.newBuilder()
-            .addInterceptor { chain ->
-                val original = chain.request()
-                val builder = original.newBuilder()
-                for ((key, value) in headers) {
-                    if (original.header(key) == null) {
-                        builder.header(key, value)
+        if (headerClientCache.size > 32) {
+            headerClientCache.clear()
+        }
+        val key = headers.toMap()
+        return headerClientCache.computeIfAbsent(key) { stableHeaders ->
+            baseClient.newBuilder()
+                .addInterceptor { chain ->
+                    val original = chain.request()
+                    val builder = original.newBuilder()
+                    for ((k, v) in stableHeaders) {
+                        if (original.header(k) == null) {
+                            builder.header(k, v)
+                        }
                     }
+                    chain.proceed(builder.build())
                 }
-                chain.proceed(builder.build())
-            }
-            .build()
-        headerClientCache[headers.toMap()] = derived
-        return derived
+                .build()
+        }
     }
 
-    private fun executeResponse(request: Request): HttpResponseData {
-        return baseClient.newCall(request).execute().use { response ->
-            val responseHeaders = linkedMapOf<String, MutableList<String>>()
-            for (i in 0 until response.headers.size) {
-                val name = response.headers.name(i).lowercase(Locale.ROOT)
-                responseHeaders.getOrPut(name) { mutableListOf() }.add(response.headers.value(i))
-            }
-            HttpResponseData(
-                status = response.code,
-                headers = responseHeaders.mapValues { (_, values) -> values.joinToString("\n") },
-                body = response.body?.string().orEmpty()
-            )
+    private suspend fun <T> Call.await(mapper: (Response) -> T): T =
+        suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { cancel() }
+            enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(e)
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val result = response.use(mapper)
+                        if (continuation.isActive) {
+                            continuation.resume(result)
+                        }
+                    } catch (t: Throwable) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(t)
+                        }
+                    }
+                }
+            })
         }
+
+    private fun mapResponseData(response: Response): HttpResponseData {
+        val responseHeaders = linkedMapOf<String, MutableList<String>>()
+        for (i in 0 until response.headers.size) {
+            val name = response.headers.name(i).lowercase(Locale.ROOT)
+            responseHeaders.getOrPut(name) { mutableListOf() }.add(response.headers.value(i))
+        }
+        return HttpResponseData(
+            status = response.code,
+            headers = responseHeaders.mapValues { (_, values) -> values.joinToString("\n") },
+            body = response.body?.string().orEmpty()
+        )
     }
 
     private fun buildRequest(
@@ -200,6 +226,7 @@ open class AtrisNetworkClient(
 
     companion object {
         const val DEFAULT_TIMEOUT_SECONDS = 20L
+        const val DEFAULT_ACCEPT_LANGUAGE = "en-US,en;q=0.9"
         const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"

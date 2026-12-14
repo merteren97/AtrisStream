@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +42,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.nativeKeyCode
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -356,7 +358,23 @@ fun AtrisPlayerScreen(
                     }
                 }
             },
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = {
+                            if (activeDrawer != PlayerDrawerType.NONE) {
+                                activeDrawer = PlayerDrawerType.NONE
+                                wakeHud()
+                            } else if (isHudVisible) {
+                                isHudVisible = false
+                                runCatching { rootFocusRequester.requestFocus() }
+                            } else {
+                                wakeHud()
+                            }
+                        }
+                    )
+                }
         )
 
         // Buffering / stream loading spinner
@@ -385,6 +403,11 @@ fun AtrisPlayerScreen(
                         playerState.retryCurrentStream()
                     }
                 },
+                onSwitchServer = if (streamError == null && playerState.streams.size > 1) {
+                    { playerState.switchToNextServer() }
+                } else {
+                    null
+                },
                 onBack = onBack,
                 modifier = Modifier.align(Alignment.Center)
             )
@@ -395,7 +418,23 @@ fun AtrisPlayerScreen(
             visible = isHudVisible && activeError == null,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = {
+                            if (activeDrawer != PlayerDrawerType.NONE) {
+                                activeDrawer = PlayerDrawerType.NONE
+                                wakeHud()
+                            } else if (isHudVisible) {
+                                isHudVisible = false
+                                runCatching { rootFocusRequester.requestFocus() }
+                            } else {
+                                wakeHud()
+                            }
+                        }
+                    )
+                }
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 val selectedQualityLabel = playerState.qualityOptions
@@ -461,7 +500,8 @@ private fun PlayerErrorCard(
     message: String,
     onRetry: () -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSwitchServer: (() -> Unit)? = null
 ) {
     val retryFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
@@ -497,6 +537,12 @@ private fun PlayerErrorCard(
                 isHighlighted = true,
                 modifier = Modifier.focusRequester(retryFocus)
             )
+            if (onSwitchServer != null) {
+                TvPlayerButton(
+                    onClick = onSwitchServer,
+                    label = stringResource(R.string.player_error_switch_server)
+                )
+            }
             TvPlayerButton(
                 onClick = onBack,
                 label = stringResource(R.string.player_error_back)

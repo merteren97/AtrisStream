@@ -123,7 +123,8 @@ class AnimeXProvider(
     }
 
     override suspend fun getDetails(id: String, type: MediaType): MediaDetails {
-        val body = networkClient.getText("$SITE_URL/anime/$id/__data.json", SITE_HEADERS)
+        val encodedId = URLEncoder.encode(id, StandardCharsets.UTF_8.name()).replace("+", "%20")
+        val body = networkClient.getText("$SITE_URL/anime/$encodedId/__data.json", SITE_HEADERS)
         return parseAnimeDetailsData(id, body)
     }
 
@@ -139,7 +140,8 @@ class AnimeXProvider(
         episode: Int?
     ): StreamResult {
         val epNum = episode ?: 1
-        val detailsBody = networkClient.getText("$SITE_URL/anime/$mediaId/__data.json", SITE_HEADERS)
+        val encodedMediaId = URLEncoder.encode(mediaId, StandardCharsets.UTF_8.name()).replace("+", "%20")
+        val detailsBody = networkClient.getText("$SITE_URL/anime/$encodedMediaId/__data.json", SITE_HEADERS)
         val watchSlug = computeWatchSlug(mediaId, detailsBody)
         val watchUrl = "$SITE_URL/watch/$watchSlug-episode-$epNum/__data.json?x-sveltekit-invalidated=01"
         val body = networkClient.getText(watchUrl, SITE_HEADERS)

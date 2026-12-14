@@ -53,6 +53,7 @@ class JsPluginProvider(
 
     private var quickJs: QuickJs? = null
     private val closed = AtomicBoolean(false)
+    private val cachedBrowsePresets: List<BrowsePreset> by lazy { extractBrowsePresets(script) }
 
     internal val bridge: AtrisHttpBridge = object : AtrisHttpBridge {
         override fun get(url: String, headersJson: String?): String = runBlocking {
@@ -65,11 +66,12 @@ class JsPluginProvider(
             contentType: String?,
             headersJson: String?
         ): String = runBlocking {
+            val headers = parseHeaders(headersJson)
             networkClient.postText(
                 url = url,
                 body = body,
-                contentType = contentType?.takeIf { it.isNotBlank() } ?: "application/json",
-                headers = parseHeaders(headersJson)
+                contentType = resolvePostContentType(contentType, headers),
+                headers = headers
             )
         }
 
@@ -85,12 +87,13 @@ class JsPluginProvider(
             contentType: String?,
             headersJson: String?
         ): String = runBlocking {
+            val headers = parseHeaders(headersJson)
             encodeHttpResponse(
                 networkClient.postResponse(
                     url = url,
                     body = body,
-                    contentType = contentType?.takeIf { it.isNotBlank() } ?: "application/json",
-                    headers = parseHeaders(headersJson)
+                    contentType = resolvePostContentType(contentType, headers),
+                    headers = headers
                 )
             )
         }
@@ -102,15 +105,7 @@ class JsPluginProvider(
     }
 
     override fun getBrowsePresets(type: MediaType): List<BrowsePreset> {
-        return runCatching {
-            val raw = runBlocking {
-                evalString(
-                    "(function(){ if (typeof getBrowsePresets === 'function') { var r = getBrowsePresets(${quoteJs(type.name)}); return typeof r === 'string' ? r : JSON.stringify(r || []); } if (typeof manifest === 'object' && manifest && Array.isArray(manifest.browsePresets)) { return JSON.stringify(manifest.browsePresets); } return '[]'; })()"
-                )
-            }
-            json.decodeFromString<List<BrowsePreset>>(raw)
-                .filter { it.mediaTypes.isEmpty() || type in it.mediaTypes }
-        }.getOrDefault(emptyList())
+        return cachedBrowsePresets.filter { it.mediaTypes.isEmpty() || type in it.mediaTypes }
     }
 
     override suspend fun browseFiltered(
@@ -198,6 +193,18 @@ class JsPluginProvider(
         executor.shutdown()
     }
 
+    private fun resolvePostContentType(
+        contentType: String?,
+        headers: Map<String, String>
+    ): String {
+        val headerContentType = headers.entries.firstOrNull {
+            it.key.equals("Content-Type", ignoreCase = true)
+        }?.value?.takeIf { it.isNotBlank() }
+        return headerContentType
+            ?: contentType?.takeIf { it.isNotBlank() }
+            ?: "application/json"
+    }
+
     private fun parseHeaders(headersJson: String?): Map<String, String> {
         if (headersJson.isNullOrBlank()) return emptyMap()
         return runCatching {
@@ -234,7 +241,8 @@ class JsPluginProvider(
         val version: String = "1.0.0",
         val baseUrl: String = "",
         val supportedTypes: List<String> = listOf("MOVIE", "TV"),
-        val languages: List<String> = listOf("en")
+        val languages: List<String> = listOf("en"),
+        val browsePresets: List<BrowsePreset> = emptyList()
     )
 
     companion object {
@@ -296,20 +304,64 @@ class JsPluginProvider(
             }
         """.trimIndent()
 
-        private val MANIFEST_REGEX = Regex(
-            """(?:var|let|const)\s+manifest\s*=\s*(\{[\s\S]*?\})\s*;""",
+        private val MANIFEST_DECL_REGEX = Regex(
+            """(?:var|let|const)\s+manifest\s*=\s*\{""",
             setOf(RegexOption.MULTILINE)
         )
+
+        private fun extractManifestObjectJson(script: String): String? {
+            val match = MANIFEST_DECL_REGEX.find(script) ?: return null
+            val startIdx = match.range.last
+            var depth = 0
+            var inSingle = false
+            var inDouble = false
+            var escaped = false
+            for (i in startIdx until script.length) {
+                val ch = script[i]
+                if (escaped) {
+                    escaped = false
+                    continue
+                }
+                if (ch == '\\' && (inSingle || inDouble)) {
+                    escaped = true
+                    continue
+                }
+                if (ch == '\'' && !inDouble) {
+                    inSingle = !inSingle
+                    continue
+                }
+                if (ch == '"' && !inSingle) {
+                    inDouble = !inDouble
+                    continue
+                }
+                if (!inSingle && !inDouble) {
+                    if (ch == '{') {
+                        depth++
+                    } else if (ch == '}') {
+                        depth--
+                        if (depth == 0) {
+                            return script.substring(startIdx, i + 1)
+                                .replace(Regex("""(?m)(^|[{,])\s*(\w+)\s*:"""), "$1\"$2\":")
+                                .replace("'", "\"")
+                        }
+                    }
+                }
+            }
+            return null
+        }
+
+        internal fun extractBrowsePresets(script: String): List<BrowsePreset> {
+            val rawObj = extractManifestObjectJson(script) ?: return emptyList()
+            val parsed = runCatching { json.decodeFromString(JsManifestDto.serializer(), rawObj) }.getOrNull()
+            return parsed?.browsePresets.orEmpty()
+        }
 
         /**
          * Extracts `manifest` metadata from a JS plugin source without requiring native QuickJS runtime.
          */
         fun extractManifest(script: String, fallbackUrl: String = ""): ProviderManifest {
-            val match = MANIFEST_REGEX.find(script)
-            if (match != null) {
-                val rawObj = match.groupValues[1]
-                    .replace(Regex("""(?m)(^|[{,])\s*(\w+)\s*:"""), "$1\"$2\":")
-                    .replace("'", "\"")
+            val rawObj = extractManifestObjectJson(script)
+            if (rawObj != null) {
                 val parsed = runCatching { json.decodeFromString(JsManifestDto.serializer(), rawObj) }.getOrNull()
                 if (parsed != null && !parsed.id.isNullOrBlank()) {
                     return ProviderManifest(

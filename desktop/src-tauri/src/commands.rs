@@ -935,16 +935,25 @@ pub async fn mpv_load(
 ) -> Result<(), String> {
     let prefs = state.storage.get_preferences().unwrap_or_default();
     let appearance = subtitle_appearance.unwrap_or(prefs.subtitle_appearance);
-    state.mpv.load(
-        window,
-        top_inset_logical.unwrap_or(36.0),
-        url,
-        headers.unwrap_or_default(),
-        resume_position_ms,
-        subtitles.unwrap_or_default(),
-        appearance,
-        prefs.hardware_decoding,
-    )
+    let mpv = Arc::clone(&state.mpv);
+    let headers = headers.unwrap_or_default();
+    let subtitles = subtitles.unwrap_or_default();
+    let top_inset = top_inset_logical.unwrap_or(36.0);
+    let hw_dec = prefs.hardware_decoding;
+    tokio::task::spawn_blocking(move || {
+        mpv.load(
+            window,
+            top_inset,
+            url,
+            headers,
+            resume_position_ms,
+            subtitles,
+            appearance,
+            hw_dec,
+        )
+    })
+    .await
+    .map_err(|e| format!("mpv_load task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -987,6 +996,16 @@ pub async fn mpv_select_subtitle(
     state
         .mpv
         .select_subtitle(track_id.map(|id| id.to_string()))
+}
+
+#[tauri::command]
+pub async fn mpv_select_audio(
+    state: State<'_, AppState>,
+    track_id: Option<i64>,
+) -> Result<(), String> {
+    state
+        .mpv
+        .select_audio(track_id.map(|id| id.to_string()))
 }
 
 #[tauri::command]
@@ -1133,7 +1152,10 @@ pub fn set_orientation_mode(mode: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn mpv_stop(state: State<'_, AppState>) -> Result<(), String> {
-    state.mpv.stop()
+    let mpv = Arc::clone(&state.mpv);
+    tokio::task::spawn_blocking(move || mpv.stop())
+        .await
+        .map_err(|e| format!("mpv_stop task failed: {e}"))?
 }
 
 #[tauri::command]

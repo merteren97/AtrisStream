@@ -24,6 +24,13 @@ import androidx.media3.exoplayer.upstream.DefaultAllocator
 import com.atrishub.atrisstream.core.model.StreamResult
 import com.atrishub.atrisstream.core.model.StreamSource
 import com.atrishub.atrisstream.core.model.SubtitleTrack
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
 /**
@@ -147,21 +154,49 @@ class AtrisPlayerState(
     private var currentStreamResult: StreamResult? = null
     private var pausedPositionMs: Long = 0L
     private var wasStoppedInBackground: Boolean = false
+    private val triedStreamIndices = mutableSetOf<Int>()
+    private val stateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val bufferingWatchdog = BufferingWatchdog(
+        scope = stateScope,
+        timeoutMs = BUFFERING_TIMEOUT_MS,
+        onTimeout = ::handleBufferingTimeout
+    )
 
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(playing: Boolean) {
             isPlaying = playing
         }
 
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady && player.playbackState == Player.STATE_BUFFERING && playbackError == null) {
+                bufferingWatchdog.start()
+            } else if (!playWhenReady) {
+                bufferingWatchdog.cancel()
+            }
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             isBuffering = playbackState == Player.STATE_BUFFERING
-            if (playbackState == Player.STATE_READY) {
-                playbackError = null
-                syncPositions()
-            } else if (playbackState == Player.STATE_ENDED) {
-                syncPositions()
-                val finalPos = if (durationMs > 0L) durationMs else currentPositionMs
-                onPlaybackEnded?.invoke(finalPos, durationMs)
+            when (playbackState) {
+                Player.STATE_BUFFERING -> {
+                    if (player.playWhenReady && playbackError == null) {
+                        bufferingWatchdog.start()
+                    }
+                }
+                Player.STATE_READY -> {
+                    bufferingWatchdog.cancel()
+                    playbackError = null
+                    syncPositions()
+                }
+                Player.STATE_ENDED -> {
+                    bufferingWatchdog.cancel()
+                    syncPositions()
+                    val finalPos = if (durationMs > 0L) durationMs else currentPositionMs
+                    onPlaybackEnded?.invoke(finalPos, durationMs)
+                }
+                else -> {
+                    bufferingWatchdog.cancel()
+                }
             }
         }
 
@@ -170,6 +205,7 @@ class AtrisPlayerState(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            bufferingWatchdog.cancel()
             isBuffering = false
             playbackError = error.localizedMessage ?: "Playback failed (${error.errorCodeName})"
         }
@@ -195,6 +231,8 @@ class AtrisPlayerState(
         this.currentStreamResult = streamResult
         this.pausedPositionMs = 0L
         this.wasStoppedInBackground = false
+        this.triedStreamIndices.clear()
+        this.bufferingWatchdog.cancel()
 
         streams = streamResult.streams
         subtitles = streamResult.subtitles
@@ -241,8 +279,18 @@ class AtrisPlayerState(
     fun retryCurrentStream() {
         val stream = currentStream ?: return
         val resumePos = player.currentPosition.coerceAtLeast(0L)
+        triedStreamIndices.clear()
         playbackError = null
         prepareStream(stream = stream, startPositionMs = resumePos, playWhenReady = true)
+    }
+
+    /**
+     * Switches to the next available server in [streams], wrapping around if needed.
+     */
+    fun switchToNextServer() {
+        if (streams.size <= 1) return
+        val nextIndex = (currentStreamIndex + 1) % streams.size
+        switchServer(nextIndex)
     }
 
     /**
@@ -398,6 +446,8 @@ class AtrisPlayerState(
      * Stops and clears media items and resets playback position state (e.g. when switching episodes).
      */
     fun clearPlayback() {
+        bufferingWatchdog.cancel()
+        triedStreamIndices.clear()
         player.stop()
         player.clearMediaItems()
         currentStreamResult = null
@@ -417,6 +467,7 @@ class AtrisPlayerState(
      * Saves the current position and stops the player when moving to background.
      */
     fun stopForBackground() {
+        bufferingWatchdog.cancel()
         if (currentStreamResult != null && player.mediaItemCount > 0) {
             pausedPositionMs = player.currentPosition.coerceAtLeast(0L)
             wasStoppedInBackground = true
@@ -440,8 +491,28 @@ class AtrisPlayerState(
     }
 
     fun release() {
+        bufferingWatchdog.cancel()
+        stateScope.cancel()
         player.removeListener(listener)
         player.release()
+    }
+
+    private fun handleBufferingTimeout() {
+        if (player.playbackState != Player.STATE_BUFFERING || !player.playWhenReady) {
+            return
+        }
+        val nextIndex = nextFallbackServerIndex(
+            currentIndex = currentStreamIndex,
+            totalCount = streams.size,
+            triedIndices = triedStreamIndices
+        )
+        if (nextIndex != null) {
+            switchServer(nextIndex)
+        } else {
+            isBuffering = false
+            player.pause()
+            playbackError = "Stream timed out while buffering. Please retry or switch server."
+        }
     }
 
     private fun prepareStream(
@@ -449,7 +520,13 @@ class AtrisPlayerState(
         startPositionMs: Long,
         playWhenReady: Boolean
     ) {
+        triedStreamIndices.add(currentStreamIndex)
         isBuffering = true
+        if (playWhenReady) {
+            bufferingWatchdog.start()
+        } else {
+            bufferingWatchdog.cancel()
+        }
         val mediaSourceFactory = if (stream.headers.isEmpty()) {
             defaultMediaSourceFactory
         } else {
@@ -519,5 +596,45 @@ class AtrisPlayerState(
                 (externalMatch ?: langMatch)?.let { selectTextTrack(it) }
             }
         }
+    }
+
+    companion object {
+        internal const val BUFFERING_TIMEOUT_MS = 18_000L
+
+        internal fun nextFallbackServerIndex(
+            currentIndex: Int,
+            totalCount: Int,
+            triedIndices: Set<Int>
+        ): Int? {
+            if (totalCount <= 1) return null
+            for (offset in 1 until totalCount) {
+                val candidate = (currentIndex + offset) % totalCount
+                if (candidate !in triedIndices) {
+                    return candidate
+                }
+            }
+            return null
+        }
+    }
+}
+
+internal class BufferingWatchdog(
+    private val scope: CoroutineScope,
+    private val timeoutMs: Long = AtrisPlayerState.BUFFERING_TIMEOUT_MS,
+    private val onTimeout: () -> Unit
+) {
+    private var job: Job? = null
+
+    fun start() {
+        job?.cancel()
+        job = scope.launch {
+            delay(timeoutMs)
+            onTimeout()
+        }
+    }
+
+    fun cancel() {
+        job?.cancel()
+        job = null
     }
 }

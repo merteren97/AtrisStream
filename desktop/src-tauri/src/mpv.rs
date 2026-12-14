@@ -21,6 +21,7 @@ const MPV_FORMAT_INT64: c_int = 4;
 const MPV_FORMAT_DOUBLE: c_int = 5;
 const MPV_FORMAT_NODE: c_int = 6;
 const MPV_FORMAT_NODE_ARRAY: c_int = 7;
+const MPV_FORMAT_NODE_MAP: c_int = 8;
 
 const MPV_EVENT_NONE: c_int = 0;
 const MPV_EVENT_SHUTDOWN: c_int = 1;
@@ -282,6 +283,15 @@ pub struct PlayerCapabilities {
     pub webview_proxy_port: u16,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MpvAudioTrack {
+    pub id: i64,
+    pub title: Option<String>,
+    pub lang: Option<String>,
+    pub selected: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MpvPlaybackState {
@@ -294,6 +304,8 @@ pub struct MpvPlaybackState {
     pub speed: f64,
     pub eof_reached: bool,
     pub error: Option<String>,
+    #[serde(default)]
+    pub audio_tracks: Vec<MpvAudioTrack>,
 }
 
 impl Default for MpvPlaybackState {
@@ -308,6 +320,7 @@ impl Default for MpvPlaybackState {
             speed: 1.0,
             eof_reached: false,
             error: None,
+            audio_tracks: Vec::new(),
         }
     }
 }
@@ -420,6 +433,7 @@ impl MpvController {
             api.observe_property(ctx, "paused-for-cache", MPV_FORMAT_FLAG);
             api.observe_property(ctx, "volume", MPV_FORMAT_DOUBLE);
             api.observe_property(ctx, "speed", MPV_FORMAT_DOUBLE);
+            api.observe_property(ctx, "track-list", MPV_FORMAT_NODE);
 
             Ok(())
         })();
@@ -441,6 +455,7 @@ impl MpvController {
                 speed: 1.0,
                 eof_reached: false,
                 error: None,
+                audio_tracks: Vec::new(),
             };
             let _ = app_handle.emit("mpv-state", st.clone());
         }
@@ -544,6 +559,14 @@ impl MpvController {
                                         st.speed = unsafe { *prop.data.cast::<f64>() };
                                         changed = true;
                                     }
+                                    ("track-list", MPV_FORMAT_NODE) => {
+                                        let node = unsafe { &*prop.data.cast::<MpvNode>() };
+                                        let tracks = unsafe { parse_audio_tracks_from_node(node) };
+                                        if st.audio_tracks != tracks {
+                                            st.audio_tracks = tracks;
+                                            changed = true;
+                                        }
+                                    }
                                     _ => {}
                                 }
                                 if changed {
@@ -588,6 +611,7 @@ impl MpvController {
         }
     }
 
+    #[cfg(test)]
     pub fn on_window_resized(&self) {
         self.on_window_updated(None);
     }
@@ -638,6 +662,13 @@ impl MpvController {
         let sess = guard.as_ref().ok_or("No active mpv session")?;
         let val = track_id.unwrap_or_else(|| "no".to_string());
         sess.api.set_property_str(sess.handle.0, "sid", &val)
+    }
+
+    pub fn select_audio(&self, track_id: Option<String>) -> Result<(), String> {
+        let guard = self.session.lock().map_err(|_| "Session lock poisoned")?;
+        let sess = guard.as_ref().ok_or("No active mpv session")?;
+        let val = track_id.unwrap_or_else(|| "auto".to_string());
+        sess.api.set_property_str(sess.handle.0, "aid", &val)
     }
 
     pub fn add_subtitle(&self, url: &str) -> Result<(), String> {
@@ -842,6 +873,81 @@ fn subtitle_appearance_properties(appearance: &SubtitleAppearance) -> Vec<(&'sta
     ]
 }
 
+unsafe fn parse_audio_tracks_from_node(node: &MpvNode) -> Vec<MpvAudioTrack> {
+    if node.format != MPV_FORMAT_NODE_ARRAY || node.u.list.is_null() {
+        return Vec::new();
+    }
+    let list = &*node.u.list;
+    if list.num <= 0 || list.values.is_null() {
+        return Vec::new();
+    }
+
+    let mut tracks = Vec::new();
+    let count = list.num as usize;
+    for i in 0..count {
+        let item = &*list.values.add(i);
+        if item.format != MPV_FORMAT_NODE_MAP || item.u.list.is_null() {
+            continue;
+        }
+        let map = &*item.u.list;
+        if map.num <= 0 || map.keys.is_null() || map.values.is_null() {
+            continue;
+        }
+
+        let mut track_type: Option<String> = None;
+        let mut id: Option<i64> = None;
+        let mut title: Option<String> = None;
+        let mut lang: Option<String> = None;
+        let mut selected = false;
+
+        let map_count = map.num as usize;
+        for j in 0..map_count {
+            let key_ptr = *map.keys.add(j);
+            if key_ptr.is_null() {
+                continue;
+            }
+            let key = CStr::from_ptr(key_ptr).to_string_lossy();
+            let val = &*map.values.add(j);
+            match key.as_ref() {
+                "type" if val.format == MPV_FORMAT_STRING && !val.u.string.is_null() => {
+                    track_type = Some(CStr::from_ptr(val.u.string).to_string_lossy().into_owned());
+                }
+                "id" if val.format == MPV_FORMAT_INT64 => {
+                    id = Some(val.u.int64);
+                }
+                "title" if val.format == MPV_FORMAT_STRING && !val.u.string.is_null() => {
+                    let s = CStr::from_ptr(val.u.string).to_string_lossy().into_owned();
+                    if !s.trim().is_empty() {
+                        title = Some(s);
+                    }
+                }
+                "lang" if val.format == MPV_FORMAT_STRING && !val.u.string.is_null() => {
+                    let s = CStr::from_ptr(val.u.string).to_string_lossy().into_owned();
+                    if !s.trim().is_empty() {
+                        lang = Some(s);
+                    }
+                }
+                "selected" if val.format == MPV_FORMAT_FLAG => {
+                    selected = val.u.flag != 0;
+                }
+                _ => {}
+            }
+        }
+
+        if track_type.as_deref() == Some("audio") {
+            if let Some(track_id) = id {
+                tracks.push(MpvAudioTrack {
+                    id: track_id,
+                    title,
+                    lang,
+                    selected,
+                });
+            }
+        }
+    }
+    tracks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -920,5 +1026,124 @@ mod tests {
         assert!(ctrl.stop().is_ok());
         ctrl.resize_viewport(36.0, Some(1.0));
         ctrl.on_window_resized();
+    }
+
+    #[test]
+    fn parse_audio_tracks_from_node_extracts_audio_entries_safely() {
+        let k_type = CString::new("type").unwrap();
+        let k_id = CString::new("id").unwrap();
+        let k_title = CString::new("title").unwrap();
+        let k_lang = CString::new("lang").unwrap();
+        let k_selected = CString::new("selected").unwrap();
+
+        let v_audio = CString::new("audio").unwrap();
+        let v_video = CString::new("video").unwrap();
+        let v_title = CString::new("Japanese 2.0").unwrap();
+        let v_lang = CString::new("jpn").unwrap();
+
+        let mut audio_keys = [
+            k_type.as_ptr().cast_mut(),
+            k_id.as_ptr().cast_mut(),
+            k_title.as_ptr().cast_mut(),
+            k_lang.as_ptr().cast_mut(),
+            k_selected.as_ptr().cast_mut(),
+        ];
+        let mut audio_vals = [
+            MpvNode {
+                u: MpvNodeValue {
+                    string: v_audio.as_ptr().cast_mut(),
+                },
+                format: MPV_FORMAT_STRING,
+            },
+            MpvNode {
+                u: MpvNodeValue { int64: 2 },
+                format: MPV_FORMAT_INT64,
+            },
+            MpvNode {
+                u: MpvNodeValue {
+                    string: v_title.as_ptr().cast_mut(),
+                },
+                format: MPV_FORMAT_STRING,
+            },
+            MpvNode {
+                u: MpvNodeValue {
+                    string: v_lang.as_ptr().cast_mut(),
+                },
+                format: MPV_FORMAT_STRING,
+            },
+            MpvNode {
+                u: MpvNodeValue { flag: 1 },
+                format: MPV_FORMAT_FLAG,
+            },
+        ];
+        let mut audio_map = MpvNodeList {
+            num: 5,
+            values: audio_vals.as_mut_ptr(),
+            keys: audio_keys.as_mut_ptr(),
+        };
+
+        let mut video_keys = [k_type.as_ptr().cast_mut(), k_id.as_ptr().cast_mut()];
+        let mut video_vals = [
+            MpvNode {
+                u: MpvNodeValue {
+                    string: v_video.as_ptr().cast_mut(),
+                },
+                format: MPV_FORMAT_STRING,
+            },
+            MpvNode {
+                u: MpvNodeValue { int64: 1 },
+                format: MPV_FORMAT_INT64,
+            },
+        ];
+        let mut video_map = MpvNodeList {
+            num: 2,
+            values: video_vals.as_mut_ptr(),
+            keys: video_keys.as_mut_ptr(),
+        };
+
+        let mut items = [
+            MpvNode {
+                u: MpvNodeValue {
+                    list: &mut video_map,
+                },
+                format: MPV_FORMAT_NODE_MAP,
+            },
+            MpvNode {
+                u: MpvNodeValue {
+                    list: &mut audio_map,
+                },
+                format: MPV_FORMAT_NODE_MAP,
+            },
+        ];
+        let mut root_list = MpvNodeList {
+            num: 2,
+            values: items.as_mut_ptr(),
+            keys: ptr::null_mut(),
+        };
+        let root = MpvNode {
+            u: MpvNodeValue {
+                list: &mut root_list,
+            },
+            format: MPV_FORMAT_NODE_ARRAY,
+        };
+
+        let parsed = unsafe { parse_audio_tracks_from_node(&root) };
+        assert_eq!(
+            parsed,
+            vec![MpvAudioTrack {
+                id: 2,
+                title: Some("Japanese 2.0".to_string()),
+                lang: Some("jpn".to_string()),
+                selected: true,
+            }]
+        );
+
+        let null_root = MpvNode {
+            u: MpvNodeValue {
+                list: ptr::null_mut(),
+            },
+            format: MPV_FORMAT_NODE_ARRAY,
+        };
+        assert!(unsafe { parse_audio_tracks_from_node(&null_root) }.is_empty());
     }
 }

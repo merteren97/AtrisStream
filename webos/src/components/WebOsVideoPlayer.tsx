@@ -10,6 +10,7 @@ import {
   Search,
   Server,
   Subtitles,
+  Volume2,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { translate } from "../lib/i18n";
@@ -35,13 +36,23 @@ async function detectHlsThroughProxy(
   proxiedUrl: string
 ): Promise<boolean> {
   if (stream.format === "HLS") return true;
-  if (stream.url.toLowerCase().indexOf(".m3u8") >= 0) return true;
+  const pathLower = stream.url.split("?")[0].split("#")[0].toLowerCase();
+  if (pathLower.indexOf(".m3u8") >= 0) return true;
   if (stream.format === "MP4") return false;
+  if (
+    pathLower.slice(-4) === ".mp4" ||
+    pathLower.slice(-4) === ".mkv" ||
+    pathLower.slice(-5) === ".webm" ||
+    pathLower.slice(-4) === ".mov" ||
+    pathLower.slice(-4) === ".avi"
+  ) {
+    return false;
+  }
 
   const controller = new AbortController();
   try {
     const res = await fetch(proxiedUrl, {
-      method: "GET",
+      method: "HEAD",
       signal: controller.signal,
     });
     const ct = (res.headers.get("content-type") || "").toLowerCase();
@@ -68,11 +79,14 @@ export function WebOsVideoPlayer() {
   const [streams, setStreams] = useState<StreamSource[]>([]);
   const [subtitles, setSubtitles] = useState<Array<SubtitleTrack & { proxiedUrl: string }>>([]);
   const [hlsSubtitles, setHlsSubtitles] = useState<Array<{ id: number; label: string; language: string }>>([]);
+  const [hlsAudioTracks, setHlsAudioTracks] = useState<Array<{ id: number; label: string; language: string }>>([]);
   const [activeStreamIdx, setActiveStreamIdx] = useState(0);
   const [activeSubIdx, setActiveSubIdx] = useState<number>(-1);
   const [activeHlsSubIdx, setActiveHlsSubIdx] = useState<number>(-1);
+  const [activeAudioIdx, setActiveAudioIdx] = useState<number>(0);
   const [searchingSubs, setSearchingSubs] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
+  const hudVisibleRef = useRef(true);
   const [paused, setPaused] = useState(false);
   const [buffering, setBuffering] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -96,11 +110,13 @@ export function WebOsVideoPlayer() {
   }, [session]);
 
   const bumpHud = () => {
+    hudVisibleRef.current = true;
     setHudVisible(true);
     if (hudTimerRef.current !== null) {
       window.clearTimeout(hudTimerRef.current);
     }
     hudTimerRef.current = window.setTimeout(() => {
+      hudVisibleRef.current = false;
       setHudVisible(false);
     }, 4500);
   };
@@ -113,9 +129,11 @@ export function WebOsVideoPlayer() {
     setStreams([]);
     setSubtitles([]);
     setHlsSubtitles([]);
+    setHlsAudioTracks([]);
     setActiveStreamIdx(0);
     setActiveSubIdx(-1);
     setActiveHlsSubIdx(-1);
+    setActiveAudioIdx(0);
     setCurrentSec(0);
     setDurationSec(0);
     progressRef.current = { currentMs: 0, durationMs: 0 };
@@ -197,7 +215,9 @@ export function WebOsVideoPlayer() {
         hlsRef.current = null;
       }
       setHlsSubtitles([]);
+      setHlsAudioTracks([]);
       setActiveHlsSubIdx(-1);
+      setActiveAudioIdx(0);
       video.pause();
       video.onerror = null;
       video.onloadedmetadata = null;
@@ -227,52 +247,93 @@ export function WebOsVideoPlayer() {
         const startSec = session.resumePositionMs > 1500 ? session.resumePositionMs / 1000 : 0;
 
         if (useHls) {
-          const hls = new Hls({
-            enableWorker: true,
-            lowLatencyMode: false,
-            maxBufferLength: 15,
-            maxMaxBufferLength: 30,
-            backBufferLength: 10,
-            startPosition: startSec,
-          });
-          hlsRef.current = hls;
-          hls.loadSource(proxiedUrl);
-          hls.attachMedia(video);
-          hls.on(Hls.Events.MANIFEST_PARSED, () => {
-            if (!cancelled) {
-              setBuffering(false);
-              void video.play().catch(() => {});
-            }
-          });
-          hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_ev, data) => {
-            if (cancelled) return;
-            const tracks = (data.subtitleTracks || []).map((tr, idx) => ({
-              id: typeof tr.id === "number" ? tr.id : idx,
-              label: tr.name || tr.lang || `Track ${idx + 1}`,
-              language: tr.lang || "",
-            }));
-            setHlsSubtitles(tracks);
-            if (prefs.preferredSubtitleLang !== "off" && tracks.length > 0) {
-              setActiveSubIdx((prevExt) => {
-                if (prevExt >= 0) return prevExt;
-                const langMatchIdx = tracks.findIndex(
-                  (tr) =>
-                    tr.language.toLowerCase().indexOf(prefs.preferredSubtitleLang.toLowerCase()) >= 0
-                );
-                if (langMatchIdx >= 0) {
-                  setActiveHlsSubIdx(langMatchIdx);
-                }
-                return prevExt;
+          const startHls = (enableWorker: boolean) => {
+            let networkRecoveryCount = 0;
+            let mediaRecoveryCount = 0;
+            let hls: Hls;
+            try {
+              hls = new Hls({
+                enableWorker,
+                lowLatencyMode: false,
+                maxBufferLength: 15,
+                maxMaxBufferLength: 30,
+                backBufferLength: 10,
+                startPosition: startSec,
               });
+            } catch {
+              if (enableWorker) {
+                startHls(false);
+                return;
+              }
+              failOrAdvance("HLS initialization failed");
+              return;
             }
-          });
-          hls.on(Hls.Events.ERROR, (_ev, data) => {
-            if (data.fatal) {
-              hls.destroy();
-              hlsRef.current = null;
-              failOrAdvance(data.details || "HLS fatal error");
-            }
-          });
+            hlsRef.current = hls;
+            hls.loadSource(proxiedUrl);
+            hls.attachMedia(video);
+            hls.on(Hls.Events.MANIFEST_PARSED, () => {
+              if (!cancelled) {
+                setBuffering(false);
+                void video.play().catch(() => {});
+              }
+            });
+            hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_ev, data) => {
+              if (cancelled) return;
+              const tracks = (data.audioTracks || []).map((tr, idx) => ({
+                id: typeof tr.id === "number" ? tr.id : idx,
+                label: tr.name || tr.lang || `Audio ${idx + 1}`,
+                language: tr.lang || "",
+              }));
+              setHlsAudioTracks(tracks);
+              const currentIdx = tracks.findIndex((tr) => tr.id === hls.audioTrack);
+              setActiveAudioIdx(currentIdx >= 0 ? currentIdx : 0);
+            });
+            hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_ev, data) => {
+              if (cancelled) return;
+              const tracks = (data.subtitleTracks || []).map((tr, idx) => ({
+                id: typeof tr.id === "number" ? tr.id : idx,
+                label: tr.name || tr.lang || `Track ${idx + 1}`,
+                language: tr.lang || "",
+              }));
+              setHlsSubtitles(tracks);
+              if (prefs.preferredSubtitleLang !== "off" && tracks.length > 0) {
+                setActiveSubIdx((prevExt) => {
+                  if (prevExt >= 0) return prevExt;
+                  const langMatchIdx = tracks.findIndex(
+                    (tr) =>
+                      tr.language.toLowerCase().indexOf(prefs.preferredSubtitleLang.toLowerCase()) >= 0
+                  );
+                  if (langMatchIdx >= 0) {
+                    setActiveHlsSubIdx(langMatchIdx);
+                  }
+                  return prevExt;
+                });
+              }
+            });
+            hls.on(Hls.Events.ERROR, (_ev, data) => {
+              if (data.fatal) {
+                if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoveryCount < 2) {
+                  networkRecoveryCount += 1;
+                  hls.startLoad();
+                  return;
+                }
+                if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveryCount < 2) {
+                  mediaRecoveryCount += 1;
+                  hls.recoverMediaError();
+                  return;
+                }
+                hls.destroy();
+                hlsRef.current = null;
+                if (enableWorker && data.details === Hls.ErrorDetails.INTERNAL_EXCEPTION) {
+                  startHls(false);
+                  return;
+                }
+                failOrAdvance(data.details || "HLS fatal error");
+              }
+            });
+          };
+          const allowWorker = typeof window !== "undefined" && window.location.protocol !== "file:";
+          startHls(allowWorker);
         } else {
           video.src = proxiedUrl;
           video.onloadedmetadata = () => {
@@ -307,6 +368,15 @@ export function WebOsVideoPlayer() {
       hls.subtitleTrack = -1;
     }
   }, [activeSubIdx, activeHlsSubIdx, hlsSubtitles]);
+
+  useEffect(() => {
+    const hls = hlsRef.current;
+    if (!hls || hlsAudioTracks.length <= 1) return;
+    const track = hlsAudioTracks[activeAudioIdx];
+    if (track) {
+      hls.audioTrack = track.id;
+    }
+  }, [activeAudioIdx, hlsAudioTracks]);
 
   useEffect(() => {
     if (!session) return;
@@ -397,7 +467,8 @@ export function WebOsVideoPlayer() {
       if (e.key === "ArrowLeft") {
         e.preventDefault();
         e.stopPropagation();
-        if (hudVisible && document.activeElement?.closest(".tv-player-hud")) {
+        if (hudVisibleRef.current && document.activeElement?.closest(".tv-player-hud")) {
+          bumpHud();
           if (!moveSpatialFocus("left", ".tv-player-hud")) seekBy(-10);
         } else {
           seekBy(-10);
@@ -405,7 +476,8 @@ export function WebOsVideoPlayer() {
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         e.stopPropagation();
-        if (hudVisible && document.activeElement?.closest(".tv-player-hud")) {
+        if (hudVisibleRef.current && document.activeElement?.closest(".tv-player-hud")) {
+          bumpHud();
           if (!moveSpatialFocus("right", ".tv-player-hud")) seekBy(10);
         } else {
           seekBy(10);
@@ -423,7 +495,7 @@ export function WebOsVideoPlayer() {
           if (playBtn) setTvFocus(playBtn);
         }
       } else if (e.key === "Enter") {
-        if (!hudVisible) {
+        if (!hudVisibleRef.current) {
           e.preventDefault();
           e.stopPropagation();
           togglePlayPause();
@@ -439,7 +511,7 @@ export function WebOsVideoPlayer() {
       if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
       clearTvFocus();
     };
-  }, [session, hudVisible, closePlayer]);
+  }, [session, closePlayer]);
 
   if (!session) return null;
   const pct = durationSec > 0 ? (currentSec / durationSec) * 100 : 0;
@@ -681,6 +753,23 @@ export function WebOsVideoPlayer() {
                   <Server size={18} />
                   <span>
                     {t("servers")} ({activeStreamIdx + 1}/{streams.length})
+                  </span>
+                </button>
+              )}
+
+              {hlsAudioTracks.length > 1 && (
+                <button
+                  type="button"
+                  data-tv-focusable="true"
+                  className="tv-btn"
+                  onClick={() => {
+                    setActiveAudioIdx((idx) => (idx + 1) % hlsAudioTracks.length);
+                    bumpHud();
+                  }}
+                >
+                  <Volume2 size={18} />
+                  <span>
+                    {hlsAudioTracks[activeAudioIdx]?.label || `Audio ${activeAudioIdx + 1}`}
                   </span>
                 </button>
               )}

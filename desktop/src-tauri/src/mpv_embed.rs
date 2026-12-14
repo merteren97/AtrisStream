@@ -462,10 +462,6 @@ impl MpvEmbedHost {
         self.inner.on_window_updated(scale_factor);
     }
 
-    pub fn resize(&self) {
-        self.inner.apply_resize();
-    }
-
     pub fn detach(&self) {
         self.inner.detach();
     }

@@ -47,6 +47,7 @@
     <string name="player_no_audio_tracks">Alternatif ses kanalı bulunamadı.</string>
     <string name="player_error_title">Oynatma Hatası</string>
     <string name="player_error_retry">Tekrar Dene</string>
+    <string name="player_error_switch_server">Sunucu Değiştir</string>
     <string name="player_error_back">Geri</string>
     <string name="player_selected">Seçili</string>
 </resources>

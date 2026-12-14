@@ -73,6 +73,10 @@ impl MovyProvider {
             ("Origin".to_string(), SITE_ORIGIN.to_string()),
             ("Referer".to_string(), format!("{SITE_ORIGIN}/")),
             ("User-Agent".to_string(), DEFAULT_USER_AGENT.to_string()),
+            (
+                "Accept-Language".to_string(),
+                "en-US,en;q=0.9".to_string(),
+            ),
         ])
     }
 

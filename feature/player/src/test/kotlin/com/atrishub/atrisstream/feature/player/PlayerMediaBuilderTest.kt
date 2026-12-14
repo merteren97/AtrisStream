@@ -3,6 +3,13 @@ package com.atrishub.atrisstream.feature.player
 import androidx.media3.common.MimeTypes
 import com.atrishub.atrisstream.core.model.StreamFormat
 import com.atrishub.atrisstream.core.model.SubtitleFormat
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -92,5 +99,50 @@ class PlayerMediaBuilderTest {
         val opt1080 = options.first { it.label == "1080p" }
         assertEquals(5_000_000, opt1080.bitrate)
         assertEquals(2, opt1080.trackIndex)
+    }
+
+    @Test
+    fun `PlaylistTransformInterceptor sniffs disguised m3u8 and leaves png vtt key untouched`() {
+        val m3u8Body = "#EXTM3U\n#EXTINF:5.0,\nseg0.ts\n"
+        val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val vttBody = "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHi\n"
+        val keyBytes = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(PlayerMediaBuilder.PlaylistTransformInterceptor())
+            .addInterceptor { chain ->
+                val path = chain.request().url.encodedPath
+                val (ct, bytes) = when {
+                    path.endsWith("/playlist") -> "text/plain" to m3u8Body.toByteArray()
+                    path.endsWith(".png") -> "application/octet-stream" to pngBytes
+                    path.endsWith(".vtt") -> "text/plain" to vttBody.toByteArray()
+                    else -> "application/octet-stream" to keyBytes
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("Content-Type", ct)
+                    .body(bytes.toResponseBody(ct.toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val m3u8Resp = client.newCall(Request.Builder().url("https://cdn.example.com/playlist").build()).execute()
+        assertEquals("application/vnd.apple.mpegurl", m3u8Resp.header("Content-Type"))
+        assertEquals(m3u8Body, m3u8Resp.body?.string())
+
+        val pngResp = client.newCall(Request.Builder().url("https://cdn.example.com/frame.png").build()).execute()
+        assertEquals("application/octet-stream", pngResp.header("Content-Type"))
+        assertArrayEquals(pngBytes, pngResp.body?.bytes())
+
+        val vttResp = client.newCall(Request.Builder().url("https://cdn.example.com/sub.vtt").build()).execute()
+        assertEquals("text/plain", vttResp.header("Content-Type"))
+        assertEquals(vttBody, vttResp.body?.string())
+
+        val keyResp = client.newCall(Request.Builder().url("https://cdn.example.com/aes.key").build()).execute()
+        assertEquals("application/octet-stream", keyResp.header("Content-Type"))
+        assertArrayEquals(keyBytes, keyResp.body?.bytes())
     }
 }

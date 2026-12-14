@@ -350,6 +350,13 @@ export interface ProxyStatus {
   baseUrl: string;
 }
 
+export interface MpvAudioTrack {
+  id: number;
+  title?: string | null;
+  lang?: string | null;
+  selected: boolean;
+}
+
 export interface MpvPlaybackState {
   active?: boolean;
   paused: boolean;
@@ -360,6 +367,7 @@ export interface MpvPlaybackState {
   buffering: boolean;
   eofReached: boolean;
   activeSubtitleId?: number | null;
+  audioTracks?: MpvAudioTrack[];
   error?: string | null;
 }
 

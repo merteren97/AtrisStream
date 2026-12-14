@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -51,7 +51,17 @@ export function SettingsPage() {
   const { prefs, t, savePreferences } = usePreferences();
   const mobileOS = isMobileOS();
   const [savedToast, setSavedToast] = useState(false);
+  const savedToastTimerRef = useRef<number | null>(null);
   const [appVersion, setAppVersion] = useState<string>("0.2.3");
+
+  useEffect(() => {
+    return () => {
+      if (savedToastTimerRef.current !== null) {
+        window.clearTimeout(savedToastTimerRef.current);
+        savedToastTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const {
     status: updateStatus,
@@ -120,8 +130,14 @@ export function SettingsPage() {
 
   const updatePrefs = async (patch: Partial<AppPreferences>) => {
     await savePreferences({ ...prefs, ...patch });
+    if (savedToastTimerRef.current !== null) {
+      window.clearTimeout(savedToastTimerRef.current);
+    }
     setSavedToast(true);
-    setTimeout(() => setSavedToast(false), 2000);
+    savedToastTimerRef.current = window.setTimeout(() => {
+      savedToastTimerRef.current = null;
+      setSavedToast(false);
+    }, 2000);
   };
 
   const bgOpacity = Math.round(

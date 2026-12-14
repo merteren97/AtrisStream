@@ -279,6 +279,14 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
           mediaId: item.linkedMediaId,
           mediaType: "ANIME",
         });
+      } else {
+        setSwitchSheetCtx({
+          sourceId: "schedule_pending",
+          mediaId: item.id,
+          title: item.title,
+          altTitles: item.altTitles,
+          externalIds: item.externalIds,
+        });
       }
       return;
     }
@@ -286,6 +294,18 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
       return;
     }
     addMutation.mutate({ item });
+  };
+
+  const handleCardClick = (item: AnimeScheduleItem) => {
+    if (item.linkedSourceId && item.linkedMediaId) {
+      openDetails({
+        sourceId: item.linkedSourceId,
+        mediaId: item.linkedMediaId,
+        mediaType: "ANIME",
+      });
+      return;
+    }
+    handleCardAction(item);
   };
 
   return (
@@ -527,18 +547,8 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
               return (
                 <div
                   key={item.id}
-                  onClick={() => {
-                    if (item.linkedSourceId && item.linkedMediaId) {
-                      openDetails({
-                        sourceId: item.linkedSourceId,
-                        mediaId: item.linkedMediaId,
-                        mediaType: "ANIME",
-                      });
-                    }
-                  }}
-                  className={`group flex flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-[#111318] transition-colors hover:border-white/[0.18] ${
-                    item.linkedSourceId && item.linkedMediaId ? "cursor-pointer" : ""
-                  }`}
+                  onClick={() => handleCardClick(item)}
+                  className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-[#111318] transition-colors hover:border-white/[0.18]"
                 >
                   <div className="flex gap-3 p-3">
                     {item.posterUrl ? (
@@ -644,18 +654,8 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
             return (
               <div
                 key={item.id}
-                onClick={() => {
-                  if (item.linkedSourceId && item.linkedMediaId) {
-                    openDetails({
-                      sourceId: item.linkedSourceId,
-                      mediaId: item.linkedMediaId,
-                      mediaType: "ANIME",
-                    });
-                  }
-                }}
-                className={`group flex items-center gap-3 rounded-2xl border border-white/[0.08] bg-[#111318] p-3 transition-colors hover:border-white/[0.18] ${
-                  item.linkedSourceId && item.linkedMediaId ? "cursor-pointer" : ""
-                }`}
+                onClick={() => handleCardClick(item)}
+                className="group flex cursor-pointer items-center gap-3 rounded-2xl border border-white/[0.08] bg-[#111318] p-3 transition-colors hover:border-white/[0.18]"
               >
                 {/* Poster */}
                 {item.posterUrl ? (

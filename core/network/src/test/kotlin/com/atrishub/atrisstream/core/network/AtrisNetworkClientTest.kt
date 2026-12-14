@@ -8,6 +8,9 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Test
+import java.net.InetAddress
+import java.net.ServerSocket
+import kotlinx.coroutines.runBlocking
 
 class AtrisNetworkClientTest {
 
@@ -58,5 +61,39 @@ class AtrisNetworkClientTest {
         assertEquals(20_000, networkClient.baseClient.connectTimeoutMillis)
         assertEquals(20_000, networkClient.baseClient.readTimeoutMillis)
         assertEquals(true, networkClient.baseClient.followRedirects)
+    }
+
+    @Test
+    fun `baseClient injects default Accept-Language when missing and preserves custom header`() = runBlocking {
+        val capturedLangs = mutableListOf<String>()
+        val serverSocket = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
+        val serverThread = Thread {
+            repeat(2) {
+                serverSocket.accept().use { socket ->
+                    val reader = socket.getInputStream().bufferedReader()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        if (line.startsWith("Accept-Language:", ignoreCase = true)) {
+                            capturedLangs.add(line.substringAfter(':').trim())
+                        }
+                    }
+                    val resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    socket.getOutputStream().write(resp.toByteArray())
+                    socket.getOutputStream().flush()
+                }
+            }
+        }.apply { start() }
+
+        try {
+            val client = AtrisNetworkClient()
+            val url = "http://127.0.0.1:${serverSocket.localPort}/test"
+            assertEquals("ok", client.getText(url))
+            assertEquals("ok", client.getText(url, mapOf("Accept-Language" to "tr-TR,tr;q=0.9")))
+            serverThread.join(3000)
+            assertEquals(listOf(AtrisNetworkClient.DEFAULT_ACCEPT_LANGUAGE, "tr-TR,tr;q=0.9"), capturedLangs)
+        } finally {
+            runCatching { serverSocket.close() }
+        }
     }
 }

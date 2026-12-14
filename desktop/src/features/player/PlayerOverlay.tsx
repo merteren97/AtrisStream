@@ -71,7 +71,7 @@ interface PlayerAudioTrack {
   id: string;
   label: string;
   lang: string;
-  source: "hls" | "native";
+  source: "libmpv" | "hls" | "native";
   index: number;
 }
 
@@ -252,6 +252,36 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const latestPosRef = useRef(session.resumePositionMs);
   const latestDurRef = useRef(durationMs);
   latestDurRef.current = durationMs;
+  const mpvAudioSigRef = useRef("");
+
+  useEffect(() => {
+    return () => {
+      if (hideHudTimerRef.current !== null) {
+        window.clearTimeout(hideHudTimerRef.current);
+        hideHudTimerRef.current = null;
+      }
+      if (tapTimerRef.current !== null) {
+        window.clearTimeout(tapTimerRef.current);
+        tapTimerRef.current = null;
+      }
+      if (seekFeedbackTimerRef.current !== null) {
+        window.clearTimeout(seekFeedbackTimerRef.current);
+        seekFeedbackTimerRef.current = null;
+      }
+      if (unlockTimerRef.current !== null) {
+        window.clearTimeout(unlockTimerRef.current);
+        unlockTimerRef.current = null;
+      }
+      if (gestureFeedbackTimerRef.current !== null) {
+        window.clearTimeout(gestureFeedbackTimerRef.current);
+        gestureFeedbackTimerRef.current = null;
+      }
+      if (orientationSettleTimerRef.current !== null) {
+        window.clearTimeout(orientationSettleTimerRef.current);
+        orientationSettleTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const { data: capabilities } = useQuery({
     queryKey: ["playerCapabilities"],
@@ -376,6 +406,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const {
     data: streamResult,
     isLoading: loadingStreams,
+    isFetching: isFetchingStreams,
     error: streamError,
     refetch: refetchStreams,
   } = useQuery({
@@ -707,13 +738,14 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     let unlisten: (() => void) | undefined;
     const initialSubs = [...allSubtitlesRef.current];
     mpvLoadedRef.current = false;
+    mpvAudioSigRef.current = "";
     mpvRegisteredSubUrlsRef.current = new Set(initialSubs.map((s) => s.url));
 
     (async () => {
       setBuffering(true);
       setErrorMsg(null);
       try {
-        unlisten = await api.onMpvState((st) => {
+        const unlistenFn = await api.onMpvState((st) => {
           if (cancelled) return;
           latestPosRef.current = st.positionMs;
           setPaused(st.paused);
@@ -722,11 +754,36 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           setVolume(st.volume);
           setSpeed(st.speed);
           setBuffering(st.buffering);
+          if (st.audioTracks) {
+            const tracks: PlayerAudioTrack[] = st.audioTracks.map((tr) => ({
+              id: String(tr.id),
+              label: tr.title || tr.lang || `Audio ${tr.id}`,
+              lang: tr.lang || "und",
+              source: "libmpv",
+              index: tr.id,
+            }));
+            const sig = tracks
+              .map((t) => `${t.id}:${t.label}:${t.lang}`)
+              .join("|");
+            if (sig !== mpvAudioSigRef.current) {
+              mpvAudioSigRef.current = sig;
+              setAudioTracks(tracks);
+            }
+            const selected = st.audioTracks.find((tr) => tr.selected);
+            if (selected) {
+              setSelectedAudioIdx(selected.id);
+            }
+          }
           if (st.error) setErrorMsg(st.error);
           if (st.eofReached) {
             void persistProgress(true);
           }
         });
+        if (cancelled) {
+          unlistenFn();
+          return;
+        }
+        unlisten = unlistenFn;
 
         const needsLocalProxy = Object.keys(activeStream.headers ?? {}).some((k) =>
           k.toLowerCase().startsWith("x-atris-")
@@ -769,6 +826,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     activeStream,
     session.resumePositionMs,
     persistProgress,
+    proxyEpoch,
   ]);
 
   const selectedSubIdxRef = useRef(selectedSubIdx);
@@ -940,8 +998,27 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               video.play().catch(() => {});
             }
           });
+          let networkRecoveryTries = 0;
+          let mediaRecoveryTries = 0;
           hls.on(Hls.Events.ERROR, (_ev, data) => {
             if (data.fatal) {
+              if (
+                data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+                networkRecoveryTries < 2
+              ) {
+                networkRecoveryTries += 1;
+                hls.startLoad();
+                return;
+              }
+              if (
+                data.type === Hls.ErrorTypes.MEDIA_ERROR &&
+                mediaRecoveryTries < 2
+              ) {
+                mediaRecoveryTries += 1;
+                hls.recoverMediaError();
+                return;
+              }
+              setBuffering(false);
               setErrorMsg(`HLS Error: ${data.details}`);
             }
           });
@@ -1238,6 +1315,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
   const selectAudioTrack = useCallback((track: PlayerAudioTrack) => {
     setSelectedAudioIdx(track.index);
+    if (track.source === "libmpv") {
+      void api.mpvSelectAudio(track.index).catch(() => {});
+      return;
+    }
     if (track.source === "hls" && hlsRef.current) {
       hlsRef.current.audioTrack = track.index;
       return;
@@ -1251,6 +1332,33 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       }
     }
   }, []);
+
+  // 22-second buffering timeout watchdog
+  useEffect(() => {
+    if (!buffering || paused || errorMsg || loadingStreams || !activeStream) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (streams.length > 1 && selectedStreamIdx < streams.length - 1) {
+        setSelectedStreamIdx((idx) => idx + 1);
+        setErrorMsg(null);
+        setBuffering(true);
+      } else {
+        setBuffering(false);
+        setErrorMsg(t.common.error);
+      }
+    }, 22_000);
+    return () => window.clearTimeout(timer);
+  }, [
+    buffering,
+    paused,
+    errorMsg,
+    loadingStreams,
+    activeStream,
+    streams.length,
+    selectedStreamIdx,
+    t.common.error,
+  ]);
 
   const toggleFullscreen = useCallback(async () => {
     if (mobileOS) {
@@ -1320,6 +1428,25 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     return () => window.removeEventListener("atris-player-back", onPlayerBack);
   }, [drawer, handleExit, isLocked, mobileOS, toggleFullscreen]);
 
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
+  const drawerRef = useRef(drawer);
+  drawerRef.current = drawer;
+  const togglePlayRef = useRef(togglePlay);
+  togglePlayRef.current = togglePlay;
+  const seekToRef = useRef(seekTo);
+  seekToRef.current = seekTo;
+  const toggleFullscreenRef = useRef(toggleFullscreen);
+  toggleFullscreenRef.current = toggleFullscreen;
+  const toggleMuteRef = useRef(toggleMute);
+  toggleMuteRef.current = toggleMute;
+  const changeVolumeRef = useRef(changeVolume);
+  changeVolumeRef.current = changeVolume;
+  const handleExitRef = useRef(handleExit);
+  handleExitRef.current = handleExit;
+
   // Wire navigator.mediaSession metadata and playback controls
   useEffect(() => {
     if (typeof navigator === "undefined" || !("mediaSession" in navigator)) {
@@ -1355,22 +1482,22 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     };
 
     safeSetHandler("play", () => {
-      if (paused) togglePlay();
+      if (pausedRef.current) togglePlayRef.current();
     });
     safeSetHandler("pause", () => {
-      if (!paused) togglePlay();
+      if (!pausedRef.current) togglePlayRef.current();
     });
     safeSetHandler("seekbackward", (details) => {
       const offsetMs = (details.seekOffset ?? 10) * 1000;
-      seekTo(latestPosRef.current - offsetMs);
+      seekToRef.current(latestPosRef.current - offsetMs);
     });
     safeSetHandler("seekforward", (details) => {
       const offsetMs = (details.seekOffset ?? 10) * 1000;
-      seekTo(latestPosRef.current + offsetMs);
+      seekToRef.current(latestPosRef.current + offsetMs);
     });
     safeSetHandler("seekto", (details) => {
       if (details.seekTime != null) {
-        seekTo(details.seekTime * 1000);
+        seekToRef.current(details.seekTime * 1000);
       }
     });
 
@@ -1382,14 +1509,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       safeSetHandler("seekto", null);
     };
   }, [
-    paused,
-    seekTo,
     session.episodeNumber,
     session.episodeTitle,
     session.posterUrl,
     session.seasonNumber,
     session.title,
-    togglePlay,
   ]);
 
   // Keyboard shortcuts
@@ -1404,56 +1528,47 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       switch (e.key) {
         case " ":
           e.preventDefault();
-          togglePlay();
+          togglePlayRef.current();
           break;
         case "f":
         case "F":
           e.preventDefault();
-          toggleFullscreen();
+          void toggleFullscreenRef.current();
           break;
         case "m":
         case "M":
           e.preventDefault();
-          toggleMute();
+          toggleMuteRef.current();
           break;
         case "ArrowLeft":
           e.preventDefault();
-          seekTo(latestPosRef.current - 10_000);
+          seekToRef.current(latestPosRef.current - 10_000);
           break;
         case "ArrowRight":
           e.preventDefault();
-          seekTo(latestPosRef.current + 10_000);
+          seekToRef.current(latestPosRef.current + 10_000);
           break;
         case "ArrowUp":
           e.preventDefault();
-          changeVolume(volume + 10);
+          changeVolumeRef.current(volumeRef.current + 10);
           break;
         case "ArrowDown":
           e.preventDefault();
-          changeVolume(volume - 10);
+          changeVolumeRef.current(volumeRef.current - 10);
           break;
         case "Escape":
           e.preventDefault();
-          if (drawer) {
+          if (drawerRef.current) {
             setDrawer(null);
           } else {
-            void handleExit();
+            void handleExitRef.current();
           }
           break;
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    changeVolume,
-    drawer,
-    handleExit,
-    seekTo,
-    toggleFullscreen,
-    toggleMute,
-    togglePlay,
-    volume,
-  ]);
+  }, []);
 
   // Auto-hide HUD on idle
   const bumpHud = useCallback(() => {
@@ -1807,6 +1922,15 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           onEnded={() => {
             void persistProgress(true);
           }}
+          onError={() => {
+            setBuffering(false);
+            const mediaErr = videoRef.current?.error;
+            setErrorMsg(
+              mediaErr?.message
+                ? `Playback error: ${mediaErr.message}`
+                : t.common.error
+            );
+          }}
           className={`absolute inset-0 h-full w-full ${
             videoFit === "cover" ? "object-cover" : "object-contain"
           }`}
@@ -2011,11 +2135,17 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
       {/* Center Loading / Error / Mobile Transport Cluster */}
       {(() => {
-        const hasError = Boolean(
-          errorMsg || streamError || (!loadingStreams && streams.length === 0)
-        );
+        const hasError =
+          !isFetchingStreams &&
+          Boolean(
+            errorMsg || streamError || (!loadingStreams && streams.length === 0)
+          );
         const showSpinner =
-          (loadingStreams || buffering || reconnectingProxy) && !hasError;
+          (loadingStreams ||
+            isFetchingStreams ||
+            buffering ||
+            reconnectingProxy) &&
+          !hasError;
         const showMobileCluster =
           isMobileLayout &&
           hudVisible &&
@@ -2764,6 +2894,23 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                 <Subtitles className="h-4 w-4" />
                 <span>{t.player.subtitles}</span>
               </button>
+
+              {audioTracks.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDrawer((d) => (d === "audio" ? null : "audio"))
+                  }
+                  className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium ${
+                    drawer === "audio"
+                      ? "bg-[var(--accent-ice)] text-[#0B0E14]"
+                      : "bg-white/10 text-white hover:bg-white/20"
+                  }`}
+                >
+                  <Headphones className="h-4 w-4" />
+                  <span>Audio</span>
+                </button>
+              )}
 
               <button
                 onClick={() =>

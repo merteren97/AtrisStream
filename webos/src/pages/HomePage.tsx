@@ -21,25 +21,24 @@ export function HomePage() {
   const [sections, setSections] = useState<HomeSection[]>([]);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [spotlightBroken, setSpotlightBroken] = useState(false);
 
   const enabledSources = sources.filter((s) => s.enabled);
+  const enabledSourceIds = enabledSources.map((s) => s.id).join(",");
 
   const loadData = async () => {
     setLoading(true);
     setErrorMsg(null);
+    setSpotlightBroken(false);
     try {
-      const [cw, wl] = await Promise.all([
+      const [cw, wl, home] = await Promise.all([
         tvApi.getContinueWatching(15).catch(() => []),
         tvApi.getWatchlist().catch(() => []),
+        selectedSourceId ? tvApi.getHome(selectedSourceId) : Promise.resolve([]),
       ]);
       setContinueList(cw);
       setNewEpWatchlist(wl.filter((item) => item.hasNewEpisode));
-      if (selectedSourceId) {
-        const home = await tvApi.getHome(selectedSourceId);
-        setSections(home);
-      } else {
-        setSections([]);
-      }
+      setSections(home);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to load catalog");
       setSections([]);
@@ -50,7 +49,7 @@ export function HomePage() {
 
   useEffect(() => {
     void loadData();
-  }, [selectedSourceId, enabledSources.length]);
+  }, [selectedSourceId, enabledSourceIds]);
 
   const featured = sections[0]?.items[0] || null;
 
@@ -113,11 +112,13 @@ export function HomePage() {
         <>
           {featured && (
             <section className="tv-spotlight">
-              {(featured.backdropUrl || featured.posterUrl) && (
+              {(featured.backdropUrl || featured.posterUrl) && !spotlightBroken && (
                 <img
                   src={featured.backdropUrl || featured.posterUrl || ""}
                   alt={featured.title}
                   className="tv-spotlight-bg"
+                  decoding="async"
+                  onError={() => setSpotlightBroken(true)}
                 />
               )}
               <div className="tv-spotlight-scrim" />

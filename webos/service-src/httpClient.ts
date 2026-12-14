@@ -1,5 +1,8 @@
+import * as fs from "fs";
 import * as http from "http";
 import * as https from "https";
+import * as os from "os";
+import * as path from "path";
 import * as zlib from "zlib";
 import { execFileSync } from "child_process";
 import { URL } from "url";
@@ -91,16 +94,35 @@ function storeSetCookies(
   setCookieHeader: string | string[] | undefined
 ): void {
   if (!jar || !setCookieHeader) return;
+  const hostLower = hostname.toLowerCase();
   const list = Array.isArray(setCookieHeader) ? setCookieHeader : [setCookieHeader];
-  if (!jar[hostname]) jar[hostname] = {};
   for (let i = 0; i < list.length; i += 1) {
-    const firstPart = String(list[i] || "").split(";")[0];
+    const parts = String(list[i] || "").split(";");
+    const firstPart = parts[0] || "";
     const eq = firstPart.indexOf("=");
-    if (eq > 0) {
-      const name = firstPart.slice(0, eq).trim();
-      const val = firstPart.slice(eq + 1).trim();
-      if (name) jar[hostname][name] = val;
+    if (eq <= 0) continue;
+    const name = firstPart.slice(0, eq).trim();
+    const val = firstPart.slice(eq + 1).trim();
+    if (!name) continue;
+
+    let storeKey = hostLower;
+    for (let j = 1; j < parts.length; j += 1) {
+      const attr = parts[j].trim();
+      const attrEq = attr.indexOf("=");
+      if (attrEq > 0 && attr.slice(0, attrEq).trim().toLowerCase() === "domain") {
+        const cleanDom = attr.slice(attrEq + 1).trim().replace(/^\.+/, "").toLowerCase();
+        if (
+          cleanDom &&
+          (hostLower === cleanDom ||
+            hostLower.slice(-(cleanDom.length + 1)) === `.${cleanDom}`)
+        ) {
+          storeKey = `.${cleanDom}`;
+        }
+      }
     }
+
+    if (!jar[storeKey]) jar[storeKey] = {};
+    jar[storeKey][name] = val;
   }
 }
 
@@ -108,11 +130,45 @@ function buildCookieHeaderFromJar(
   jar: Record<string, Record<string, string>> | undefined,
   hostname: string
 ): string | undefined {
-  if (!jar || !jar[hostname]) return undefined;
-  const map = jar[hostname];
-  const keys = Object.keys(map);
+  if (!jar) return undefined;
+  const hostLower = hostname.toLowerCase();
+  const merged: Record<string, string> = {};
+  const parts = hostLower.split(".");
+
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const domainKey = `.${parts.slice(i).join(".")}`;
+    const domMap = jar[domainKey];
+    if (domMap) {
+      const domKeys = Object.keys(domMap);
+      for (let j = 0; j < domKeys.length; j += 1) {
+        merged[domKeys[j]] = domMap[domKeys[j]];
+      }
+    }
+  }
+
+  const exactMap = jar[hostLower];
+  if (exactMap) {
+    const exactKeys = Object.keys(exactMap);
+    for (let j = 0; j < exactKeys.length; j += 1) {
+      merged[exactKeys[j]] = exactMap[exactKeys[j]];
+    }
+  }
+
+  const keys = Object.keys(merged);
   if (keys.length === 0) return undefined;
-  return keys.map((k) => `${k}=${map[k]}`).join("; ");
+  return keys.map((k) => `${k}=${merged[k]}`).join("; ");
+}
+
+function stripCookieHeader(headers?: Record<string, string>): Record<string, string> | undefined {
+  if (!headers) return undefined;
+  const out: Record<string, string> = {};
+  const keys = Object.keys(headers);
+  for (let i = 0; i < keys.length; i += 1) {
+    if (keys[i].toLowerCase() !== "cookie") {
+      out[keys[i]] = headers[keys[i]];
+    }
+  }
+  return out;
 }
 
 function decompressBody(buf: Buffer, encoding: string | undefined): Buffer {
@@ -153,6 +209,7 @@ export function httpOpenStream(
     const defaultHdrs: Record<string, string> = {
       "User-Agent": DEFAULT_USER_AGENT,
       Accept: "*/*",
+      "Accept-Language": "en-US,en;q=0.9",
       "Accept-Encoding": opts.acceptEncoding !== undefined ? opts.acceptEncoding : "gzip, deflate",
     };
     if (jarCookie) {
@@ -189,19 +246,24 @@ export function httpOpenStream(
             reject(new Error("Too many redirects"));
             return;
           }
-          let nextUrl: string;
+          let nextParsed: URL;
           try {
-            nextUrl = new URL(loc, parsed.toString()).toString();
+            nextParsed = new URL(loc, parsed.toString());
           } catch {
             reject(new Error("Invalid redirect location"));
             return;
           }
+          const nextUrl = nextParsed.toString();
+          const isCrossHost =
+            nextParsed.hostname.toLowerCase() !== parsed.hostname.toLowerCase();
+          const nextHeaders = isCrossHost ? stripCookieHeader(opts.headers) : opts.headers;
           const nextMethod = status === 303 ? "GET" : opts.method || "GET";
           const nextBody = status === 303 ? undefined : bodyStr;
           httpOpenStream(
             nextUrl,
             {
               ...opts,
+              headers: nextHeaders,
               method: nextMethod,
               body: nextBody,
             },
@@ -302,55 +364,24 @@ export async function httpPostText(
   return res.buffer.toString("utf8");
 }
 
-export function runSyncHttpBridge(payload: {
+interface SyncHttpPayload {
   action: "get" | "post" | "getResponse" | "postResponse";
   url: string;
   body?: string;
   contentType?: string;
   headers?: Record<string, string>;
   cookieJar?: Record<string, Record<string, string>>;
-}): string {
-  const entryPath = process.env.ATRIS_HTTP_WORKER_ENTRY || __filename;
-  const raw = execFileSync(process.execPath, [entryPath, "--http-worker"], {
-    input: JSON.stringify(payload),
-    encoding: "utf8",
-    timeout: 18000,
-    maxBuffer: 6 * 1024 * 1024,
-  });
-  const parsed = JSON.parse(raw) as {
-    ok: boolean;
-    data?: string;
-    error?: string;
-    cookieJar?: Record<string, Record<string, string>>;
-  };
-  if (parsed.cookieJar && payload.cookieJar) {
-    const hosts = Object.keys(parsed.cookieJar);
-    for (let i = 0; i < hosts.length; i += 1) {
-      payload.cookieJar[hosts[i]] = parsed.cookieJar[hosts[i]];
-    }
-  }
-  if (!parsed.ok) {
-    throw new Error(parsed.error || "Sync HTTP worker failed");
-  }
-  return parsed.data || "";
 }
 
-export async function executeHttpWorkerFromStdin(): Promise<void> {
-  const chunks: Buffer[] = [];
-  await new Promise<void>((resolve, reject) => {
-    process.stdin.on("data", (c: Buffer) => chunks.push(c));
-    process.stdin.on("end", () => resolve());
-    process.stdin.on("error", reject);
-  });
+interface SyncHttpResult {
+  ok: boolean;
+  data?: string;
+  error?: string;
+  cookieJar?: Record<string, Record<string, string>>;
+}
+
+async function executeHttpPayload(req: SyncHttpPayload): Promise<SyncHttpResult> {
   try {
-    const req = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-      action: "get" | "post" | "getResponse" | "postResponse";
-      url: string;
-      body?: string;
-      contentType?: string;
-      headers?: Record<string, string>;
-      cookieJar?: Record<string, Record<string, string>>;
-    };
     const jar = req.cookieJar || {};
     const isPost = req.action === "post" || req.action === "postResponse";
     const hdrs = mergeRequestHeaders(
@@ -373,15 +404,201 @@ export async function executeHttpWorkerFromStdin(): Promise<void> {
         headers: res.headers,
         body: text,
       };
-      process.stdout.write(
-        JSON.stringify({ ok: true, data: JSON.stringify(dto), cookieJar: jar })
-      );
-      return;
+      return { ok: true, data: JSON.stringify(dto), cookieJar: jar };
     }
     if (res.status < 200 || res.status >= 300) {
       throw new Error(`HTTP ${res.status} for ${req.url}`);
     }
-    process.stdout.write(JSON.stringify({ ok: true, data: text, cookieJar: jar }));
+    return { ok: true, data: text, cookieJar: jar };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: message };
+  }
+}
+
+interface WorkerThreadsModule {
+  isMainThread: boolean;
+  workerData?: { mode?: string };
+  parentPort?: {
+    on: (ev: string, fn: (msg: WorkerTaskMessage) => void) => void;
+  };
+  Worker: new (
+    filename: string,
+    options?: { workerData?: { mode: string } }
+  ) => {
+    postMessage: (msg: unknown, transferList?: unknown[]) => void;
+    unref: () => void;
+    on: (ev: string, fn: () => void) => void;
+  };
+  MessageChannel: new () => {
+    port1: { close: () => void };
+    port2: { postMessage: (msg: unknown) => void };
+  };
+  receiveMessageOnPort?: (port: unknown) => { message: SyncHttpResult } | undefined;
+}
+
+interface WorkerTaskMessage {
+  payload: SyncHttpPayload;
+  signalBuf: SharedArrayBuffer;
+  port?: { postMessage: (msg: unknown) => void };
+  replyFile?: string;
+}
+
+let cachedWorker: ReturnType<WorkerThreadsModule["Worker"] extends new (...args: never[]) => infer R ? () => R : never> | null = null;
+let workerCounter = 0;
+
+function getWorkerThreadsModule(): WorkerThreadsModule | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return require("worker_threads") as WorkerThreadsModule;
+  } catch {
+    return null;
+  }
+}
+
+export function runHttpWorkerThread(): void {
+  const wt = getWorkerThreadsModule();
+  if (!wt || !wt.parentPort) return;
+  wt.parentPort.on("message", (msg: WorkerTaskMessage) => {
+    executeHttpPayload(msg.payload)
+      .then((result) => {
+        if (msg.port) {
+          msg.port.postMessage(result);
+        } else if (msg.replyFile) {
+          fs.writeFileSync(msg.replyFile, JSON.stringify(result), "utf8");
+        }
+      })
+      .catch((err) => {
+        const fail: SyncHttpResult = {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+        if (msg.port) {
+          msg.port.postMessage(fail);
+        } else if (msg.replyFile) {
+          fs.writeFileSync(msg.replyFile, JSON.stringify(fail), "utf8");
+        }
+      })
+      .then(() => {
+        const view = new Int32Array(msg.signalBuf);
+        Atomics.store(view, 0, 1);
+        Atomics.notify(view, 0, 1);
+      });
+  });
+}
+
+function runViaPersistentWorker(payload: SyncHttpPayload, entryPath: string): SyncHttpResult | null {
+  if (typeof SharedArrayBuffer === "undefined" || typeof Atomics === "undefined") {
+    return null;
+  }
+  const wt = getWorkerThreadsModule();
+  if (!wt || !wt.Worker) return null;
+
+  if (!cachedWorker) {
+    const worker = new wt.Worker(entryPath, {
+      workerData: { mode: "atris-http-worker" },
+    });
+    worker.unref();
+    worker.on("exit", () => {
+      if (cachedWorker === worker) cachedWorker = null;
+    });
+    worker.on("error", () => {
+      if (cachedWorker === worker) cachedWorker = null;
+    });
+    cachedWorker = worker;
+  }
+
+  const signalBuf = new SharedArrayBuffer(4);
+  const signalView = new Int32Array(signalBuf);
+
+  if (typeof wt.receiveMessageOnPort === "function" && typeof wt.MessageChannel === "function") {
+    const channel = new wt.MessageChannel();
+    cachedWorker.postMessage(
+      { payload, signalBuf, port: channel.port2 },
+      [channel.port2]
+    );
+    const status = Atomics.wait(signalView, 0, 0, 18000);
+    if (status === "timed-out" && Atomics.load(signalView, 0) === 0) {
+      channel.port1.close();
+      throw new Error("Sync HTTP worker timed out");
+    }
+    const received = wt.receiveMessageOnPort(channel.port1);
+    channel.port1.close();
+    if (!received) {
+      throw new Error("Sync HTTP worker returned empty message");
+    }
+    return received.message;
+  }
+
+  workerCounter += 1;
+  const replyFile = path.join(
+    os.tmpdir(),
+    `atris-http-reply-${process.pid}-${workerCounter}.json`
+  );
+  try {
+    cachedWorker.postMessage({ payload, signalBuf, replyFile });
+    const status = Atomics.wait(signalView, 0, 0, 18000);
+    if (status === "timed-out" && Atomics.load(signalView, 0) === 0) {
+      throw new Error("Sync HTTP worker timed out");
+    }
+    const raw = fs.readFileSync(replyFile, "utf8");
+    return JSON.parse(raw) as SyncHttpResult;
+  } finally {
+    try {
+      if (fs.existsSync(replyFile)) fs.unlinkSync(replyFile);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
+export function runSyncHttpBridge(payload: SyncHttpPayload): string {
+  const entryPath = process.env.ATRIS_HTTP_WORKER_ENTRY || __filename;
+  let parsed: SyncHttpResult | null = null;
+  try {
+    parsed = runViaPersistentWorker(payload, entryPath);
+  } catch (err) {
+    // If worker itself threw a non-HTTP error before running, fall back only if worker couldn't start
+    if (cachedWorker === null) {
+      parsed = null;
+    } else {
+      throw err;
+    }
+  }
+
+  if (!parsed) {
+    const raw = execFileSync(process.execPath, [entryPath, "--http-worker"], {
+      input: JSON.stringify(payload),
+      encoding: "utf8",
+      timeout: 18000,
+      maxBuffer: 6 * 1024 * 1024,
+    });
+    parsed = JSON.parse(raw) as SyncHttpResult;
+  }
+
+  if (parsed.cookieJar && payload.cookieJar) {
+    const hosts = Object.keys(parsed.cookieJar);
+    for (let i = 0; i < hosts.length; i += 1) {
+      payload.cookieJar[hosts[i]] = parsed.cookieJar[hosts[i]];
+    }
+  }
+  if (!parsed.ok) {
+    throw new Error(parsed.error || "Sync HTTP worker failed");
+  }
+  return parsed.data || "";
+}
+
+export async function executeHttpWorkerFromStdin(): Promise<void> {
+  const chunks: Buffer[] = [];
+  await new Promise<void>((resolve, reject) => {
+    process.stdin.on("data", (c: Buffer) => chunks.push(c));
+    process.stdin.on("end", () => resolve());
+    process.stdin.on("error", reject);
+  });
+  try {
+    const req = JSON.parse(Buffer.concat(chunks).toString("utf8")) as SyncHttpPayload;
+    const result = await executeHttpPayload(req);
+    process.stdout.write(JSON.stringify(result));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     process.stdout.write(JSON.stringify({ ok: false, error: message }));

@@ -38,17 +38,35 @@ internal class PlaylistXorDecryptInterceptor : Interceptor {
 
         val contentType = response.header("Content-Type").orEmpty().lowercase()
         val path = response.request.url.encodedPath.lowercase()
+        if (isExcludedAsset(path, contentType)) {
+            return response
+        }
+
         val isHlsCandidate = path.endsWith(".m3u8") ||
             contentType.contains("mpegurl") ||
-            contentType.contains("m3u8")
+            contentType.contains("m3u8") ||
+            contentType.isBlank() ||
+            contentType.contains("text/plain") ||
+            contentType.contains("application/octet-stream")
         if (!isHlsCandidate) {
             return response
         }
 
-        val rawBody = response.body?.string() ?: return response
+        val body = response.body ?: return response
+        if (body.contentLength() > MAX_DECRYPT_PLAYLIST_BYTES) {
+            return response
+        }
+
+        val rawBody = response.peekBody(MAX_DECRYPT_PLAYLIST_BYTES).string()
         val decrypted = maybeDecryptHlsPlaylist(rawBody, xorKeyB64)
+        if (!decrypted.trimStart().startsWith("#EXTM3U")) {
+            return response
+        }
+
+        body.close()
         val mediaType = "application/vnd.apple.mpegurl; charset=utf-8".toMediaType()
         return response.newBuilder()
+            .header("Content-Type", "application/vnd.apple.mpegurl")
             .body(decrypted.toResponseBody(mediaType))
             .removeHeader("Content-Length")
             .build()
@@ -57,21 +75,66 @@ internal class PlaylistXorDecryptInterceptor : Interceptor {
     companion object {
         const val XOR_KEY_HEADER = "X-Atris-Playlist-Xor-Key"
         private const val INTERNAL_HEADER_PREFIX = "x-atris-"
+        private const val MAX_DECRYPT_PLAYLIST_BYTES = 2 * 1024 * 1024L
 
-        fun maybeDecryptHlsPlaylist(playlistText: String, keyB64: String?): String {
+        private val EXCLUDED_EXTENSIONS = listOf(
+            ".ts", ".m4s", ".mp4", ".aac",
+            ".png", ".jpg", ".jpeg", ".webp",
+            ".vtt", ".srt", ".ass", ".ssa", ".key"
+        )
+
+        private fun isExcludedAsset(path: String, contentType: String): Boolean {
+            if (EXCLUDED_EXTENSIONS.any { path.endsWith(it) }) return true
+            return contentType.startsWith("image/") ||
+                contentType.startsWith("video/") ||
+                contentType.startsWith("audio/")
+        }
+
+        fun maybeDecryptHlsPlaylist(playlistText: String, keyRaw: String?): String {
             if (playlistText.trimStart().startsWith("#EXTM3U")) {
                 return playlistText
             }
-            if (keyB64.isNullOrBlank()) return playlistText
-            val key = decodeBase64(keyB64) ?: return playlistText
-            if (key.isEmpty()) return playlistText
+            if (keyRaw.isNullOrBlank()) return playlistText
+            val trimmedKey = keyRaw.trim()
+            val candidateKeys = buildList {
+                if (isHexString(trimmedKey)) {
+                    decodeHex(trimmedKey)?.takeIf { it.isNotEmpty() }?.let(::add)
+                }
+                decodeBase64(trimmedKey)?.takeIf { it.isNotEmpty() }?.let(::add)
+            }
+            if (candidateKeys.isEmpty()) return playlistText
+
             val cipher = decodeBase64(playlistText) ?: return playlistText
             if (cipher.isEmpty()) return playlistText
-            for (i in cipher.indices) {
-                cipher[i] = (cipher[i].toInt() xor key[i % key.size].toInt()).toByte()
+
+            for (key in candidateKeys) {
+                val out = ByteArray(cipher.size) { i ->
+                    (cipher[i].toInt() xor key[i % key.size].toInt()).toByte()
+                }
+                val plain = String(out, StandardCharsets.UTF_8)
+                if (plain.trimStart().startsWith("#EXTM3U")) {
+                    return plain
+                }
             }
-            val plain = String(cipher, StandardCharsets.UTF_8)
-            return if (plain.trimStart().startsWith("#EXTM3U")) plain else playlistText
+            return playlistText
+        }
+
+        private fun isHexString(raw: String): Boolean {
+            if (raw.isEmpty() || raw.length % 2 != 0) return false
+            for (ch in raw) {
+                val isHexChar = ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
+                if (!isHexChar) return false
+            }
+            return true
+        }
+
+        private fun decodeHex(raw: String): ByteArray? {
+            if (!isHexString(raw)) return null
+            return runCatching {
+                ByteArray(raw.length / 2) { idx ->
+                    raw.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
+                }
+            }.getOrNull()
         }
 
         private fun decodeBase64(raw: String): ByteArray? {

@@ -1,11 +1,14 @@
 use crate::provider::SourceError;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE, USER_AGENT};
+use reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, ACCEPT_LANGUAGE, CONTENT_TYPE, USER_AGENT,
+};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::time::Duration;
 
 pub const DEFAULT_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+pub const DEFAULT_ACCEPT_LANGUAGE: &str = "en-US,en;q=0.9";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HttpResponseData {
@@ -40,7 +43,7 @@ impl HttpClient {
         let resp = req.send().await?;
         let status = resp.status();
         if !status.is_success() {
-            return Err(SourceError::InvalidArgument(format!(
+            return Err(SourceError::Network(format!(
                 "HTTP {} for {}",
                 status.as_u16(),
                 url
@@ -93,8 +96,10 @@ impl HttpClient {
         headers: &HashMap<String, String>,
     ) -> Result<String, SourceError> {
         let mut hdrs = build_header_map(headers);
-        if let Ok(ct) = HeaderValue::from_str(content_type) {
-            hdrs.insert(CONTENT_TYPE, ct);
+        if !hdrs.contains_key(CONTENT_TYPE) && !content_type.trim().is_empty() {
+            if let Ok(ct) = HeaderValue::from_str(content_type) {
+                hdrs.insert(CONTENT_TYPE, ct);
+            }
         }
         let resp = self
             .client
@@ -105,7 +110,7 @@ impl HttpClient {
             .await?;
         let status = resp.status();
         if !status.is_success() {
-            return Err(SourceError::InvalidArgument(format!(
+            return Err(SourceError::Network(format!(
                 "HTTP {} for {}",
                 status.as_u16(),
                 url
@@ -136,8 +141,10 @@ impl HttpClient {
         headers: &HashMap<String, String>,
     ) -> Result<HttpResponseData, SourceError> {
         let mut hdrs = build_header_map(headers);
-        if let Ok(ct) = HeaderValue::from_str(content_type) {
-            hdrs.insert(CONTENT_TYPE, ct);
+        if !hdrs.contains_key(CONTENT_TYPE) && !content_type.trim().is_empty() {
+            if let Ok(ct) = HeaderValue::from_str(content_type) {
+                hdrs.insert(CONTENT_TYPE, ct);
+            }
         }
         let resp = self
             .client
@@ -195,6 +202,11 @@ fn build_header_map(headers: &HashMap<String, String>) -> HeaderMap {
     if !map.contains_key(USER_AGENT) {
         if let Ok(ua) = HeaderValue::from_str(DEFAULT_USER_AGENT) {
             map.insert(USER_AGENT, ua);
+        }
+    }
+    if !map.contains_key(ACCEPT_LANGUAGE) {
+        if let Ok(lang) = HeaderValue::from_str(DEFAULT_ACCEPT_LANGUAGE) {
+            map.insert(ACCEPT_LANGUAGE, lang);
         }
     }
     map

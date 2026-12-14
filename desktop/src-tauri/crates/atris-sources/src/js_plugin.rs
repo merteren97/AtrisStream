@@ -16,20 +16,120 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 const JS_MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
-const JS_TIMEOUT_SECS: u64 = 15;
+const JS_CPU_TIMEOUT_SECS: u64 = 15;
+const JS_EVAL_DEADLINE_SECS: u64 = 45;
+const JS_HTTP_TIMEOUT_SECS: u64 = 15;
+
+struct EvalTimer {
+    active: bool,
+    cpu_used: Duration,
+    cpu_resumed_at: Option<Instant>,
+    eval_started_at: Instant,
+}
+
+impl EvalTimer {
+    fn new() -> Self {
+        Self {
+            active: false,
+            cpu_used: Duration::ZERO,
+            cpu_resumed_at: None,
+            eval_started_at: Instant::now(),
+        }
+    }
+
+    fn start(&mut self) {
+        let now = Instant::now();
+        self.active = true;
+        self.cpu_used = Duration::ZERO;
+        self.cpu_resumed_at = Some(now);
+        self.eval_started_at = now;
+    }
+
+    fn finish(&mut self) {
+        self.active = false;
+        self.cpu_resumed_at = None;
+    }
+
+    fn pause_cpu(&mut self) {
+        if let Some(resumed) = self.cpu_resumed_at.take() {
+            self.cpu_used += resumed.elapsed();
+        }
+    }
+
+    fn resume_cpu(&mut self) {
+        if self.active && self.cpu_resumed_at.is_none() {
+            self.cpu_resumed_at = Some(Instant::now());
+        }
+    }
+
+    fn is_timed_out(&self) -> bool {
+        if !self.active {
+            return false;
+        }
+        let cpu_elapsed = self.cpu_used
+            + self
+                .cpu_resumed_at
+                .map(|t| t.elapsed())
+                .unwrap_or(Duration::ZERO);
+        cpu_elapsed > Duration::from_secs(JS_CPU_TIMEOUT_SECS)
+            || self.eval_started_at.elapsed() > Duration::from_secs(JS_EVAL_DEADLINE_SECS)
+    }
+}
+
+struct CpuPauseGuard {
+    timer: Arc<Mutex<EvalTimer>>,
+}
+
+impl CpuPauseGuard {
+    fn enter(timer: &Arc<Mutex<EvalTimer>>) -> Self {
+        if let Ok(mut guard) = timer.lock() {
+            guard.pause_cpu();
+        }
+        Self {
+            timer: Arc::clone(timer),
+        }
+    }
+}
+
+impl Drop for CpuPauseGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.timer.lock() {
+            guard.resume_cpu();
+        }
+    }
+}
+
+fn run_http_io<F, T>(
+    handle: &tokio::runtime::Handle,
+    timer: &Arc<Mutex<EvalTimer>>,
+    fut: F,
+) -> Result<T, SourceError>
+where
+    F: std::future::Future<Output = Result<T, SourceError>>,
+{
+    let _guard = CpuPauseGuard::enter(timer);
+    match handle.block_on(async {
+        tokio::time::timeout(Duration::from_secs(JS_HTTP_TIMEOUT_SECS), fut).await
+    }) {
+        Ok(res) => res,
+        Err(_) => Err(SourceError::Network(format!(
+            "HTTP request timed out after {JS_HTTP_TIMEOUT_SECS}s"
+        ))),
+    }
+}
 
 const HTTP_SHIM: &str = r#"
 function httpGet(url, headersJson) {
     return atrisHttp.get(url, headersJson || "{}");
 }
 function httpPost(url, body, headersJson) {
-    return atrisHttp.post(url, body, "application/json", headersJson || "{}");
+    return atrisHttp.post(url, body, "", headersJson || "{}");
 }
 function httpGetResponse(url, headersJson) {
     return JSON.parse(atrisHttp.getResponse(url, headersJson || "{}"));
 }
 function httpPostResponse(url, body, headersJson) {
-    return JSON.parse(atrisHttp.postResponse(url, body, "application/json", headersJson || "{}"));
+    return JSON.parse(atrisHttp.postResponse(url, body, "", headersJson || "{}"));
 }
 if (typeof globalThis.atob === 'undefined') {
     globalThis.atob = function(input) {
@@ -106,16 +206,16 @@ impl JsPluginProvider {
                     .or_else(|| fallback_rt.as_ref().map(|r| r.handle().clone()))
                     .expect("failed to acquire tokio runtime handle for QuickJS");
 
-                let eval_started = Arc::new(Mutex::new(Instant::now()));
+                let eval_timer = Arc::new(Mutex::new(EvalTimer::new()));
                 let Ok(runtime) = Runtime::new() else {
                     return;
                 };
                 runtime.set_memory_limit(JS_MEMORY_LIMIT_BYTES);
-                let timer_ref = Arc::clone(&eval_started);
+                let timer_ref = Arc::clone(&eval_timer);
                 runtime.set_interrupt_handler(Some(Box::new(move || {
                     timer_ref
                         .lock()
-                        .map(|t| t.elapsed() > Duration::from_secs(JS_TIMEOUT_SECS))
+                        .map(|t| t.is_timed_out())
                         .unwrap_or(false)
                 })));
 
@@ -123,11 +223,15 @@ impl JsPluginProvider {
                     return;
                 };
 
+                if let Ok(mut guard) = eval_timer.lock() {
+                    guard.start();
+                }
                 let init_ok = ctx.with(|ctx| -> rquickjs::Result<()> {
                     let atris_http = Object::new(ctx.clone())?;
 
                     let http_get = http.clone();
                     let handle_get = handle.clone();
+                    let timer_get = Arc::clone(&eval_timer);
                     atris_http.set(
                         "get",
                         Function::new(
@@ -137,8 +241,7 @@ impl JsPluginProvider {
                                   headers_json: Opt<String>|
                                   -> rquickjs::Result<String> {
                                 let hdrs = parse_headers(headers_json.0.as_deref());
-                                handle_get
-                                    .block_on(http_get.get_text(&url, &hdrs))
+                                run_http_io(&handle_get, &timer_get, http_get.get_text(&url, &hdrs))
                                     .map_err(|e| {
                                         Exception::throw_message(
                                             &ctx,
@@ -151,6 +254,7 @@ impl JsPluginProvider {
 
                     let http_post = http.clone();
                     let handle_post = handle.clone();
+                    let timer_post = Arc::clone(&eval_timer);
                     atris_http.set(
                         "post",
                         Function::new(
@@ -166,20 +270,24 @@ impl JsPluginProvider {
                                     .filter(|s| !s.trim().is_empty())
                                     .unwrap_or_else(|| "application/json".to_string());
                                 let hdrs = parse_headers(headers_json.0.as_deref());
-                                handle_post
-                                    .block_on(http_post.post_text(&url, &body, &ct, &hdrs))
-                                    .map_err(|e| {
-                                        Exception::throw_message(
-                                            &ctx,
-                                            &format!("atrisHttp.post failed: {e}"),
-                                        )
-                                    })
+                                run_http_io(
+                                    &handle_post,
+                                    &timer_post,
+                                    http_post.post_text(&url, &body, &ct, &hdrs),
+                                )
+                                .map_err(|e| {
+                                    Exception::throw_message(
+                                        &ctx,
+                                        &format!("atrisHttp.post failed: {e}"),
+                                    )
+                                })
                             },
                         )?,
                     )?;
 
                     let http_get_resp = http.clone();
                     let handle_get_resp = handle.clone();
+                    let timer_get_resp = Arc::clone(&eval_timer);
                     atris_http.set(
                         "getResponse",
                         Function::new(
@@ -189,14 +297,17 @@ impl JsPluginProvider {
                                   headers_json: Opt<String>|
                                   -> rquickjs::Result<String> {
                                 let hdrs = parse_headers(headers_json.0.as_deref());
-                                let data = handle_get_resp
-                                    .block_on(http_get_resp.get_response(&url, &hdrs))
-                                    .map_err(|e| {
-                                        Exception::throw_message(
-                                            &ctx,
-                                            &format!("atrisHttp.getResponse failed: {e}"),
-                                        )
-                                    })?;
+                                let data = run_http_io(
+                                    &handle_get_resp,
+                                    &timer_get_resp,
+                                    http_get_resp.get_response(&url, &hdrs),
+                                )
+                                .map_err(|e| {
+                                    Exception::throw_message(
+                                        &ctx,
+                                        &format!("atrisHttp.getResponse failed: {e}"),
+                                    )
+                                })?;
                                 serde_json::to_string(&data).map_err(|e| {
                                     Exception::throw_message(
                                         &ctx,
@@ -209,6 +320,7 @@ impl JsPluginProvider {
 
                     let http_post_resp = http.clone();
                     let handle_post_resp = handle.clone();
+                    let timer_post_resp = Arc::clone(&eval_timer);
                     atris_http.set(
                         "postResponse",
                         Function::new(
@@ -224,14 +336,17 @@ impl JsPluginProvider {
                                     .filter(|s| !s.trim().is_empty())
                                     .unwrap_or_else(|| "application/json".to_string());
                                 let hdrs = parse_headers(headers_json.0.as_deref());
-                                let data = handle_post_resp
-                                    .block_on(http_post_resp.post_response(&url, &body, &ct, &hdrs))
-                                    .map_err(|e| {
-                                        Exception::throw_message(
-                                            &ctx,
-                                            &format!("atrisHttp.postResponse failed: {e}"),
-                                        )
-                                    })?;
+                                let data = run_http_io(
+                                    &handle_post_resp,
+                                    &timer_post_resp,
+                                    http_post_resp.post_response(&url, &body, &ct, &hdrs),
+                                )
+                                .map_err(|e| {
+                                    Exception::throw_message(
+                                        &ctx,
+                                        &format!("atrisHttp.postResponse failed: {e}"),
+                                    )
+                                })?;
                                 serde_json::to_string(&data).map_err(|e| {
                                     Exception::throw_message(
                                         &ctx,
@@ -247,6 +362,9 @@ impl JsPluginProvider {
                     ctx.eval::<(), _>(script.as_str())?;
                     Ok(())
                 });
+                if let Ok(mut guard) = eval_timer.lock() {
+                    guard.finish();
+                }
 
                 let init_err = init_ok.err().map(|e| format!("QuickJS init error: {e}"));
 
@@ -257,8 +375,8 @@ impl JsPluginProvider {
                                 let _ = reply.send(Err(SourceError::Plugin(err_msg.clone())));
                                 continue;
                             }
-                            if let Ok(mut guard) = eval_started.lock() {
-                                *guard = Instant::now();
+                            if let Ok(mut guard) = eval_timer.lock() {
+                                guard.start();
                             }
                             let res = ctx.with(|ctx| {
                                 ctx.eval::<String, _>(expression.as_str()).map_err(|e| {
@@ -274,6 +392,9 @@ impl JsPluginProvider {
                                     SourceError::Plugin(format!("QuickJS eval error: {detail}"))
                                 })
                             });
+                            if let Ok(mut guard) = eval_timer.lock() {
+                                guard.finish();
+                            }
                             let _ = reply.send(res);
                         }
                         JsCommand::Shutdown => break,
@@ -289,23 +410,29 @@ impl JsPluginProvider {
         }
     }
 
-    pub fn extract_browse_presets(script: &str) -> Vec<BrowsePreset> {
-        let Ok(re) = Regex::new(r"(?m)(?:var|let|const)\s+manifest\s*=\s*(\{[\s\S]*?\})\s*;") else {
-            return Vec::new();
-        };
-        let Some(caps) = re.captures(script) else {
-            return Vec::new();
-        };
-        let Some(raw_match) = caps.get(1) else {
-            return Vec::new();
-        };
-        let Ok(key_re) = Regex::new(r"(?m)(^|[{,])\s*(\w+)\s*:") else {
-            return Vec::new();
-        };
+    fn extract_manifest_dto(script: &str) -> Option<JsManifestDto> {
+        let obj_literal = extract_balanced_manifest_object(script)?;
+        if let Ok(rt) = Runtime::new() {
+            rt.set_memory_limit(4 * 1024 * 1024);
+            if let Ok(ctx) = Context::full(&rt) {
+                let expr = format!("JSON.stringify(({obj_literal}))");
+                if let Ok(Ok(json_str)) =
+                    ctx.with(|c| c.eval::<String, _>(expr.as_str()))
+                        .map(|s| serde_json::from_str::<JsManifestDto>(&s))
+                {
+                    return Some(json_str);
+                }
+            }
+        }
+        let key_re = Regex::new(r"(?m)(^|[{,])\s*(\w+)\s*:").ok()?;
         let json_like = key_re
-            .replace_all(raw_match.as_str(), r#"$1"$2":"#)
+            .replace_all(&obj_literal, r#"$1"$2":"#)
             .replace('\'', "\"");
-        serde_json::from_str::<JsManifestDto>(&json_like)
+        serde_json::from_str::<JsManifestDto>(&json_like).ok()
+    }
+
+    pub fn extract_browse_presets(script: &str) -> Vec<BrowsePreset> {
+        Self::extract_manifest_dto(script)
             .map(|dto| dto.browse_presets)
             .unwrap_or_default()
     }
@@ -324,50 +451,39 @@ impl JsPluginProvider {
     }
 
     pub fn extract_manifest(script: &str, fallback_url: &str) -> ProviderManifest {
-        if let Ok(re) = Regex::new(r"(?m)(?:var|let|const)\s+manifest\s*=\s*(\{[\s\S]*?\})\s*;") {
-            if let Some(caps) = re.captures(script) {
-                if let Some(raw_match) = caps.get(1) {
-                    if let Ok(key_re) = Regex::new(r"(?m)(^|[{,])\s*(\w+)\s*:") {
-                        let json_like = key_re
-                            .replace_all(raw_match.as_str(), r#"$1"$2":"#)
-                            .replace('\'', "\"");
-                        if let Ok(parsed) = serde_json::from_str::<JsManifestDto>(&json_like) {
-                            if let Some(id) = parsed.id.filter(|s| !s.trim().is_empty()) {
-                                let supported_types: Vec<MediaType> = parsed
-                                    .supported_types
-                                    .iter()
-                                    .filter_map(|t| match t.to_uppercase().as_str() {
-                                        "MOVIE" => Some(MediaType::MOVIE),
-                                        "TV" => Some(MediaType::TV),
-                                        "ANIME" => Some(MediaType::ANIME),
-                                        "LIVE" => Some(MediaType::LIVE),
-                                        _ => None,
-                                    })
-                                    .collect();
-                                return ProviderManifest {
-                                    name: parsed.name.unwrap_or_else(|| id.clone()),
-                                    id,
-                                    version: parsed.version,
-                                    base_url: if parsed.base_url.trim().is_empty() {
-                                        fallback_url.to_string()
-                                    } else {
-                                        parsed.base_url
-                                    },
-                                    supported_types: if supported_types.is_empty() {
-                                        vec![MediaType::MOVIE, MediaType::TV]
-                                    } else {
-                                        supported_types
-                                    },
-                                    languages: if parsed.languages.is_empty() {
-                                        vec!["en".to_string()]
-                                    } else {
-                                        parsed.languages
-                                    },
-                                };
-                            }
-                        }
-                    }
-                }
+        if let Some(parsed) = Self::extract_manifest_dto(script) {
+            if let Some(id) = parsed.id.filter(|s| !s.trim().is_empty()) {
+                let supported_types: Vec<MediaType> = parsed
+                    .supported_types
+                    .iter()
+                    .filter_map(|t| match t.to_uppercase().as_str() {
+                        "MOVIE" => Some(MediaType::MOVIE),
+                        "TV" => Some(MediaType::TV),
+                        "ANIME" => Some(MediaType::ANIME),
+                        "LIVE" => Some(MediaType::LIVE),
+                        _ => None,
+                    })
+                    .collect();
+                return ProviderManifest {
+                    name: parsed.name.unwrap_or_else(|| id.clone()),
+                    id,
+                    version: parsed.version,
+                    base_url: if parsed.base_url.trim().is_empty() {
+                        fallback_url.to_string()
+                    } else {
+                        parsed.base_url
+                    },
+                    supported_types: if supported_types.is_empty() {
+                        vec![MediaType::MOVIE, MediaType::TV]
+                    } else {
+                        supported_types
+                    },
+                    languages: if parsed.languages.is_empty() {
+                        vec!["en".to_string()]
+                    } else {
+                        parsed.languages
+                    },
+                };
             }
         }
 
@@ -536,6 +652,59 @@ fn default_types() -> Vec<String> {
 }
 fn default_langs() -> Vec<String> {
     vec!["en".to_string()]
+}
+
+fn extract_balanced_manifest_object(script: &str) -> Option<String> {
+    let re = Regex::new(r"(?m)(?:var|let|const)\s+manifest\s*=\s*\{").ok()?;
+    let m = re.find(script)?;
+    let start = m.end() - 1;
+    let bytes = script.as_bytes();
+    let mut depth = 0usize;
+    let mut i = start;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'/' {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            } else if bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i += 2;
+                continue;
+            }
+        }
+        match b {
+            b'"' | b'\'' | b'`' => quote = Some(b),
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(script[start..=i].to_string());
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 fn parse_headers(headers_json: Option<&str>) -> HashMap<String, String> {

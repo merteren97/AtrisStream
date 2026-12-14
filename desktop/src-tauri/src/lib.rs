@@ -156,6 +156,7 @@ pub fn run() {
             commands::mpv_set_volume,
             commands::mpv_set_speed,
             commands::mpv_select_subtitle,
+            commands::mpv_select_audio,
             commands::mpv_add_subtitle,
             commands::mpv_set_sub_delay,
             commands::mpv_update_subtitle_appearance,

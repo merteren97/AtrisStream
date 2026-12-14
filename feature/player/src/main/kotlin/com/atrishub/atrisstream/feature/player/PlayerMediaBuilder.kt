@@ -94,21 +94,13 @@ object PlayerMediaBuilder {
         okHttpClient: OkHttpClient,
         headers: Map<String, String>
     ): MediaSource.Factory {
-        val xorHex = headers.entries.firstOrNull {
-            it.key.equals(HEADER_PLAYLIST_XOR_KEY, ignoreCase = true)
-        }?.value?.trim()
-        val xorKey = xorHex?.let(::decodeHexBytes)?.takeIf { it.isNotEmpty() }
-        val upstreamHeaders = headers.filterKeys {
-            !it.equals(HEADER_PLAYLIST_XOR_KEY, ignoreCase = true)
-        }
-
         val playbackClient = okHttpClient.newBuilder()
-            .addInterceptor(PlaylistTransformInterceptor(xorKey))
+            .addInterceptor(PlaylistTransformInterceptor())
             .build()
 
         val dataSourceFactory = OkHttpDataSource.Factory(playbackClient as Call.Factory).apply {
-            if (upstreamHeaders.isNotEmpty()) {
-                setDefaultRequestProperties(upstreamHeaders)
+            if (headers.isNotEmpty()) {
+                setDefaultRequestProperties(headers)
             }
         }
         return DefaultMediaSourceFactory(dataSourceFactory)
@@ -288,21 +280,15 @@ object PlayerMediaBuilder {
     }
 
     private const val HEADER_PLAYLIST_XOR_KEY = "X-Atris-Playlist-Xor-Key"
-    private const val MAX_SNIFF_PLAYLIST_BYTES = 4 * 1024 * 1024L
+    private const val MAX_SNIFF_PLAYLIST_BYTES = 2 * 1024 * 1024L
 
-    private fun decodeHexBytes(hex: String): ByteArray? {
-        val clean = hex.trim()
-        if (clean.isEmpty() || clean.length % 2 != 0) return null
-        return runCatching {
-            ByteArray(clean.length / 2) { idx ->
-                clean.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
-            }
-        }.getOrNull()
-    }
+    private val EXCLUDED_SNIFF_EXTENSIONS = listOf(
+        ".ts", ".m4s", ".mp4", ".aac",
+        ".png", ".jpg", ".jpeg", ".webp",
+        ".vtt", ".srt", ".ass", ".ssa", ".key"
+    )
 
-    private class PlaylistTransformInterceptor(
-        private val xorKey: ByteArray?
-    ) : Interceptor {
+    internal class PlaylistTransformInterceptor : Interceptor {
         @Throws(IOException::class)
         override fun intercept(chain: Interceptor.Chain): okhttp3.Response {
             val request = chain.request()
@@ -310,13 +296,19 @@ object PlayerMediaBuilder {
             if (!response.isSuccessful) return response
 
             val path = request.url.encodedPath.lowercase()
-            if (path.endsWith(".ts") || path.endsWith(".m4s") || path.endsWith(".mp4") || path.endsWith(".aac")) {
+            if (EXCLUDED_SNIFF_EXTENSIONS.any { path.endsWith(it) }) {
                 return response
             }
 
             val contentType = response.header("Content-Type").orEmpty().lowercase()
-            val shouldInspect = xorKey != null ||
-                contentType.isBlank() ||
+            if (contentType.startsWith("image/") ||
+                contentType.startsWith("video/") ||
+                contentType.startsWith("audio/")
+            ) {
+                return response
+            }
+
+            val shouldInspect = contentType.isBlank() ||
                 contentType.contains("application/octet-stream") ||
                 contentType.contains("text/plain")
             if (!shouldInspect) return response
@@ -325,26 +317,17 @@ object PlayerMediaBuilder {
             val contentLength = body.contentLength()
             if (contentLength > MAX_SNIFF_PLAYLIST_BYTES) return response
 
-            val rawBytes = body.bytes()
-            val decodedBytes = if (xorKey != null && !startsWithExtM3u(rawBytes)) {
-                ByteArray(rawBytes.size) { i ->
-                    (rawBytes[i].toInt() xor xorKey[i % xorKey.size].toInt()).toByte()
-                }
-            } else {
-                rawBytes
+            val rawBytes = response.peekBody(MAX_SNIFF_PLAYLIST_BYTES).bytes()
+            if (!startsWithExtM3u(rawBytes)) {
+                return response
             }
 
-            val isHls = startsWithExtM3u(decodedBytes)
-            val resolvedType = if (isHls) {
-                "application/vnd.apple.mpegurl; charset=utf-8".toMediaType()
-            } else {
-                body.contentType()
-            }
+            body.close()
+            val resolvedType = "application/vnd.apple.mpegurl; charset=utf-8".toMediaType()
             return response.newBuilder()
-                .apply {
-                    if (isHls) header("Content-Type", "application/vnd.apple.mpegurl")
-                }
-                .body(decodedBytes.toResponseBody(resolvedType))
+                .header("Content-Type", "application/vnd.apple.mpegurl")
+                .removeHeader("Content-Length")
+                .body(rawBytes.toResponseBody(resolvedType))
                 .build()
         }
 

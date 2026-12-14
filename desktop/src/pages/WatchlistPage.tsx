@@ -54,7 +54,6 @@ export function WatchlistPage() {
     mutationFn: api.refreshWatchlistEpisodes,
     onSuccess: (updated) => {
       queryClient.setQueryData(["watchlist"], updated);
-      queryClient.invalidateQueries({ queryKey: ["watchlist"] });
     },
   });
 
