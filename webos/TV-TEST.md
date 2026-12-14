@@ -42,3 +42,16 @@ is used while the player or LAN pairing view is active, with a 45-second expiry.
 Do not promote before the physical checks. If the preview fails, retain state
 and install a corrected higher build over it. Only use a previous signed package
 if the TV permits an in-place downgrade. Never uninstall to force a rollback.
+
+## Revision 2
+
+Use AtrisStream-webOS-v0.2.23-r2.ipk and its own .sha256 file. The initial
+release tag and IPK remain in place. Settings shows r2 and /api/v1/info
+reports revision r2 after the update. If the installer refuses the same
+version, keep the installed data and report the installer response.
+
+On a network where GitHub Raw resets, refresh the official index and install
+a trusted plugin. Only the official repository paths use GitHub Contents
+with the raw media type. Verify that Sources shows the canonical URL once.
+Try pairing in both directions while the LAN page is open. Check progress
+sync and repeat after standby. Keep the PIN and token private.

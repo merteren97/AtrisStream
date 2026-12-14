@@ -2,7 +2,7 @@ import { diagnostic } from "../lib/diagnostic";
 import { transport } from "../lib/lunaClient";
 import { useTvStore } from "../store/tvStore";
 
-export function ServiceStatus({ compact = false }: { compact?: boolean }) {
+export function ServiceStatus({ compact = false, hideRepository = false }: { compact?: boolean; hideRepository?: boolean }) {
   const tr = useTvStore(s => s.preferences.language === "tr");
   const connecting = useTvStore(s => s.connecting);
   const refreshing = useTvStore(s => s.refreshing);
@@ -10,7 +10,7 @@ export function ServiceStatus({ compact = false }: { compact?: boolean }) {
   const failure = useTvStore(s => s.failure);
   const repos = useTvStore(s => s.repositories);
   const retry = useTvStore(s => s.bootstrap);
-  const remote = repos.find(r => r.repository.lastError)?.repository.lastError;
+  const remote = !hideRepository && repos.find(r => r.repository.lastError)?.repository.lastError;
   const last = repos.reduce((max, r) => Math.max(max, r.repository.lastSyncedAt || 0), 0);
   const label = connecting ? (tr ? "Bağlanıyor…" : "Connecting…")
     : failure ? (tr ? "Servise erişilemiyor" : "Service unavailable")
@@ -22,7 +22,7 @@ export function ServiceStatus({ compact = false }: { compact?: boolean }) {
       <div role="status" style={{ flex: 1 }}>
         <strong>{transport()} · {label}</strong> {failure || (remote && diagnostic(remote))}
         {!compact && <p className="tv-subtitle">
-          TV v{__APP_VERSION__} · {tr ? "Servis" : "Service"} {backend || "—"} ·
+          TV v{__APP_VERSION__} r2 · {tr ? "Servis" : "Service"} {backend || "—"} ·
           {tr ? " Son depo güncellemesi " : " Last repository sync "}{last ? new Date(last).toLocaleString() : "—"}
         </p>}
       </div>

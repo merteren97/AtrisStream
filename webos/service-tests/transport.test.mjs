@@ -35,13 +35,20 @@ test("missing bridge never calls dev port; reconnect and preserve null result", 
   assert.deepEqual(dev.calls, ["http://127.0.0.1:8789/rpc/ping"]);
 });
 
-test("Luna rejection and timeout cancel once", async () => {
+test("Luna timeout cancels once per attempt and only ping retries", async () => {
   const rejected = client({ request(_, o) { o.onSuccess({ returnValue: false, errorText: "busy", errorCode: 7 }); } });
   await assert.rejects(rejected.api.ping(), /busy \(7\)/);
   let cancelled = 0;
   const stalled = client({ request() { return { cancel() { cancelled++; } }; } });
   await assert.rejects(stalled.api.ping(), /LUNA_TIMEOUT/);
-  assert.equal(cancelled, 1);
+  assert.equal(cancelled, 2);
+  let count = 0;
+  const cold = client({ request(_, o) {
+    if (++count === 2) o.onSuccess({ returnValue: true, result: 23 });
+  } });
+  assert.equal(await cold.api.ping(), 23);
+  await assert.rejects(stalled.api.pairDevice("localhost", 8787, "123456"), /LUNA_TIMEOUT/);
+  assert.equal(cancelled, 3);
 });
 
 test("register exactly the private dispatcher methods and respond once, even after storage failure", async () => {

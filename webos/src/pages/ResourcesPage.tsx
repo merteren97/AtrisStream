@@ -45,7 +45,9 @@ export function ResourcesPage() {
   const [addUrlInput, setAddUrlInput] = useState("");
   const [repoUrlInput, setRepoUrlInput] = useState("");
   const [busy, setBusy] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ tab: ResourceTab; text: string } | null>(null);
+  const setStatusMsg = (text: string | null) => setNotice(text ? { tab: activeTab, text } : null);
+  const statusMsg = notice?.tab === activeTab ? notice.text : null;
 
   // LAN Sync state
   const [serverInfo, setServerInfo] = useState<LocalSyncServerInfo | null>(null);
@@ -76,7 +78,11 @@ export function ResourcesPage() {
     try {
       await fn();
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : "Action failed");
+      const message = err instanceof Error ? err.message : "Action failed";
+      const tr = prefs.language === "tr";
+      if (message.startsWith("LAN_PIN")) setStatusMsg(tr ? "Eşleştirme PIN kodu hatalı." : "Incorrect pairing PIN.");
+      else if (message.startsWith("REPO_RESET")) setStatusMsg(tr ? "Depo bağlantısı kesildi. Tekrar deneyin." : "Repository connection reset. Retry.");
+      else setStatusMsg(message);
     } finally {
       setBusy(false);
     }
@@ -143,7 +149,7 @@ export function ResourcesPage() {
           <span>{t("refreshAll")}</span>
         </button>
       </div>
-      <ServiceStatus compact />
+      <ServiceStatus compact hideRepository={activeTab === "lan"} />
 
       {/* Android TV 3-Tab Header */}
       <div style={{ display: "flex", gap: 10, marginBottom: 18, flexWrap: "wrap" }}>

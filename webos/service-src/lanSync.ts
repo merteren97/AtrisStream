@@ -1,6 +1,6 @@
 import * as http from "http";
 import * as os from "os";
-import { httpGetText, httpPostText } from "./httpClient";
+import { httpRequestRaw } from "./httpClient";
 import { ServiceStorage } from "./storage";
 import {
   CanonicalMedia,
@@ -126,6 +126,31 @@ function parseSyncPayload(raw: Record<string, unknown>): SyncPayload {
   };
 }
 
+// Negotiate with a read-only probe. Never resend a PIN or token on a redirect.
+async function probePeer(base: string) {
+  for (const prefix of ["/api/v1", "/api"]) {
+    const response = await httpRequestRaw(base + prefix + "/info", {
+      timeoutMs: 5000, maxRedirects: 0, maxBytes: 65536,
+    });
+    if (response.status === 404 && prefix === "/api/v1") continue;
+    if (response.status !== 200) throw new Error("LAN_INFO_FAILED");
+    const info = JSON.parse(response.buffer.toString("utf8"));
+    if (!info || (!info.deviceName && info.app !== "AtrisStream")) throw new Error("LAN_INFO_FAILED");
+    return { endpoint: base + prefix, info };
+  }
+  throw new Error("LAN_INFO_FAILED");
+}
+
+async function peerPost(url: string, payload: unknown, syncToken?: string) {
+  const response = await httpRequestRaw(url, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload), syncToken, maxRedirects: 0, maxBytes: 8 * 1024 * 1024,
+  });
+  if (response.status === 401) throw new Error(syncToken ? "LAN_TOKEN" : "LAN_PIN");
+  if (response.status !== 200) throw new Error("LAN_HTTP_" + response.status);
+  return JSON.parse(response.buffer.toString("utf8"));
+}
+
 export class LanSyncManager {
   private server: http.Server | null = null;
   private port = 0;
@@ -135,13 +160,13 @@ export class LanSyncManager {
   async startServer(preferredPort = 8787): Promise<LocalSyncServerInfo> {
     if (!this.server) {
       this.server = http.createServer((req, res) => {
-        this.handleHttp(req, res).catch((err) => {
+        this.handleHttp(req, res).catch(() => {
           if (!res.headersSent) {
             res.writeHead(500, { "Content-Type": "application/json" });
           }
           res.end(
             JSON.stringify({
-              error: err instanceof Error ? err.message : "Internal error",
+              error: "LAN_REQUEST_FAILED",
             })
           );
         });
@@ -207,7 +232,7 @@ export class LanSyncManager {
       watchlist: this.storage.getWatchlist(),
       repositories: this.storage.getRepositories().map((r) => r.repository),
       canonicalMedia: this.storage.getCanonicalMedia(),
-      mediaSourceLinks: this.storage.getMediaSourceLinks(),
+      mediaSourceLinks: this.storage.getMediaSourceLinks().map(link => ({ ...link, sourceTitle: link.sourceTitle ?? "" })),
     };
   }
 
@@ -217,22 +242,11 @@ export class LanSyncManager {
     pin: string
   ): Promise<PairedDevice> {
     const base = `http://${host.trim()}:${port}`;
-    const infoRaw = await httpGetText(`${base}/api/info`);
-    const info = JSON.parse(infoRaw) as {
-      deviceName?: string;
-      platform?: string;
-    };
-    const pairRaw = await httpPostText(
-      `${base}/api/pair`,
-      JSON.stringify({
-        pin: pin.trim(),
-        deviceName: os.hostname() || "AtrisStream webOS TV",
-      })
-    );
-    const pairResp = JSON.parse(pairRaw) as { token?: string; deviceName?: string };
-    if (!pairResp.token) {
-      throw new Error("Pairing response missing token");
-    }
+    const { endpoint, info } = await probePeer(base);
+    const pairResp = await peerPost(endpoint + "/pair", {
+      pin: pin.trim(), deviceName: os.hostname() || "AtrisStream webOS TV",
+    });
+    if (typeof pairResp.token !== "string" || !pairResp.token) throw new Error("LAN_TOKEN");
     const device: PairedDevice = {
       id: `${host.trim()}:${port}`,
       name: pairResp.deviceName || info.deviceName || host.trim(),
@@ -252,14 +266,8 @@ export class LanSyncManager {
       throw new Error(`Paired device not found: ${deviceId}`);
     }
     const base = `http://${dev.host}:${dev.port}`;
-    const local = this.buildLocalPayload();
-    const rawResp = await httpPostText(
-      `${base}/api/sync`,
-      JSON.stringify(local),
-      "application/json",
-      { "X-Atris-Token": dev.token }
-    );
-    const parsed = parseSyncPayload(JSON.parse(rawResp) as Record<string, unknown>);
+    const { endpoint } = await probePeer(base);
+    const parsed = parseSyncPayload(await peerPost(endpoint + "/sync", this.buildLocalPayload(), dev.token));
     const summary = this.storage.mergeIncomingSync({
       sources: parsed.sources,
       watchProgress: parsed.watchProgress,
@@ -307,7 +315,7 @@ export class LanSyncManager {
     res: http.ServerResponse
   ): Promise<void> {
     const method = (req.method || "GET").toUpperCase();
-    const pathName = (req.url || "/").split("?")[0];
+    const pathName = (req.url || "/").split("?")[0].replace(/^\/api\/v1\//, "/api/");
 
     if (method === "GET" && pathName === "/api/info") {
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -317,6 +325,9 @@ export class LanSyncManager {
           version: APP_VERSION,
           deviceName: os.hostname() || "AtrisStream webOS TV",
           platform: "webos",
+          port: this.port,
+          protocol: 1,
+          revision: "r2",
           pairRequired: true,
         })
       );
@@ -340,7 +351,7 @@ export class LanSyncManager {
 
     if (method === "POST" && pathName === "/api/pair") {
       const parsed = JSON.parse(bodyStr || "{}") as { pin?: string };
-      if ((parsed.pin || "").trim() !== this.storage.getSyncPin()) {
+      if (typeof parsed?.pin !== "string" || parsed.pin.trim() !== this.storage.getSyncPin()) {
         res.writeHead(401, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "Invalid PIN" }));
         return;
@@ -350,6 +361,7 @@ export class LanSyncManager {
       res.end(
         JSON.stringify({
           token,
+          platform: "webos",
           deviceName: os.hostname() || "AtrisStream webOS TV",
         })
       );

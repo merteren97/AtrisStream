@@ -55,3 +55,35 @@ test("offline seed, retries, integrity, cache retention and restart", async t =>
   assert.equal(restarted.sourceEngine.getSourceRepositories()[1].sources.length, 1);
   assert.deepEqual(restarted.storage.getAllSources(), []);
 });
+
+test("official index and plugins switch to GitHub Contents on reset, never other origins", async () => {
+  const { outputFiles } = buildSync({
+    entryPoints: ["service-src/repositoryHttp.ts"], bundle: true, platform: "node",
+    external: ["./httpClient"], write: false,
+  });
+  const calls = [];
+  const mod = {};
+  const load = createRequire(import.meta.url);
+  const { runInNewContext } = await import("node:vm");
+  const root = "https://raw.githubusercontent.com/merteren97/AtrisStream-Sources/main/";
+  const api = "https://api.github.com/repos/merteren97/AtrisStream-Sources/contents/";
+  runInNewContext(outputFiles[0].text, {
+    module: mod, URL, setTimeout: fn => fn(),
+    require: name => name !== "./httpClient" ? load(name) : {
+      httpRequestRaw: async (url, opts) => {
+        calls.push(url);
+        if (url === root + "repo.json") throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
+        if (!url.startsWith(api)) return { status: 404, headers: {} };
+        assert.equal(opts.headers.Accept, "application/vnd.github.raw+json");
+        assert.equal(opts.maxRedirects, 0);
+        return { status: 200, buffer: Buffer.from("fixture") };
+      },
+    },
+  });
+  const { download } = mod.exports;
+  assert.equal(await download(root + "repo.json", 1024), "fixture");
+  assert.equal(await download(root + "plugins/example.js", 1024), "fixture");
+  await assert.rejects(download("https://example.org/repo.json", 1024), /REPO_HTTP_404/);
+  assert.deepEqual(calls, [root + "repo.json", api + "repo.json?ref=main",
+    api + "plugins/example.js?ref=main", "https://example.org/repo.json"]);
+});
