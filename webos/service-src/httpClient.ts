@@ -36,6 +36,7 @@ export interface HttpRequestOptions {
   body?: string;
   timeoutMs?: number;
   deadline?: number;
+  syncToken?: string;
   validateRedirect?: (url: string) => string;
   maxBytes?: number;
   maxRedirects?: number;
@@ -218,6 +219,12 @@ export function httpOpenStream(
       defaultHdrs["Cookie"] = jarCookie;
     }
     const reqHeaders = mergeRequestHeaders(opts.headers, defaultHdrs);
+
+    // Keep internal headers out of plugin requests. LAN credentials are
+    // supplied separately and only on a non-redirecting sync request.
+    if (opts.syncToken && maxRedirects === 0 && opts.method === "POST") {
+      reqHeaders["X-Atris-Token"] = opts.syncToken;
+    }
 
     const bodyStr = typeof opts.body === "string" ? opts.body : undefined;
     if (bodyStr !== undefined) {

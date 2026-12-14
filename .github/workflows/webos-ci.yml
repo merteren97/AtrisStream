@@ -41,10 +41,10 @@ jobs:
           path: webos/build/*.ipk
           if-no-files-found: error
 
-  # Only the designated 0.2.23 squash commit can create this TV preview.
+  # Attach the tested revision to the existing preview only. Never move the tag or replace assets.
   preview:
     needs: check
-    if: github.event_name == 'push' && github.repository == 'merteren97/AtrisStream' && startsWith(github.event.head_commit.message, 'webOS 0.2.23 preview:')
+    if: github.event_name == 'push' && github.repository == 'merteren97/AtrisStream' && startsWith(github.event.head_commit.message, 'webOS 0.2.23 r2:')
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -56,10 +56,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mv com.atrishub.atrisstream.webos_0.2.23_all.ipk AtrisStream-webOS-v0.2.23.ipk
-          sha256sum AtrisStream-webOS-v0.2.23.ipk > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-          gh release create v0.2.23 AtrisStream-webOS-v0.2.23.ipk SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "AtrisStream v0.2.23 · webOS TV preview" \
-            --notes "TV test build only. Bundled LG bridge, connection diagnostics and retry, cached repository recovery, deferred player loading and remote-friendly LAN pairing. Install over the existing app. Verify Settings → Luna, repository refresh, offline recovery, pairing and playback on Sunny before stable promotion. Physical TV compatibility is unconfirmed."
+          export GH_REPO="$GITHUB_REPOSITORY"
+          test "$(gh release view v0.2.23 --json isPrerelease --jq .isPrerelease)" = true
+          name=AtrisStream-webOS-v0.2.23-r2.ipk
+          mv com.atrishub.atrisstream.webos_0.2.23_all.ipk "$name"
+          sha256sum "$name" | tee "$name.sha256"
+          gh release upload v0.2.23 "$name" "$name.sha256"
+          gh release view v0.2.23 --json body --jq .body > notes.md
+          printf '\n### Revision 2 (webOS only)\nUse [%s](https://github.com/%s/releases/download/v0.2.23/%s) for testing. Built from %s. Includes GitHub Contents fallback, LAN v1 pairing and sync, and a bounded cold-start retry. The original IPK and tag are unchanged.\n' "$name" "$GH_REPO" "$name" "$GITHUB_SHA" >> notes.md
+          gh release edit v0.2.23 --notes-file notes.md
+          gh release view v0.2.23 --json isPrerelease,assets --jq '{preview:.isPrerelease,files:[.assets[]|{name,size}]}'

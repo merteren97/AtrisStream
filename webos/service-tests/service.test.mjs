@@ -323,6 +323,45 @@ test("bundled Node 12 service runs JS plugins, repos, HLS/SRT proxy, and LAN syn
       r.json()
     );
     assert.equal(infoResp.platform, "webos");
+    const v1 = "http://127.0.0.1:" + syncInfo.port + "/api/v1";
+    const versioned = await fetch(v1 + "/info").then(r => r.json());
+    assert.equal(versioned.revision, "r2");
+    assert.equal(versioned.port, syncInfo.port);
+    const post = (path, data, token = "") => fetch(v1 + path, {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Atris-Token": token },
+      body: JSON.stringify(data),
+    });
+    assert.equal((await post("/pair", { pin: "invalid" })).status, 401);
+    assert.equal((await post("/sync", {}, "wrong")).status, 401);
+    const paired = await post("/pair", { pin: syncInfo.pin, deviceName: "iPhone" }).then(r => r.json());
+    assert.equal(paired.platform, "webos");
+    assert.ok(paired.token);
+    const synced = await post("/sync", { sources: [], watchProgress: [], watchlist: [] }, paired.token);
+    assert.equal(synced.status, 200);
+    assert.ok(Array.isArray((await synced.json()).watchProgress));
+
+    // Exercise the actual outgoing client, including the token filter, on both protocols.
+    for (const prefix of ["/api/v1", "/api"]) {
+      const requests = [];
+      const peer = http.createServer((req, res) => {
+        requests.push([req.url, req.headers["x-atris-token"]]);
+        req.resume();
+        if (req.url === prefix + "/info") res.end('{"deviceName":"peer"}');
+        else if (req.url === prefix + "/pair") res.end('{"token":"fixture-token"}');
+        else if (req.url === prefix + "/sync" && req.headers["x-atris-token"] === "fixture-token") res.end("{}");
+        else { res.writeHead(404); res.end(); }
+      });
+      await new Promise(resolve => peer.listen(0, "127.0.0.1", resolve));
+      try {
+        const device = await rpcCall(rpcBase, "pairDevice", {
+          host: "127.0.0.1", port: peer.address().port, pin: "012345",
+        });
+        await rpcCall(rpcBase, "syncWithDevice", { deviceId: device.id });
+        assert.deepEqual(requests.filter(([url]) => !url.endsWith("/info")), [
+          [prefix + "/pair", undefined], [prefix + "/sync", "fixture-token"],
+        ]);
+      } finally { peer.close(); }
+    }
 
     const pairResp = await fetch(`http://127.0.0.1:${syncInfo.port}/api/pair`, {
       method: "POST",

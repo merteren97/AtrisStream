@@ -254,6 +254,9 @@ function httpOpenStream(targetUrl, options, redirectCount = 0) {
       defaultHdrs["Cookie"] = jarCookie;
     }
     const reqHeaders = mergeRequestHeaders(opts.headers, defaultHdrs);
+    if (opts.syncToken && maxRedirects === 0 && opts.method === "POST") {
+      reqHeaders["X-Atris-Token"] = opts.syncToken;
+    }
     const bodyStr = typeof opts.body === "string" ? opts.body : void 0;
     if (bodyStr !== void 0) {
       reqHeaders["Content-Length"] = String(Buffer.byteLength(bodyStr, "utf8"));
@@ -779,6 +782,34 @@ function parseSyncPayload(raw) {
     )
   };
 }
+async function probePeer(base) {
+  for (const prefix of ["/api/v1", "/api"]) {
+    const response = await httpRequestRaw(base + prefix + "/info", {
+      timeoutMs: 5e3,
+      maxRedirects: 0,
+      maxBytes: 65536
+    });
+    if (response.status === 404 && prefix === "/api/v1") continue;
+    if (response.status !== 200) throw new Error("LAN_INFO_FAILED");
+    const info = JSON.parse(response.buffer.toString("utf8"));
+    if (!info || !info.deviceName && info.app !== "AtrisStream") throw new Error("LAN_INFO_FAILED");
+    return { endpoint: base + prefix, info };
+  }
+  throw new Error("LAN_INFO_FAILED");
+}
+async function peerPost(url, payload, syncToken) {
+  const response = await httpRequestRaw(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    syncToken,
+    maxRedirects: 0,
+    maxBytes: 8 * 1024 * 1024
+  });
+  if (response.status === 401) throw new Error(syncToken ? "LAN_TOKEN" : "LAN_PIN");
+  if (response.status !== 200) throw new Error("LAN_HTTP_" + response.status);
+  return JSON.parse(response.buffer.toString("utf8"));
+}
 var LanSyncManager = class {
   constructor(storage) {
     this.storage = storage;
@@ -788,13 +819,13 @@ var LanSyncManager = class {
   async startServer(preferredPort = 8787) {
     if (!this.server) {
       this.server = http2.createServer((req, res) => {
-        this.handleHttp(req, res).catch((err) => {
+        this.handleHttp(req, res).catch(() => {
           if (!res.headersSent) {
             res.writeHead(500, { "Content-Type": "application/json" });
           }
           res.end(
             JSON.stringify({
-              error: err instanceof Error ? err.message : "Internal error"
+              error: "LAN_REQUEST_FAILED"
             })
           );
         });
@@ -853,24 +884,20 @@ var LanSyncManager = class {
       watchlist: this.storage.getWatchlist(),
       repositories: this.storage.getRepositories().map((r) => r.repository),
       canonicalMedia: this.storage.getCanonicalMedia(),
-      mediaSourceLinks: this.storage.getMediaSourceLinks()
+      mediaSourceLinks: this.storage.getMediaSourceLinks().map((link) => {
+        var _a;
+        return { ...link, sourceTitle: (_a = link.sourceTitle) != null ? _a : "" };
+      })
     };
   }
   async pairWithDevice(host, port, pin) {
     const base = `http://${host.trim()}:${port}`;
-    const infoRaw = await httpGetText(`${base}/api/info`);
-    const info = JSON.parse(infoRaw);
-    const pairRaw = await httpPostText(
-      `${base}/api/pair`,
-      JSON.stringify({
-        pin: pin.trim(),
-        deviceName: os2.hostname() || "AtrisStream webOS TV"
-      })
-    );
-    const pairResp = JSON.parse(pairRaw);
-    if (!pairResp.token) {
-      throw new Error("Pairing response missing token");
-    }
+    const { endpoint, info } = await probePeer(base);
+    const pairResp = await peerPost(endpoint + "/pair", {
+      pin: pin.trim(),
+      deviceName: os2.hostname() || "AtrisStream webOS TV"
+    });
+    if (typeof pairResp.token !== "string" || !pairResp.token) throw new Error("LAN_TOKEN");
     const device = {
       id: `${host.trim()}:${port}`,
       name: pairResp.deviceName || info.deviceName || host.trim(),
@@ -889,14 +916,8 @@ var LanSyncManager = class {
       throw new Error(`Paired device not found: ${deviceId}`);
     }
     const base = `http://${dev.host}:${dev.port}`;
-    const local = this.buildLocalPayload();
-    const rawResp = await httpPostText(
-      `${base}/api/sync`,
-      JSON.stringify(local),
-      "application/json",
-      { "X-Atris-Token": dev.token }
-    );
-    const parsed = parseSyncPayload(JSON.parse(rawResp));
+    const { endpoint } = await probePeer(base);
+    const parsed = parseSyncPayload(await peerPost(endpoint + "/sync", this.buildLocalPayload(), dev.token));
     const summary = this.storage.mergeIncomingSync({
       sources: parsed.sources,
       watchProgress: parsed.watchProgress,
@@ -939,7 +960,7 @@ var LanSyncManager = class {
   }
   async handleHttp(req, res) {
     const method = (req.method || "GET").toUpperCase();
-    const pathName = (req.url || "/").split("?")[0];
+    const pathName = (req.url || "/").split("?")[0].replace(/^\/api\/v1\//, "/api/");
     if (method === "GET" && pathName === "/api/info") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
@@ -948,6 +969,9 @@ var LanSyncManager = class {
           version: APP_VERSION,
           deviceName: os2.hostname() || "AtrisStream webOS TV",
           platform: "webos",
+          port: this.port,
+          protocol: 1,
+          revision: "r2",
           pairRequired: true
         })
       );
@@ -969,7 +993,7 @@ var LanSyncManager = class {
     });
     if (method === "POST" && pathName === "/api/pair") {
       const parsed = JSON.parse(bodyStr || "{}");
-      if ((parsed.pin || "").trim() !== this.storage.getSyncPin()) {
+      if (typeof (parsed == null ? void 0 : parsed.pin) !== "string" || parsed.pin.trim() !== this.storage.getSyncPin()) {
         res.writeHead(401, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "Invalid PIN" }));
         return;
@@ -979,6 +1003,7 @@ var LanSyncManager = class {
       res.end(
         JSON.stringify({
           token,
+          platform: "webos",
           deviceName: os2.hostname() || "AtrisStream webOS TV"
         })
       );
@@ -1075,19 +1100,35 @@ function networkCode(err) {
   if (code === "ECONNRESET") return "REPO_RESET";
   return "REPO_NETWORK";
 }
+var rawRoot = "https://raw.githubusercontent.com/merteren97/AtrisStream-Sources/main/";
+var apiRoot = "https://api.github.com/repos/merteren97/AtrisStream-Sources/contents/";
+var preferApiUntil = 0;
+function contentsEndpoint(target) {
+  if (!target.startsWith(rawRoot)) return null;
+  const file = target.slice(rawRoot.length);
+  if (!/^(repo\.json|plugins\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\.(js|json))$/.test(file)) return null;
+  return apiRoot + file + "?ref=main";
+}
 async function download(url, maxBytes) {
   const target = repositoryUrl(url);
+  const api = contentsEndpoint(target);
+  let useApi = !!api && preferApiUntil > Date.now();
   for (let attempt = 0; ; attempt++) {
     let delay = 250 * 2 ** attempt + Math.random() * 150;
     try {
-      const response = await httpRequestRaw(target, {
+      const response = await httpRequestRaw(useApi && api ? api : target, {
+        headers: useApi ? { Accept: "application/vnd.github.raw+json" } : void 0,
+        maxRedirects: api ? 0 : 8,
         maxBytes,
         acceptEncoding: "identity",
         timeoutMs: 5e3,
         deadline: Date.now() + 5500,
         validateRedirect: repositoryUrl
       });
-      if (response.status >= 200 && response.status < 300) return response.buffer.toString("utf8");
+      if (response.status >= 200 && response.status < 300) {
+        if (api) preferApiUntil = useApi ? Date.now() + 15 * 6e4 : 0;
+        return response.buffer.toString("utf8");
+      }
       const retry = response.headers["retry-after"];
       if (retry) {
         const ms = /^\d+$/.test(retry) ? Number(retry) * 1e3 : Date.parse(retry) - Date.now();
@@ -1099,6 +1140,7 @@ async function download(url, maxBytes) {
       if (attempt >= 2 || delay > 2e3 || !/^REPO_(DNS|TIMEOUT|REFUSED|RESET|HTTP_(429|500|502|503|504))$/.test(code)) {
         throw new Error(code);
       }
+      if (api && attempt === 0) useApi = !useApi;
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
@@ -3793,7 +3835,7 @@ function registerLunaService() {
         void handle().then(
           (result) => message.respond({ returnValue: true, result }),
           (err) => {
-            const category = /^(STORAGE_UNAVAILABLE|INVALID_ARGUMENTS|REPO_[A-Z0-9_]+|LAN_UNAVAILABLE)$/.test(err == null ? void 0 : err.message) ? err.message : "RPC_FAILURE";
+            const category = /^(STORAGE_UNAVAILABLE|INVALID_ARGUMENTS|REPO_[A-Z0-9_]+|LAN_UNAVAILABLE|LAN_PIN|LAN_TOKEN|LAN_INFO_FAILED|LAN_HTTP_[0-9]+)$/.test(err == null ? void 0 : err.message) ? err.message : "RPC_FAILURE";
             console.error("[webOS]", method, category);
             message.respond({
               returnValue: false,

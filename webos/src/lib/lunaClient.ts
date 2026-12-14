@@ -121,7 +121,16 @@ async function callService<T>(
 
 export const tvApi = {
   setSessionActivity: (enabled: boolean) => callService<number>("setSessionActivity", { enabled }),
-  ping: () => callService<{ ok: boolean; version: string; proxyPort: number }>("ping"),
+  ping: async () => {
+    const probe = () => callService<{ ok: boolean; version: string; proxyPort: number }>("ping");
+    try {
+      return await probe();
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== "LUNA_TIMEOUT") throw error;
+      // Some Hub TVs need more than five seconds to cold-start the service.
+      return probe();
+    }
+  },
   getSources: () => callService<InstalledSource[]>("getSources"),
   addSourceFromUrl: (url: string) => callService<InstalledSource[]>("addSourceFromUrl", { url }),
   setSourceEnabled: (id: string, enabled: boolean) =>
