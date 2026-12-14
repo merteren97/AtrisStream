@@ -1,3 +1,4 @@
+import { PluginPool, PluginJob } from "./pluginPool";
 import { download, repositoryUrl } from "./repositoryHttp";
 import { APP_VERSION } from "./version";
 import * as crypto from "crypto";
@@ -584,8 +585,46 @@ function parseM3uEntries(sourceId: string, content: string): M3uEntry[] {
   return out;
 }
 
+function pluginExecutor() {
+  const cache = new Map<string, { key: string; runner: JsPluginRunner }>();
+  return ({ source, method, args }: PluginJob) => {
+    const raw = source.rawConfig || "";
+    if (!raw.trim()) throw new Error("Empty plugin configuration");
+    const url = source.manifestUrl || source.baseUrl;
+    const key = JSON.stringify([source.version, url, sha256Hex(raw)]);
+    let entry = cache.get(source.id);
+    if (!entry || entry.key !== key) {
+      entry = { key, runner: new JsPluginRunner(raw, url, source.id) };
+      if (cache.size >= 12) cache.delete(cache.keys().next().value!);
+      cache.set(source.id, entry);
+    }
+    if (method === "presets") return entry.runner.browsePresets;
+    return Reflect.apply(entry.runner[method], entry.runner, args);
+  };
+}
+
+export function startPluginWorker() {
+  const { parentPort } = require("worker_threads") as typeof import("worker_threads");
+  const execute = pluginExecutor();
+  parentPort!.on("message", ({ id, job }: { id: number; job: PluginJob }) => {
+    try {
+      parentPort!.postMessage({ id, value: execute(job) });
+    } catch (err) {
+      parentPort!.postMessage({ id, error: err instanceof Error ? err.message : "Plugin failed" });
+    }
+  });
+}
+
 export class SourceEngine {
-  private readonly pluginCache = new Map<string, { key: string; runner: JsPluginRunner }>();
+  readonly plugins = new PluginPool();
+  private readonly local = pluginExecutor();
+
+  private async invoke<M extends Exclude<PluginJob["method"], "presets">>(
+    source: InstalledSource, method: M, ...args: Parameters<JsPluginRunner[M]>
+  ): Promise<ReturnType<JsPluginRunner[M]>> {
+    const job = { source, method, args };
+    return await this.plugins.run(job, () => this.local(job)) as ReturnType<JsPluginRunner[M]>;
+  }
 
   constructor(private readonly storage: ServiceStorage) {}
 
@@ -784,7 +823,6 @@ export class SourceEngine {
     }
 
     this.storage.upsertSource(source);
-    this.pluginCache.delete(source.id);
     this.storage.savePreferences({ lastPastedSourceUrl: trimmed });
     return this.storage.getAllSources();
   }
@@ -862,7 +900,6 @@ export class SourceEngine {
       status: "sample",
       playbackMode: "hls",
     });
-    this.pluginCache.delete("open_cinema_demo");
     return this.storage.getAllSources();
   }
 
@@ -990,7 +1027,6 @@ export class SourceEngine {
       playbackMode: entry.playbackMode || null,
     };
     this.storage.upsertSource(source);
-    this.pluginCache.delete(source.id);
     return source;
   }
 
@@ -1003,21 +1039,6 @@ export class SourceEngine {
       }
     }
     return updated;
-  }
-
-  private getJsRunner(source: InstalledSource): JsPluginRunner {
-    const raw = source.rawConfig || "";
-    if (!raw.trim()) {
-      throw new Error(`Source '${source.id}' has empty script configuration`);
-    }
-    const key = `${source.version}:${sha256Hex(raw)}`;
-    const cached = this.pluginCache.get(source.id);
-    if (cached && cached.key === key) {
-      return cached.runner;
-    }
-    const runner = new JsPluginRunner(raw, source.manifestUrl || source.baseUrl, source.id);
-    this.pluginCache.set(source.id, { key, runner });
-    return runner;
   }
 
   async testSource(sourceId: string): Promise<SourceHealthResult> {
@@ -1074,17 +1095,18 @@ export class SourceEngine {
     }
 
     if (target.driverType === "JS_PLUGIN") {
-      return this.getJsRunner(target).getHome();
+      return this.invoke(target, "getHome");
     }
 
     return [];
   }
 
-  getBrowsePresets(sourceId: string, mediaType: MediaType): BrowsePreset[] {
+  async getBrowsePresets(sourceId: string, mediaType: MediaType): Promise<BrowsePreset[]> {
     const target = this.storage.getSourceById(sourceId);
     if (!target || target.driverType !== "JS_PLUGIN") return [];
-    const runner = this.getJsRunner(target);
-    return runner.browsePresets.filter(
+    const job: PluginJob = { source: target, method: "presets", args: [] };
+    const presets = await this.plugins.run(job, () => this.local(job)) as BrowsePreset[];
+    return presets.filter(
       (p) => !p.mediaTypes || p.mediaTypes.length === 0 || p.mediaTypes.indexOf(mediaType) >= 0
     );
   }
@@ -1118,7 +1140,7 @@ export class SourceEngine {
       };
     }
     if (target.driverType === "JS_PLUGIN") {
-      return this.getJsRunner(target).browse(mediaType, page, filter);
+      return this.invoke(target, "browse", mediaType, page, filter);
     }
     return { items: [], page, hasNextPage: false };
   }
@@ -1132,10 +1154,7 @@ export class SourceEngine {
       ? this.storage.getAllSources().filter((s) => s.id === sourceId)
       : this.storage.getEnabledSources();
     const qLower = (query || "").trim().toLowerCase();
-    const results: SourceSearchResult[] = [];
-
-    for (let i = 0; i < targets.length; i += 1) {
-      const src = targets[i];
+    const results = await Promise.all(targets.map(async (src): Promise<SourceSearchResult | null> => {
       try {
         if (src.driverType === "M3U_PLAYLIST") {
           const entries = parseM3uEntries(src.id, src.rawConfig || "").filter(
@@ -1143,7 +1162,7 @@ export class SourceEngine {
               e.title.toLowerCase().indexOf(qLower) >= 0 ||
               e.group.toLowerCase().indexOf(qLower) >= 0
           );
-          results.push({
+          return {
             sourceId: src.id,
             sourceName: src.name,
             result: {
@@ -1158,20 +1177,21 @@ export class SourceEngine {
               page,
               hasNextPage: false,
             },
-          });
+          };
         } else if (src.driverType === "JS_PLUGIN") {
-          const res = this.getJsRunner(src).search(query, page);
-          results.push({
+          const res = await this.invoke(src, "search", query, page);
+          return {
             sourceId: src.id,
             sourceName: src.name,
             result: res,
-          });
+          };
         }
       } catch {
         // Skip failing individual source
       }
-    }
-    return results;
+      return null;
+    }));
+    return results.filter((item): item is SourceSearchResult => item !== null);
   }
 
   async getDetails(
@@ -1198,15 +1218,14 @@ export class SourceEngine {
       };
     }
     if (src.driverType === "JS_PLUGIN") {
-      const runner = this.getJsRunner(src);
-      const details = runner.getDetails(mediaId, mediaType);
+      const details = await this.invoke(src, "getDetails", mediaId, mediaType);
       // Fallback Season 1 when an episodic show returns no inline seasons (matching desktop ff14268)
       if (
         (details.type === "TV" || details.type === "ANIME") &&
         details.seasons.length === 0
       ) {
         try {
-          const eps = runner.getEpisodes(details.id, 1);
+          const eps = await this.invoke(src, "getEpisodes", details.id, 1);
           if (eps.length > 0) {
             details.seasons = [
               {
@@ -1230,7 +1249,7 @@ export class SourceEngine {
     const src = this.storage.getSourceById(sourceId);
     if (!src) throw new Error(`Source not found: ${sourceId}`);
     if (src.driverType === "JS_PLUGIN") {
-      return this.getJsRunner(src).getEpisodes(mediaId, season);
+      return this.invoke(src, "getEpisodes", mediaId, season);
     }
     return [];
   }
@@ -1261,7 +1280,7 @@ export class SourceEngine {
       };
     }
     if (src.driverType === "JS_PLUGIN") {
-      return this.getJsRunner(src).getStreams(mediaId, mediaType, season, episode);
+      return this.invoke(src, "getStreams", mediaId, mediaType, season, episode);
     }
     return { streams: [], subtitles: [] };
   }

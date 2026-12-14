@@ -327,7 +327,7 @@ export class LanSyncManager {
           platform: "webos",
           port: this.port,
           protocol: 1,
-          revision: "r2",
+          revision: "r3",
           pairRequired: true,
         })
       );

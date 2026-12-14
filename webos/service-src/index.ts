@@ -1,3 +1,4 @@
+import { startPluginWorker } from "./sourceEngine";
 import { Manager, sessionActivity } from "./activity";
 import * as http from "http";
 import { executeHttpWorkerFromStdin, runHttpWorkerThread } from "./httpClient";
@@ -5,6 +6,8 @@ import { ServiceRuntime } from "./rpcRouter";
 
 const RPC_METHODS = [
   "ping",
+  "getLibrarySnapshot",
+  "getHomeHistory",
   "setSessionActivity",
   "getSources",
   "addSourceFromUrl",
@@ -205,20 +208,23 @@ async function main(): Promise<void> {
   );
 }
 
-function isHttpWorkerThread(): boolean {
+function workerMode(): string | undefined {
   try {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const wt = require("worker_threads") as {
       isMainThread?: boolean;
       workerData?: { mode?: string };
     };
-    return Boolean(!wt.isMainThread && wt.workerData && wt.workerData.mode === "atris-http-worker");
+    return wt.isMainThread ? undefined : wt.workerData?.mode;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
-if (isHttpWorkerThread()) {
+const mode = workerMode();
+if (mode === "atris-plugin") {
+  startPluginWorker();
+} else if (mode === "atris-http-worker") {
   runHttpWorkerThread();
 } else {
   main().catch((err) => {

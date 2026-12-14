@@ -96,6 +96,15 @@ export function DetailsPage() {
     };
   }, [target]);
 
+  // Load the local player chunk after the detail view has painted.
+  useEffect(() => {
+    if (!details) return;
+    const timer = window.setTimeout(() => {
+      void import("../components/WebOsVideoPlayer").catch(() => {});
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [details]);
+
   const seasonCount = details?.seasons.length ?? 0;
   const effectiveSeasons = useMemo(() => {
     if (!details) return [];

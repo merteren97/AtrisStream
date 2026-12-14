@@ -392,7 +392,8 @@ button {
   overflow: hidden;
   cursor: pointer;
   text-align: left;
-  transition: transform 140ms ease-out, border-color 140ms ease-out;
+  contain: layout paint;
+  transition: border-color 80ms ease-out;
 }
 
 .tv-grid .tv-card {
@@ -645,4 +646,13 @@ button {
   flex-direction: column;
   gap: 14px;
   overflow-y: auto;
+}
+
+/* Keep the focus ring, avoid promoting every poster to a scaled layer. */
+.tv-card[data-tv-focusable="true"].tv-focused,
+.tv-card[data-tv-focusable="true"]:focus-visible {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tv-shell * { transition: none !important; animation: none !important; }
 }

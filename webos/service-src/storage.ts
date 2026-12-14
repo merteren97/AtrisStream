@@ -18,6 +18,7 @@ import {
 } from "./types";
 
 interface PersistedState {
+  revision?: string;
   version: number;
   sources: InstalledSource[];
   repositories: Array<{
@@ -95,6 +96,7 @@ function deriveCanonicalId(
 export class ServiceStorage {
   private readonly filePath: string;
   private state: PersistedState;
+  private get checkpointPath() { return this.filePath + ".progress"; }
 
   constructor(dataDir?: string) {
     const dir = dataDir || resolveDefaultDataDir();
@@ -130,9 +132,17 @@ export class ServiceStorage {
       }
       const raw = fs.readFileSync(this.filePath, "utf8");
       const parsed = JSON.parse(raw) as Partial<PersistedState>;
+      // Never replay a checkpoint over a newer snapshot (including deletions).
+      if (parsed.revision && fs.existsSync(this.checkpointPath)) {
+        const delta = JSON.parse(fs.readFileSync(this.checkpointPath, "utf8"));
+        if (delta.revision === parsed.revision && Array.isArray(delta.watchProgress)) {
+          parsed.watchProgress = delta.watchProgress;
+        }
+      }
       const base = this.createEmptyState();
       return {
         version: 1,
+        revision: parsed.revision,
         sources: Array.isArray(parsed.sources) ? parsed.sources : [],
         repositories: Array.isArray(parsed.repositories) ? parsed.repositories : [],
         watchProgress: Array.isArray(parsed.watchProgress) ? parsed.watchProgress : [],
@@ -162,11 +172,18 @@ export class ServiceStorage {
     }
   }
 
-  private flush(): void {
-    const tmpPath = `${this.filePath}.${process.pid}.tmp`;
+  private flush(checkpoint = false): void {
+    const small = checkpoint && !!this.state.revision;
+    const destination = small ? this.checkpointPath : this.filePath;
+    const tmpPath = `${destination}.${process.pid}.tmp`;
     try {
-      fs.writeFileSync(tmpPath, JSON.stringify(this.state), "utf8");
-      fs.renameSync(tmpPath, this.filePath);
+      if (!small) this.state.revision = crypto.randomBytes(12).toString("hex");
+      const data = small ? { revision: this.state.revision, watchProgress: this.state.watchProgress } : this.state;
+      fs.writeFileSync(tmpPath, JSON.stringify(data), "utf8");
+      fs.renameSync(tmpPath, destination);
+      if (!small && fs.existsSync(this.checkpointPath)) {
+        try { fs.unlinkSync(this.checkpointPath); } catch { /* Superseded by revision */ }
+      }
     } catch {
       this.state = this.loadFromDisk();
       throw new Error("STORAGE_UNAVAILABLE");
@@ -305,7 +322,7 @@ export class ServiceStorage {
     );
   }
 
-  upsertWatchProgress(progress: WatchProgress): void {
+  upsertWatchProgress(progress: WatchProgress, checkpoint = false): void {
     const key = watchProgressKey(progress);
     const idx = this.state.watchProgress.findIndex((p) => watchProgressKey(p) === key);
     if (idx >= 0) {
@@ -330,7 +347,7 @@ export class ServiceStorage {
       this.state.watchProgress.sort((a, b) => b.updatedAt - a.updatedAt);
       this.state.watchProgress = this.state.watchProgress.slice(0, 600);
     }
-    this.flush();
+    this.flush(checkpoint && !progress.isCompleted);
   }
 
   markWatchProgressCompleted(

@@ -1,3 +1,5 @@
+import { prepareSubtitles } from "../lib/subtitleQueue";
+import { now, timings } from "../lib/performance";
 import { useSessionActivity } from "../lib/sessionActivity";
 import Hls from "hls.js";
 import {
@@ -37,6 +39,7 @@ async function detectHlsThroughProxy(
   proxiedUrl: string
 ): Promise<boolean> {
   if (stream.format === "HLS") return true;
+  if (stream.format === "DASH") return false;
   const pathLower = stream.url.split("?")[0].split("#")[0].toLowerCase();
   if (pathLower.indexOf(".m3u8") >= 0) return true;
   if (stream.format === "MP4") return false;
@@ -51,6 +54,7 @@ async function detectHlsThroughProxy(
   }
 
   const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 2500);
   try {
     const res = await fetch(proxiedUrl, {
       method: "HEAD",
@@ -60,8 +64,9 @@ async function detectHlsThroughProxy(
     controller.abort();
     return ct.indexOf("mpegurl") >= 0 || ct.indexOf("m3u8") >= 0;
   } catch {
-    controller.abort();
     return false;
+  } finally {
+    window.clearTimeout(timeout);
   }
 }
 
@@ -94,15 +99,15 @@ export function WebOsVideoPlayer() {
   const [currentSec, setCurrentSec] = useState(0);
   const [durationSec, setDurationSec] = useState(0);
 
+  const playStart = useRef(0);
   const proxyPort = useRef(0);
+  const formatCache = useRef(new Map<string, boolean>());
   const [generation, setGeneration] = useState(0);
   useSessionActivity(!!session && streams.length > 0 && !errorMsg, port => {
     if (!proxyPort.current || port === proxyPort.current) return;
     proxyPort.current = 0;
     setGeneration(n => n + 1);
-    void Promise.all(subtitles.map(async sub => ({
-      ...sub, proxiedUrl: await tvApi.registerProxySubtitle(sub.url, sub.headers || {}, sub.format || "VTT"),
-    }))).then(setSubtitles).catch(() => console.warn("[webOS] SUBTITLE_RECONNECT_FAILED"));
+    void prepareSubtitles(subtitles).then(setSubtitles);
   });
 
   const { prevEp, nextEp } = useMemo(() => {
@@ -138,6 +143,8 @@ export function WebOsVideoPlayer() {
     let cancelled = false;
     setErrorMsg(null);
     setBuffering(true);
+    playStart.current = now();
+    formatCache.current.clear();
     setStreams([]);
     setSubtitles([]);
     setHlsSubtitles([]);
@@ -175,20 +182,7 @@ export function WebOsVideoPlayer() {
         });
         setStreams(sorted);
 
-        const mappedSubs: Array<SubtitleTrack & { proxiedUrl: string }> = [];
-        for (let i = 0; i < (res.subtitles || []).length; i += 1) {
-          const sub = res.subtitles[i];
-          try {
-            const proxiedUrl = await tvApi.registerProxySubtitle(
-              sub.url,
-              sub.headers || {},
-              sub.format || "VTT"
-            );
-            mappedSubs.push({ ...sub, proxiedUrl });
-          } catch {
-            // Skip invalid subtitle URL
-          }
-        }
+        const mappedSubs = await prepareSubtitles(res.subtitles || [], () => cancelled);
         if (!cancelled) {
           setSubtitles(mappedSubs);
           if (prefs.preferredSubtitleLang !== "off" && mappedSubs.length > 0) {
@@ -255,7 +249,11 @@ export function WebOsVideoPlayer() {
       .then(async (proxiedUrl) => {
         if (cancelled) return;
         proxyPort.current = Number(new URL(proxiedUrl).port);
-        const useHls = (await detectHlsThroughProxy(stream, proxiedUrl)) && Hls.isSupported();
+        const formatKey = JSON.stringify([stream.url, stream.format, stream.headers]);
+        const isHls = formatCache.current.get(formatKey) ?? await detectHlsThroughProxy(stream, proxiedUrl);
+        if (cancelled) return;
+        formatCache.current.set(formatKey, isHls);
+        const useHls = isHls && Hls.isSupported();
         if (cancelled) return;
         const resumeMs = generation ? progressRef.current.currentMs || session.resumePositionMs : session.resumePositionMs;
         const startSec = resumeMs > 1500 ? resumeMs / 1000 : 0;
@@ -394,9 +392,10 @@ export function WebOsVideoPlayer() {
 
   useEffect(() => {
     if (!session) return;
-    const persistNow = () => {
+    let saved = -1;
+    const persistNow = (checkpoint = false) => {
       const { currentMs, durationMs } = progressRef.current;
-      if (currentMs <= 0) return;
+      if (currentMs <= 0 || (checkpoint && saved === currentMs)) return;
       const completed = durationMs > 0 && currentMs / durationMs >= 0.92;
       void tvApi
         .saveWatchProgress({
@@ -411,11 +410,12 @@ export function WebOsVideoPlayer() {
           durationMs: Math.floor(durationMs),
           updatedAt: Date.now(),
           isCompleted: completed,
-        })
+        }, checkpoint)
+        .then(() => { saved = currentMs; })
         .catch(() => {});
     };
 
-    const timer = window.setInterval(persistNow, 10000);
+    const timer = window.setInterval(() => persistNow(true), 10000);
     return () => {
       window.clearInterval(timer);
       persistNow();
@@ -544,21 +544,7 @@ export function WebOsVideoPlayer() {
         lang: prefs.preferredSubtitleLang === "off" ? "tr" : prefs.preferredSubtitleLang,
       });
       const existingUrls = new Set(subtitles.map((s) => s.url));
-      const added: Array<SubtitleTrack & { proxiedUrl: string }> = [];
-      for (let i = 0; i < Math.min(tracks.length, 6); i += 1) {
-        const sub = tracks[i];
-        if (existingUrls.has(sub.url)) continue;
-        try {
-          const proxiedUrl = await tvApi.registerProxySubtitle(
-            sub.url,
-            sub.headers || {},
-            sub.format || "VTT"
-          );
-          added.push({ ...sub, proxiedUrl });
-        } catch {
-          // ignore
-        }
-      }
+      const added = await prepareSubtitles(tracks.slice(0, 6).filter(sub => !existingUrls.has(sub.url)));
       if (added.length > 0) {
         setSubtitles((prev) => {
           const next = [...prev, ...added];
@@ -598,7 +584,13 @@ export function WebOsVideoPlayer() {
         onPlay={() => setPaused(false)}
         onPause={() => setPaused(true)}
         onWaiting={() => setBuffering(true)}
-        onPlaying={() => setBuffering(false)}
+        onPlaying={() => {
+          if (playStart.current) {
+            timings.play = Math.round(now() - playStart.current);
+            playStart.current = 0;
+          }
+          setBuffering(false);
+        }}
         onTimeUpdate={() => {
           const v = videoRef.current;
           if (!v) return;

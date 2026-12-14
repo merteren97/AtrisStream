@@ -48,6 +48,7 @@ export function BrowsePage({ mediaType }: BrowsePageProps) {
   const [animeTab, setAnimeTab] = useState<AnimeTab>("discover");
   const [presets, setPresets] = useState<BrowsePreset[]>([]);
   const [presetId, setPresetId] = useState<string | null>(null);
+  const [loadedKey, setLoadedKey] = useState("");
   const [page, setPage] = useState(1);
   const [items, setItems] = useState<MediaCard[]>([]);
   const [hasNextPage, setHasNextPage] = useState(false);
@@ -81,22 +82,27 @@ export function BrowsePage({ mediaType }: BrowsePageProps) {
     }
   }, [mediaType]);
 
+  const key = JSON.stringify([activeSource?.id, mediaType, activeSource?.sha256, activeSource?.version]);
   useEffect(() => {
+    setLoadedKey("");
     if (!activeSource) return;
-    setPresetId(null);
+    let cancelled = false;
+    setPresets([]);
+    setItems([]);
     setPage(1);
-    tvApi
-      .getBrowsePresets(activeSource.id, mediaType)
-      .then((list) => {
-        setPresets(list);
-        const def = list.find((p) => p.isDefault) || list[0];
-        setPresetId(def ? def.id : null);
-      })
-      .catch(() => setPresets([]));
-  }, [activeSource?.id, mediaType]);
+    setLoading(true);
+    tvApi.getBrowsePresets(activeSource.id, mediaType).catch(() => []).then(list => {
+      if (cancelled) return;
+      setPresets(list);
+      const def = list.find(p => p.isDefault) || list[0];
+      setPresetId(def?.id || null);
+      setLoadedKey(key);
+    });
+    return () => { cancelled = true; };
+  }, [key]);
 
   useEffect(() => {
-    if (!activeSource || animeTab !== "discover") return;
+    if (!activeSource || animeTab !== "discover" || loadedKey !== key) return;
     let cancelled = false;
     setLoading(true);
     setErrorMsg(null);
@@ -122,7 +128,7 @@ export function BrowsePage({ mediaType }: BrowsePageProps) {
     return () => {
       cancelled = true;
     };
-  }, [activeSource?.id, mediaType, presetId, page, animeTab]);
+  }, [key, loadedKey, presetId, page, animeTab]);
 
   useEffect(() => {
     if (mediaType !== "ANIME" || animeTab === "discover") return;

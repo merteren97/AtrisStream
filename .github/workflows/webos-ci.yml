@@ -44,7 +44,7 @@ jobs:
   # Attach the tested revision to the existing preview only. Never move the tag or replace assets.
   preview:
     needs: check
-    if: github.event_name == 'push' && github.repository == 'merteren97/AtrisStream' && startsWith(github.event.head_commit.message, 'webOS 0.2.23 r2:')
+    if: github.event_name == 'push' && github.repository == 'merteren97/AtrisStream' && startsWith(github.event.head_commit.message, 'webOS 0.2.23 r3:')
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -58,11 +58,11 @@ jobs:
           set -euo pipefail
           export GH_REPO="$GITHUB_REPOSITORY"
           test "$(gh release view v0.2.23 --json isPrerelease --jq .isPrerelease)" = true
-          name=AtrisStream-webOS-v0.2.23-r2.ipk
+          name=AtrisStream-webOS-v0.2.23-r3.ipk
           mv com.atrishub.atrisstream.webos_0.2.23_all.ipk "$name"
           sha256sum "$name" | tee "$name.sha256"
           gh release upload v0.2.23 "$name" "$name.sha256"
           gh release view v0.2.23 --json body --jq .body > notes.md
-          printf '\n### Revision 2 (webOS only)\nUse [%s](https://github.com/%s/releases/download/v0.2.23/%s) for testing. Built from %s. Includes GitHub Contents fallback, LAN v1 pairing and sync, and a bounded cold-start retry. The original IPK and tag are unchanged.\n' "$name" "$GH_REPO" "$name" "$GITHUB_SHA" >> notes.md
+          printf '\n### Revision 3 (webOS only)\nUse [%s](https://github.com/%s/releases/download/v0.2.23/%s) for testing. Built from %s. Includes background plugin execution, catalog caching, faster navigation, player improvements and local performance measurements. Earlier IPKs and tag are unchanged.\n' "$name" "$GH_REPO" "$name" "$GITHUB_SHA" >> notes.md
           gh release edit v0.2.23 --notes-file notes.md
           gh release view v0.2.23 --json isPrerelease,assets --jq '{preview:.isPrerelease,files:[.assets[]|{name,size}]}'

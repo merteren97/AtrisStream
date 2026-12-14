@@ -22,7 +22,7 @@ export function ServiceStatus({ compact = false, hideRepository = false }: { com
       <div role="status" style={{ flex: 1 }}>
         <strong>{transport()} · {label}</strong> {failure || (remote && diagnostic(remote))}
         {!compact && <p className="tv-subtitle">
-          TV v{__APP_VERSION__} r2 · {tr ? "Servis" : "Service"} {backend || "—"} ·
+          TV v{__APP_VERSION__} r3 · {tr ? "Servis" : "Service"} {backend || "—"} ·
           {tr ? " Son depo güncellemesi " : " Last repository sync "}{last ? new Date(last).toLocaleString() : "—"}
         </p>}
       </div>

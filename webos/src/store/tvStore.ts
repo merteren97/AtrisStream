@@ -1,3 +1,5 @@
+import { clearCatalog } from "../lib/catalogCache";
+import { now, timings } from "../lib/performance";
 import { diagnostic } from "../lib/diagnostic";
 import { create } from "zustand";
 import { tvApi } from "../lib/lunaClient";
@@ -10,6 +12,13 @@ import {
   SourceRepositoryView,
   TvRoute,
 } from "../types";
+
+let lastSources = "";
+function validateCatalog(sources: InstalledSource[]) {
+  const signature = JSON.stringify(sources.map(s => [s.id, s.enabled, s.version, s.sha256, s.addedAt]));
+  if (signature !== lastSources) clearCatalog();
+  lastSources = signature;
+}
 
 interface TvState {
   route: TvRoute;
@@ -148,9 +157,9 @@ export const useTvStore = create<TvState>((set, get) => ({
     set({ connecting: true, failure: "" });
     try {
       const ping = await tvApi.ping();
-      const [prefs, sources, repos] = await Promise.all([
-        tvApi.getPreferences(), tvApi.getSources(), tvApi.getSourceRepositories(),
-      ]);
+      const { prefs, sources, repos, paired, needsIndex } = await tvApi.getLibrarySnapshot();
+      validateCatalog(sources);
+      if (!get().bootstrapped) timings.ready = Math.round(now());
       applyAccentTheme(prefs.accentTheme);
       const preferredOrder = [
         prefs.primaryMovieSourceId,
@@ -182,7 +191,7 @@ export const useTvStore = create<TvState>((set, get) => ({
         sources,
         repositories: repos,
         updateBadgeCount: computeUpdateBadgeCount(repos),
-        selectedHomeSourceId: get().selectedHomeSourceId || firstEnabled,
+        selectedHomeSourceId: sources.some(s => s.enabled && s.id === get().selectedHomeSourceId) ? get().selectedHomeSourceId : firstEnabled,
         bootstrapped: true,
         backend: ping.version,
         connecting: false,
@@ -190,10 +199,13 @@ export const useTvStore = create<TvState>((set, get) => ({
       });
 
       // Render local state before contacting any external host.
-      const sync = tvApi.syncAllPairedDevices().then(outcomes => {
+      const sync = paired && tvApi.syncAllPairedDevices().then(outcomes => {
         if (outcomes.some(o => o.ok)) return get().refreshSourcesAndRepos(false);
       }).catch(() => console.warn("[webOS] LAN_SYNC_FAILED"));
-      await get().refreshSourcesAndRepos(true);
+      const ageLimit = Date.now() - 6 * 60 * 60 * 1000;
+      if (needsIndex || repos.some(({ repository: r }) => r.lastError || !r.lastSyncedAt || r.lastSyncedAt < ageLimit)) {
+        await get().refreshSourcesAndRepos(true);
+      }
       await sync;
     } catch (err) {
       set({ failure: diagnostic(err) });
@@ -204,9 +216,8 @@ export const useTvStore = create<TvState>((set, get) => ({
 
   refreshSourcesAndRepos: async (syncRemote = false) => {
     if (syncRemote) await tvApi.refreshAllSourceRepositories();
-    const [sources, repos] = await Promise.all([
-      tvApi.getSources(), tvApi.getSourceRepositories(),
-    ]);
+    const { sources, repos } = await tvApi.getLibrarySnapshot();
+    validateCatalog(sources);
     const currentSelected = get().selectedHomeSourceId;
     const stillValid = sources.some((s) => s.id === currentSelected && s.enabled);
     set({
