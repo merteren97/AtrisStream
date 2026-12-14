@@ -1,8 +1,7 @@
-# webOS 0.2.23 preview
+# webOS 0.2.23
 
-The base is a2e75a2. The change since v0.2.22 (d3a7b26) was iOS-only.
-This preview covers TV only. Sunny SN32QHMLN-W02 firmware and LG 22/23
-hardware behavior remain unverified.
+The R3 package passed a Sunny TV field test. Other firmware and hardware
+combinations still need independent checks. See [release notes](releases/v0.2.23.md).
 
 ## Reproduce
 
