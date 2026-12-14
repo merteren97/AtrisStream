@@ -65,7 +65,8 @@ export function resolveDefaultDataDir(): string {
   if (process.env.ATRIS_WEBOS_DATA_DIR && process.env.ATRIS_WEBOS_DATA_DIR.trim()) {
     return process.env.ATRIS_WEBOS_DATA_DIR.trim();
   }
-  const home = os.homedir() || os.tmpdir();
+  const home = os.homedir();
+  if (!home) throw new Error("STORAGE_UNAVAILABLE");
   return path.join(home, ".atrisstream-webos");
 }
 
@@ -157,14 +158,19 @@ export class ServiceStorage {
         defaultRepoSeeded: Boolean(parsed.defaultRepoSeeded),
       };
     } catch {
-      return this.createEmptyState();
+      throw new Error("STORAGE_UNAVAILABLE");
     }
   }
 
   private flush(): void {
     const tmpPath = `${this.filePath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(this.state), "utf8");
-    fs.renameSync(tmpPath, this.filePath);
+    try {
+      fs.writeFileSync(tmpPath, JSON.stringify(this.state), "utf8");
+      fs.renameSync(tmpPath, this.filePath);
+    } catch {
+      this.state = this.loadFromDisk();
+      throw new Error("STORAGE_UNAVAILABLE");
+    }
   }
 
   isDefaultRepoSeeded(): boolean {

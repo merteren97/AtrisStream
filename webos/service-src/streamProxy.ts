@@ -243,7 +243,16 @@ export class LocalStreamProxy {
     this.token = crypto.randomBytes(16).toString("hex");
   }
 
-  async ensureStarted(): Promise<number> {
+  private starting?: Promise<number>;
+
+  ensureStarted(): Promise<number> {
+    if (!this.starting) {
+      this.starting = this.start().finally(() => { this.starting = undefined; });
+    }
+    return this.starting;
+  }
+
+  private async start(): Promise<number> {
     if (this.server && this.port > 0) {
       return this.port;
     }

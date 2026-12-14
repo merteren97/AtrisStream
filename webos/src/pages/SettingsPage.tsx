@@ -1,3 +1,4 @@
+import { ServiceStatus } from "../components/ServiceStatus";
 import { ArrowDown, ArrowUp, RotateCcw } from "lucide-react";
 import {
   CategoryOrderItem,
@@ -73,6 +74,7 @@ export function SettingsPage() {
       <div className="tv-header">
         <h1 className="tv-title">{t("settingsTitle")}</h1>
       </div>
+      <ServiceStatus />
 
       <div style={{ display: "grid", gap: 20 }}>
         {/* 1. App Theme (6 V4 Prism Themes + Logo Preview) */}
@@ -489,7 +491,7 @@ export function SettingsPage() {
         <section className="tv-panel">
           <h2 style={{ fontSize: 18, fontWeight: 700, marginBottom: 6 }}>{t("appVersionTitle")}</h2>
           <div className="tabular-nums" style={{ fontSize: 14, color: "var(--accent)" }}>
-            AtrisStream webOS TV v0.2.14 · webOS Hub 2.0S (Chromium 94 / Node 12 Standalone)
+            AtrisStream webOS TV v{__APP_VERSION__}
           </div>
         </section>
       </div>

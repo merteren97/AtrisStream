@@ -1,0 +1,65 @@
+name: webOS TV
+on:
+  pull_request:
+    branches: [main]
+    paths: ['webos/**', '.github/workflows/webos-ci.yml', '.github/workflows/release.yml']
+  push:
+    branches: [main]
+    paths: ['webos/**', '.github/workflows/webos-ci.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: webos
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: webos/package-lock.json
+      - run: npm ci
+      - run: npm run package:ipk
+      - run: python3 scripts/verify-ipk.py
+      - run: npm run test:service
+      - name: Run fixture integration with Node 12 child process
+        run: |
+          npm install --prefix "$RUNNER_TEMP/legacy" --ignore-scripts node-linux-x64@12.22.12
+          WEBOS_SERVICE_NODE="$RUNNER_TEMP/legacy/node_modules/node-linux-x64/bin/node" node --test service-tests/service.test.mjs
+      - name: Test production UI and D-pad
+        run: |
+          python3 -m pip install playwright==1.55.0
+          python3 service-tests/navigation.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webos-tested-ipk
+          path: webos/build/*.ipk
+          if-no-files-found: error
+
+  # Only the designated 0.2.23 squash commit can create this TV preview.
+  preview:
+    needs: check
+    if: github.event_name == 'push' && github.repository == 'merteren97/AtrisStream' && startsWith(github.event.head_commit.message, 'webOS 0.2.23 preview:')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: webos-tested-ipk
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mv com.atrishub.atrisstream.webos_0.2.23_all.ipk AtrisStream-webOS-v0.2.23.ipk
+          sha256sum AtrisStream-webOS-v0.2.23.ipk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release create v0.2.23 AtrisStream-webOS-v0.2.23.ipk SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "AtrisStream v0.2.23 · webOS TV preview" \
+            --notes "TV test build only. Bundled LG bridge, connection diagnostics and retry, cached repository recovery, deferred player loading and remote-friendly LAN pairing. Install over the existing app. Verify Settings → Luna, repository refresh, offline recovery, pairing and playback on Sunny before stable promotion. Physical TV compatibility is unconfirmed."

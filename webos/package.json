@@ -1,7 +1,7 @@
 {
   "name": "atris-stream-webos",
   "private": true,
-  "version": "0.2.22",
+  "version": "0.2.23",
   "type": "module",
   "scripts": {
     "build:service": "esbuild service-src/index.ts --bundle --platform=node --target=node12 --format=cjs --outfile=services/com.atrishub.atrisstream.webos.service/index.js --external:webos-service",
@@ -12,7 +12,7 @@
     "build:ui": "vite build",
     "build": "npm run build:service && npm run typecheck && npm run build:ui && node scripts/prepare-dist.mjs",
     "test:service": "npm run build:service && node --test service-tests/*.test.mjs",
-    "package:ipk": "npm run build && ares-package dist services/com.atrishub.atrisstream.webos.service -o build"
+    "package:ipk": "npm run build && ares-package --no-minify dist services/com.atrishub.atrisstream.webos.service -o build"
   },
   "dependencies": {
     "hls.js": "^1.5.20",
@@ -26,6 +26,7 @@
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
+    "@webos-tools/cli": "3.2.6",
     "esbuild": "^0.25.0",
     "typescript": "^5.7.3",
     "vite": "^6.2.0"

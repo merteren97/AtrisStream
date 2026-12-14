@@ -35,6 +35,8 @@ export interface HttpRequestOptions {
   headers?: Record<string, string>;
   body?: string;
   timeoutMs?: number;
+  deadline?: number;
+  validateRedirect?: (url: string) => string;
   maxBytes?: number;
   maxRedirects?: number;
   acceptEncoding?: string;
@@ -254,6 +256,12 @@ export function httpOpenStream(
             return;
           }
           const nextUrl = nextParsed.toString();
+          try {
+            opts.validateRedirect?.(nextUrl);
+          } catch (err) {
+            reject(err);
+            return;
+          }
           const isCrossHost =
             nextParsed.hostname.toLowerCase() !== parsed.hostname.toLowerCase();
           const nextHeaders = isCrossHost ? stripCookieHeader(opts.headers) : opts.headers;
@@ -284,6 +292,11 @@ export function httpOpenStream(
       }
     );
 
+    if (opts.deadline) {
+      const timer = setTimeout(() => req.destroy(new Error("Request timed out")),
+        Math.max(1, opts.deadline - Date.now()));
+      req.once("close", () => clearTimeout(timer));
+    }
     req.on("timeout", () => {
       req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
     });
@@ -304,12 +317,19 @@ export async function httpRequestRaw(
   const opened = await httpOpenStream(targetUrl, opts);
 
   return new Promise((resolve, reject) => {
+    if (opts.acceptEncoding === "identity" && opened.headers["content-encoding"] &&
+        opened.headers["content-encoding"] !== "identity") {
+      opened.stream.destroy();
+      throw new Error("REPO_ENCODING");
+    }
+    opened.stream.once("aborted", () => reject(Object.assign(new Error("Aborted"), { code: "ECONNRESET" })));
     const chunks: Buffer[] = [];
     let total = 0;
     opened.stream.on("data", (chunk: Buffer) => {
       total += chunk.length;
       if (total > maxBytes) {
-        opened.stream.destroy(new Error(`Response exceeded ${maxBytes} byte limit`));
+        reject(new Error("Response exceeded byte limit"));
+        opened.stream.destroy();
         return;
       }
       chunks.push(chunk);

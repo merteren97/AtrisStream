@@ -1,3 +1,4 @@
+import { useSessionActivity } from "../lib/sessionActivity";
 import Hls from "hls.js";
 import {
   ArrowLeft,
@@ -92,6 +93,17 @@ export function WebOsVideoPlayer() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [currentSec, setCurrentSec] = useState(0);
   const [durationSec, setDurationSec] = useState(0);
+
+  const proxyPort = useRef(0);
+  const [generation, setGeneration] = useState(0);
+  useSessionActivity(!!session && streams.length > 0 && !errorMsg, port => {
+    if (!proxyPort.current || port === proxyPort.current) return;
+    proxyPort.current = 0;
+    setGeneration(n => n + 1);
+    void Promise.all(subtitles.map(async sub => ({
+      ...sub, proxiedUrl: await tvApi.registerProxySubtitle(sub.url, sub.headers || {}, sub.format || "VTT"),
+    }))).then(setSubtitles).catch(() => console.warn("[webOS] SUBTITLE_RECONNECT_FAILED"));
+  });
 
   const { prevEp, nextEp } = useMemo(() => {
     const list = session?.episodes || [];
@@ -242,9 +254,11 @@ export function WebOsVideoPlayer() {
       .registerProxyStream(stream.url, stream.headers || {})
       .then(async (proxiedUrl) => {
         if (cancelled) return;
+        proxyPort.current = Number(new URL(proxiedUrl).port);
         const useHls = (await detectHlsThroughProxy(stream, proxiedUrl)) && Hls.isSupported();
         if (cancelled) return;
-        const startSec = session.resumePositionMs > 1500 ? session.resumePositionMs / 1000 : 0;
+        const resumeMs = generation ? progressRef.current.currentMs || session.resumePositionMs : session.resumePositionMs;
+        const startSec = resumeMs > 1500 ? resumeMs / 1000 : 0;
 
         if (useHls) {
           const startHls = (enableWorker: boolean) => {
@@ -357,7 +371,7 @@ export function WebOsVideoPlayer() {
       cancelled = true;
       destroyPlayback();
     };
-  }, [session, streams, activeStreamIdx]);
+  }, [session, streams, activeStreamIdx, generation]);
 
   useEffect(() => {
     const hls = hlsRef.current;

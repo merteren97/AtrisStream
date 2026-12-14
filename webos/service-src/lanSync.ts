@@ -12,10 +12,16 @@ import {
   SyncSummary,
 } from "./types";
 
-const APP_VERSION = "0.2.14";
+import { APP_VERSION } from "./version";
 
 function listLocalIpv4Addresses(): string[] {
-  const ifaces = os.networkInterfaces();
+  let ifaces: ReturnType<typeof os.networkInterfaces>;
+  try {
+    ifaces = os.networkInterfaces();
+  } catch {
+    // Sandboxed runtimes can bind a socket without enumerating interfaces.
+    return [];
+  }
   const out: string[] = [];
   const names = Object.keys(ifaces);
   for (let i = 0; i < names.length; i += 1) {
@@ -156,7 +162,12 @@ export class LanSyncManager {
       try {
         this.port = await listenPort(preferredPort);
       } catch {
-        this.port = await listenPort(0);
+        try {
+          this.port = await listenPort(0);
+        } catch (err) {
+          this.server = null;
+          throw err;
+        }
       }
     }
     return this.getServerInfo();

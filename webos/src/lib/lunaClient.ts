@@ -30,6 +30,7 @@ import {
   WatchProgress,
 } from "../types";
 
+type ResponseData = { returnValue?: boolean; result?: unknown; errorText?: string; errorCode?: number | string };
 interface WebOsBridge {
   platformBack?: () => void;
   service?: {
@@ -38,17 +39,18 @@ interface WebOsBridge {
       opts: {
         method: string;
         parameters?: Record<string, unknown>;
-        onSuccess?: (res: { returnValue?: boolean; result?: unknown; errorText?: string }) => void;
-        onFailure?: (err: { errorText?: string }) => void;
+        onSuccess?: (res: ResponseData) => void;
+        onFailure?: (err: ResponseData) => void;
       }
-    ) => void;
+    ) => { cancel?: () => void } | undefined;
   };
 }
 
 const SERVICE_URI = "luna://com.atrishub.atrisstream.webos.service";
-const DEV_RPC_BASE =
-  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_WEBOS_RPC_URL ||
-  "http://127.0.0.1:8789";
+export function transport() {
+  if (typeof getWebOsBridge()?.service?.request === "function") return "Luna";
+  return import.meta.env.DEV ? "HTTP (dev)" : "BRIDGE_UNAVAILABLE";
+}
 
 function getWebOsBridge(): WebOsBridge | undefined {
   return (window as unknown as { webOS?: WebOsBridge }).webOS;
@@ -67,26 +69,40 @@ async function callService<T>(
   method: string,
   parameters: Record<string, unknown> = {}
 ): Promise<T> {
-  const bridge = getWebOsBridge();
-  if (bridge && bridge.service && typeof bridge.service.request === "function") {
+  const service = getWebOsBridge()?.service;
+  if (typeof service?.request === "function") {
     return new Promise<T>((resolve, reject) => {
-      bridge.service!.request(SERVICE_URI, {
-        method,
-        parameters,
-        onSuccess: (res) => {
-          if (res && res.returnValue === false) {
-            reject(new Error(res.errorText || `Luna error in ${method}`));
-          } else {
-            resolve((res?.result ?? res) as T);
-          }
-        },
-        onFailure: (err) => {
-          reject(new Error(err?.errorText || `Luna failure in ${method}`));
-        },
-      });
+      let settled = false;
+      let request: { cancel?: () => void } | undefined;
+      const timer = setTimeout(() => {
+        finish({ errorText: "LUNA_TIMEOUT" }, true);
+        try { request?.cancel?.(); } catch { /* Already closed by LG */ }
+      }, method === "ping" ? 5000 : 60000);
+
+      function finish(res: ResponseData, failed = false) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (failed || !res || res.returnValue === false) {
+          const code = res?.errorText || "LUNA_UNAVAILABLE";
+          reject(new Error(code + (res?.errorCode != null ? " (" + res.errorCode + ")" : "")));
+        } else {
+          resolve(("result" in res ? res.result : res) as T);
+        }
+      }
+      try {
+        request = service.request(SERVICE_URI, {
+          method, parameters,
+          onSuccess: res => finish(res),
+          onFailure: err => finish(err, true),
+        });
+      } catch {
+        finish({ errorText: "LUNA_UNAVAILABLE" }, true);
+      }
     });
   }
-
+  if (!import.meta.env.DEV) throw new Error("BRIDGE_UNAVAILABLE");
+  const DEV_RPC_BASE = import.meta.env.VITE_WEBOS_RPC_URL || "http://127.0.0.1:8789";
   const resp = await fetch(`${DEV_RPC_BASE}/rpc/${encodeURIComponent(method)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -104,6 +120,7 @@ async function callService<T>(
 }
 
 export const tvApi = {
+  setSessionActivity: (enabled: boolean) => callService<number>("setSessionActivity", { enabled }),
   ping: () => callService<{ ok: boolean; version: string; proxyPort: number }>("ping"),
   getSources: () => callService<InstalledSource[]>("getSources"),
   addSourceFromUrl: (url: string) => callService<InstalledSource[]>("addSourceFromUrl", { url }),

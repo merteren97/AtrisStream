@@ -677,25 +677,24 @@ jobs:
         run: |
           set -euo pipefail
           npm ci
-          npm run build
-          npm run test:service
           CLEAN_VER="${{ needs.prepare-release.outputs.version }}"
           CLEAN_VER="${CLEAN_VER%%-*}"
           node -e '
             const fs = require("fs");
-            for (const p of ["dist/appinfo.json", "services/com.atrishub.atrisstream.webos.service/package.json"]) {
+            for (const p of ["package.json", "appinfo.json", "services/com.atrishub.atrisstream.webos.service/package.json"]) {
               const obj = JSON.parse(fs.readFileSync(p, "utf8"));
               obj.version = process.argv[1];
               fs.writeFileSync(p, JSON.stringify(obj, null, 2) + "\n");
             }
           ' "$CLEAN_VER"
+          npm run package:ipk
+          python3 scripts/verify-ipk.py
+          npm run test:service
 
-      - name: Package LG webOS .ipk
+      - name: Stage verified LG webOS .ipk
         working-directory: webos
         run: |
           set -euo pipefail
-          npm install -g @webos-tools/cli
-          ares-package dist services/com.atrishub.atrisstream.webos.service -o build
           IPK_PATH="$(find build -maxdepth 1 -type f -name '*.ipk' | head -n 1)"
           test -n "$IPK_PATH"
           mkdir -p ../release-assets
