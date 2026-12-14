@@ -41,28 +41,60 @@ jobs:
           path: webos/build/*.ipk
           if-no-files-found: error
 
-  # Attach the tested revision to the existing preview only. Never move the tag or replace assets.
-  preview:
+  # Promote the exact TV-tested asset. Keep /latest on the cross-platform
+  # release because mobile and desktop clients fetch their manifests there.
+  stable-webos:
     needs: check
-    if: github.event_name == 'push' && github.repository == 'merteren97/AtrisStream' && startsWith(github.event.head_commit.message, 'webOS 0.2.23 r3:')
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'merteren97/AtrisStream' && startsWith(github.event.head_commit.message, 'release(webOS): publish 0.2.23 stable') && github.event.before == 'c3ff47d30fc46143fd6f0ca4f345c749394725eb'
+    runs-on: ubuntu-latest
     permissions:
       contents: write
-    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TARGET: ${{ github.event.before }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          name: webos-tested-ipk
-      - env:
-          GH_TOKEN: ${{ github.token }}
+          persist-credentials: false
+      - name: Verify tested R3 and publish the webOS release
         run: |
           set -euo pipefail
-          export GH_REPO="$GITHUB_REPOSITORY"
-          test "$(gh release view v0.2.23 --json isPrerelease --jq .isPrerelease)" = true
-          name=AtrisStream-webOS-v0.2.23-r3.ipk
-          mv com.atrishub.atrisstream.webos_0.2.23_all.ipk "$name"
-          sha256sum "$name" | tee "$name.sha256"
-          gh release upload v0.2.23 "$name" "$name.sha256"
-          gh release view v0.2.23 --json body --jq .body > notes.md
-          printf '\n### Revision 3 (webOS only)\nUse [%s](https://github.com/%s/releases/download/v0.2.23/%s) for testing. Built from %s. Includes background plugin execution, catalog caching, faster navigation, player improvements and local performance measurements. Earlier IPKs and tag are unchanged.\n' "$name" "$GH_REPO" "$name" "$GITHUB_SHA" >> notes.md
-          gh release edit v0.2.23 --notes-file notes.md
-          gh release view v0.2.23 --json isPrerelease,assets --jq '{preview:.isPrerelease,files:[.assets[]|{name,size}]}'
+          tag=v0.2.23
+          base=AtrisStream-webOS-v0.2.23
+          expected=0c0f4a41de1c11cdd95abc53cd54af0a7dfa772cd22f9772680cf94e36a63d76
+          latest=$(gh api repos/{owner}/{repo}/releases/latest --jq .tag_name)
+          gh release view "$tag" --json isPrerelease,isDraft,assets > release.json
+          jq -e '.isPrerelease and (.isDraft | not)' release.json
+          mkdir packages
+          cd packages
+          gh release download "$tag" -p '*.ipk'
+          echo "$expected  $base-r3.ipk" | sha256sum -c -
+          test -s "$base-r2.ipk"
+          current=$(gh api "repos/{owner}/{repo}/git/ref/tags/$tag" --jq .object.sha)
+          if [[ "$current" == aea07246311bcc259c773b902e496cdedaccc238 ]]; then
+            gh api -X PATCH "repos/{owner}/{repo}/git/refs/tags/$tag" -f sha="$TARGET" -F force=false --silent
+          fi
+          test "$(gh api "repos/{owner}/{repo}/git/ref/tags/$tag" --jq .object.sha)" = "$TARGET"
+
+          # Archive the original IPK by ID before assigning the stable filename.
+          if [[ ! -e "$base-r1.ipk" ]]; then
+            id=$(jq -er --arg file "$base.ipk" '.assets[] | select(.name == $file) | .id' ../release.json)
+            gh api -X PATCH "repos/{owner}/{repo}/releases/assets/$id" -f name="$base-r1.ipk" --silent
+            mv "$base.ipk" "$base-r1.ipk"
+          fi
+          if [[ ! -e "$base.ipk" ]]; then
+            cp "$base-r3.ipk" "$base.ipk"
+            gh release upload "$tag" "$base.ipk"
+          fi
+          cmp "$base-r3.ipk" "$base.ipk"
+          sha256sum *.ipk > SHA256SUMS.txt
+          gh release upload "$tag" SHA256SUMS.txt --clobber
+          mkdir verify
+          gh release download "$tag" -p '*.ipk' -p SHA256SUMS.txt -D verify
+          (cd verify && sha256sum -c SHA256SUMS.txt)
+          gh release edit "$tag" --title "AtrisStream $tag · webOS TV" --notes-file ../webos/releases/v0.2.23.md --prerelease=false --latest=false
+          gh release view "$tag" --json isPrerelease,isDraft,url,assets --jq '{preview:.isPrerelease,draft:.isDraft,url,files:[.assets[].name]}'
+          test "$(gh release view "$tag" --json isPrerelease --jq .isPrerelease)" = false
+          test "$(gh api repos/{owner}/{repo}/releases/latest --jq .tag_name)" = "$latest"
