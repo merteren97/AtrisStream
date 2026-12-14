@@ -46,14 +46,14 @@ jobs:
   stable-webos:
     needs: check
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'merteren97/AtrisStream' && startsWith(github.event.head_commit.message, 'release(webOS): publish 0.2.23 stable') && github.event.before == 'c3ff47d30fc46143fd6f0ca4f345c749394725eb'
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'merteren97/AtrisStream' && startsWith(github.event.head_commit.message, 'release(webOS): finalize 0.2.23 stable') && github.event.before == '3a2bb10d754818b65febe51f7ce0128fb30c369d'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TARGET: ${{ github.event.before }}
+      TARGET: c3ff47d30fc46143fd6f0ca4f345c749394725eb
     steps:
       - uses: actions/checkout@v4
         with:
@@ -65,22 +65,18 @@ jobs:
           base=AtrisStream-webOS-v0.2.23
           expected=0c0f4a41de1c11cdd95abc53cd54af0a7dfa772cd22f9772680cf94e36a63d76
           latest=$(gh api repos/{owner}/{repo}/releases/latest --jq .tag_name)
-          gh release view "$tag" --json isPrerelease,isDraft,assets > release.json
-          jq -e '.isPrerelease and (.isDraft | not)' release.json
+          gh api "repos/{owner}/{repo}/releases/tags/$tag" > release.json
+          jq -e '.prerelease and (.draft | not)' release.json
           mkdir packages
           cd packages
           gh release download "$tag" -p '*.ipk'
           echo "$expected  $base-r3.ipk" | sha256sum -c -
           test -s "$base-r2.ipk"
-          current=$(gh api "repos/{owner}/{repo}/git/ref/tags/$tag" --jq .object.sha)
-          if [[ "$current" == aea07246311bcc259c773b902e496cdedaccc238 ]]; then
-            gh api -X PATCH "repos/{owner}/{repo}/git/refs/tags/$tag" -f sha="$TARGET" -F force=false --silent
-          fi
           test "$(gh api "repos/{owner}/{repo}/git/ref/tags/$tag" --jq .object.sha)" = "$TARGET"
 
           # Archive the original IPK by ID before assigning the stable filename.
           if [[ ! -e "$base-r1.ipk" ]]; then
-            id=$(jq -er --arg file "$base.ipk" '.assets[] | select(.name == $file) | .id' ../release.json)
+            id=$(jq -er --arg file "$base.ipk" '.assets[] | select(.name == $file) | .id | numbers' ../release.json)
             gh api -X PATCH "repos/{owner}/{repo}/releases/assets/$id" -f name="$base-r1.ipk" --silent
             mv "$base.ipk" "$base-r1.ipk"
           fi
@@ -97,4 +93,6 @@ jobs:
           gh release edit "$tag" --title "AtrisStream $tag · webOS TV" --notes-file ../webos/releases/v0.2.23.md --prerelease=false --latest=false
           gh release view "$tag" --json isPrerelease,isDraft,url,assets --jq '{preview:.isPrerelease,draft:.isDraft,url,files:[.assets[].name]}'
           test "$(gh release view "$tag" --json isPrerelease --jq .isPrerelease)" = false
-          test "$(gh api repos/{owner}/{repo}/releases/latest --jq .tag_name)" = "$latest"
+          actual=$(gh api repos/{owner}/{repo}/releases/latest --jq .tag_name)
+          echo "Cross-platform release before $latest after $actual"
+          test "$actual" = "$latest"
