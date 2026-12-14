@@ -1,3 +1,4 @@
+import { diagnostic } from "../lib/diagnostic";
 import { create } from "zustand";
 import { tvApi } from "../lib/lunaClient";
 import { applyAccentTheme } from "../lib/themes";
@@ -23,6 +24,10 @@ interface TvState {
   selectedHomeSourceId: string | null;
   searchInitialQuery: string | null;
   bootstrapped: boolean;
+  connecting: boolean;
+  refreshing: boolean;
+  backend: string;
+  failure: string;
 
   setRoute: (route: TvRoute) => void;
   openSearchWithQuery: (query: string) => void;
@@ -78,6 +83,10 @@ export const useTvStore = create<TvState>((set, get) => ({
   selectedHomeSourceId: null,
   searchInitialQuery: null,
   bootstrapped: false,
+  connecting: false,
+  refreshing: false,
+  backend: "",
+  failure: "",
 
   setRoute: (route) => {
     const cur = get().route;
@@ -135,11 +144,12 @@ export const useTvStore = create<TvState>((set, get) => ({
   setSelectedHomeSourceId: (id) => set({ selectedHomeSourceId: id }),
 
   bootstrap: async () => {
+    if (get().connecting || get().refreshing) return;
+    set({ connecting: true, failure: "" });
     try {
+      const ping = await tvApi.ping();
       const [prefs, sources, repos] = await Promise.all([
-        tvApi.getPreferences().catch(() => DEFAULT_PREFS),
-        tvApi.getSources().catch(() => []),
-        tvApi.getSourceRepositories().catch(() => []),
+        tvApi.getPreferences(), tvApi.getSources(), tvApi.getSourceRepositories(),
       ]);
       applyAccentTheme(prefs.accentTheme);
       const preferredOrder = [
@@ -174,36 +184,28 @@ export const useTvStore = create<TvState>((set, get) => ({
         updateBadgeCount: computeUpdateBadgeCount(repos),
         selectedHomeSourceId: get().selectedHomeSourceId || firstEnabled,
         bootstrapped: true,
+        backend: ping.version,
+        connecting: false,
+        refreshing: true,
       });
 
-      window.setTimeout(() => {
-        tvApi
-          .refreshAllSourceRepositories()
-          .then((fresh) => {
-            set({
-              repositories: fresh,
-              updateBadgeCount: computeUpdateBadgeCount(fresh),
-            });
-          })
-          .catch(() => {});
-        tvApi
-          .syncAllPairedDevices()
-          .then((outcomes) => {
-            if (outcomes.some((o) => o.ok)) {
-              void get().refreshSourcesAndRepos(false);
-            }
-          })
-          .catch(() => {});
-      }, 1500);
-    } catch {
-      set({ bootstrapped: true });
+      // Render local state before contacting any external host.
+      const sync = tvApi.syncAllPairedDevices().then(outcomes => {
+        if (outcomes.some(o => o.ok)) return get().refreshSourcesAndRepos(false);
+      }).catch(() => console.warn("[webOS] LAN_SYNC_FAILED"));
+      await get().refreshSourcesAndRepos(true);
+      await sync;
+    } catch (err) {
+      set({ failure: diagnostic(err) });
+    } finally {
+      set({ connecting: false, refreshing: false });
     }
   },
 
   refreshSourcesAndRepos: async (syncRemote = false) => {
+    if (syncRemote) await tvApi.refreshAllSourceRepositories();
     const [sources, repos] = await Promise.all([
-      tvApi.getSources(),
-      syncRemote ? tvApi.refreshAllSourceRepositories() : tvApi.getSourceRepositories(),
+      tvApi.getSources(), tvApi.getSourceRepositories(),
     ]);
     const currentSelected = get().selectedHomeSourceId;
     const stillValid = sources.some((s) => s.id === currentSelected && s.enabled);

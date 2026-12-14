@@ -5,6 +5,9 @@ var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __commonJS = (cb, mod) => function __require() {
+  return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
+};
 var __copyProps = (to, from, except, desc) => {
   if (from && typeof from === "object" || typeof from === "function") {
     for (let key of __getOwnPropNames(from))
@@ -21,6 +24,85 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
   mod
 ));
+
+// package.json
+var require_package = __commonJS({
+  "package.json"(exports2, module2) {
+    module2.exports = {
+      name: "atris-stream-webos",
+      private: true,
+      version: "0.2.23",
+      type: "module",
+      scripts: {
+        "build:service": "esbuild service-src/index.ts --bundle --platform=node --target=node12 --format=cjs --outfile=services/com.atrishub.atrisstream.webos.service/index.js --external:webos-service",
+        "dev:service": "npm run build:service && node services/com.atrishub.atrisstream.webos.service/index.js --dev-port 8789",
+        "dev:ui": "vite --port 5174",
+        dev: "node scripts/dev-runner.mjs",
+        typecheck: "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.service.json",
+        "build:ui": "vite build",
+        build: "npm run build:service && npm run typecheck && npm run build:ui && node scripts/prepare-dist.mjs",
+        "test:service": "npm run build:service && node --test service-tests/*.test.mjs",
+        "package:ipk": "npm run build && ares-package --no-minify dist services/com.atrishub.atrisstream.webos.service -o build"
+      },
+      dependencies: {
+        "hls.js": "^1.5.20",
+        "lucide-react": "^0.475.0",
+        react: "^19.0.0",
+        "react-dom": "^19.0.0",
+        zustand: "^5.0.3"
+      },
+      devDependencies: {
+        "@types/node": "^22.10.0",
+        "@types/react": "^19.0.10",
+        "@types/react-dom": "^19.0.4",
+        "@vitejs/plugin-react": "^4.3.4",
+        "@webos-tools/cli": "3.2.6",
+        esbuild: "^0.25.0",
+        typescript: "^5.7.3",
+        vite: "^6.2.0"
+      }
+    };
+  }
+});
+
+// service-src/activity.ts
+function sessionActivity(manager) {
+  let timer;
+  let active;
+  let pending = false;
+  function release() {
+    clearTimeout(timer);
+    timer = void 0;
+    if (active && manager) {
+      const previous = active;
+      active = void 0;
+      try {
+        manager.complete(previous, () => {
+        });
+      } catch {
+        console.warn("[webOS] ACTIVITY_COMPLETE_FAILED");
+      }
+    }
+  }
+  return (enabled) => {
+    if (!enabled) return release();
+    if (!manager) return;
+    clearTimeout(timer);
+    timer = setTimeout(release, 45e3);
+    if (active || pending) return;
+    pending = true;
+    try {
+      manager.create("atrisStreamSession", (activity) => {
+        pending = false;
+        active = activity;
+        if (!timer) release();
+      });
+    } catch {
+      pending = false;
+      console.warn("[webOS] ACTIVITY_CREATE_FAILED");
+    }
+  };
+}
 
 // service-src/index.ts
 var http4 = __toESM(require("http"), 1);
@@ -188,6 +270,7 @@ function httpOpenStream(targetUrl, options, redirectCount = 0) {
         timeout: timeoutMs
       },
       (res) => {
+        var _a;
         storeSetCookies(opts.cookieJar, parsed.hostname, res.headers["set-cookie"]);
         const status = res.statusCode || 0;
         const loc = res.headers.location;
@@ -205,6 +288,12 @@ function httpOpenStream(targetUrl, options, redirectCount = 0) {
             return;
           }
           const nextUrl = nextParsed.toString();
+          try {
+            (_a = opts.validateRedirect) == null ? void 0 : _a.call(opts, nextUrl);
+          } catch (err) {
+            reject(err);
+            return;
+          }
           const isCrossHost = nextParsed.hostname.toLowerCase() !== parsed.hostname.toLowerCase();
           const nextHeaders = isCrossHost ? stripCookieHeader(opts.headers) : opts.headers;
           const nextMethod = status === 303 ? "GET" : opts.method || "GET";
@@ -230,6 +319,13 @@ function httpOpenStream(targetUrl, options, redirectCount = 0) {
         });
       }
     );
+    if (opts.deadline) {
+      const timer = setTimeout(
+        () => req.destroy(new Error("Request timed out")),
+        Math.max(1, opts.deadline - Date.now())
+      );
+      req.once("close", () => clearTimeout(timer));
+    }
     req.on("timeout", () => {
       req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
     });
@@ -245,12 +341,18 @@ async function httpRequestRaw(targetUrl, options) {
   const maxBytes = opts.maxBytes || 6 * 1024 * 1024;
   const opened = await httpOpenStream(targetUrl, opts);
   return new Promise((resolve, reject) => {
+    if (opts.acceptEncoding === "identity" && opened.headers["content-encoding"] && opened.headers["content-encoding"] !== "identity") {
+      opened.stream.destroy();
+      throw new Error("REPO_ENCODING");
+    }
+    opened.stream.once("aborted", () => reject(Object.assign(new Error("Aborted"), { code: "ECONNRESET" })));
     const chunks = [];
     let total = 0;
     opened.stream.on("data", (chunk) => {
       total += chunk.length;
       if (total > maxBytes) {
-        opened.stream.destroy(new Error(`Response exceeded ${maxBytes} byte limit`));
+        reject(new Error("Response exceeded byte limit"));
+        opened.stream.destroy();
         return;
       }
       chunks.push(chunk);
@@ -472,6 +574,9 @@ async function executeHttpWorkerFromStdin() {
   }
 }
 
+// service-src/version.ts
+var APP_VERSION = require_package().version;
+
 // service-src/animeSchedule.ts
 var ANILIST_GRAPHQL_URL = "https://graphql.anilist.co";
 function stripHtmlTags(raw) {
@@ -608,9 +713,13 @@ async function fetchWeeklyAnimeSchedule(storage) {
 // service-src/lanSync.ts
 var http2 = __toESM(require("http"), 1);
 var os2 = __toESM(require("os"), 1);
-var APP_VERSION = "0.2.14";
 function listLocalIpv4Addresses() {
-  const ifaces = os2.networkInterfaces();
+  let ifaces;
+  try {
+    ifaces = os2.networkInterfaces();
+  } catch {
+    return [];
+  }
   const out = [];
   const names = Object.keys(ifaces);
   for (let i = 0; i < names.length; i += 1) {
@@ -703,7 +812,12 @@ var LanSyncManager = class {
       try {
         this.port = await listenPort(preferredPort);
       } catch {
-        this.port = await listenPort(0);
+        try {
+          this.port = await listenPort(0);
+        } catch (err) {
+          this.server = null;
+          throw err;
+        }
       }
     }
     return this.getServerInfo();
@@ -907,10 +1021,6 @@ var LanSyncManager = class {
   }
 };
 
-// service-src/sourceEngine.ts
-var crypto = __toESM(require("crypto"), 1);
-var vm = __toESM(require("vm"), 1);
-
 // service-src/semver.ts
 function compareSemver(aRaw, bRaw) {
   const parse = (v) => {
@@ -945,7 +1055,58 @@ function validateHttpUrl(raw) {
   return parsed;
 }
 
+// service-src/repositoryHttp.ts
+function repositoryUrl(raw) {
+  const url = validateHttpUrl(raw);
+  if (url.username || url.password || url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+    throw new Error("REPO_URL");
+  }
+  url.hash = "";
+  return url.href;
+}
+function networkCode(err) {
+  const code = err.code || "";
+  if (/^REPO_[A-Z0-9_]+$/.test(err.message)) return err.message;
+  if (/ENOTFOUND|EAI_AGAIN/.test(code)) return "REPO_DNS";
+  if (/TLS|CERT|SSL|SELF_SIGNED|VERIFY/.test(code)) return "REPO_TLS";
+  if (code === "ETIMEDOUT" || /timed out/.test(err.message)) return "REPO_TIMEOUT";
+  if (/byte limit/.test(err.message)) return "REPO_SIZE";
+  if (code === "ECONNREFUSED") return "REPO_REFUSED";
+  if (code === "ECONNRESET") return "REPO_RESET";
+  return "REPO_NETWORK";
+}
+async function download(url, maxBytes) {
+  const target = repositoryUrl(url);
+  for (let attempt = 0; ; attempt++) {
+    let delay = 250 * 2 ** attempt + Math.random() * 150;
+    try {
+      const response = await httpRequestRaw(target, {
+        maxBytes,
+        acceptEncoding: "identity",
+        timeoutMs: 5e3,
+        deadline: Date.now() + 5500,
+        validateRedirect: repositoryUrl
+      });
+      if (response.status >= 200 && response.status < 300) return response.buffer.toString("utf8");
+      const retry = response.headers["retry-after"];
+      if (retry) {
+        const ms = /^\d+$/.test(retry) ? Number(retry) * 1e3 : Date.parse(retry) - Date.now();
+        if (Number.isFinite(ms)) delay = Math.max(delay, ms);
+      }
+      throw new Error("REPO_HTTP_" + response.status);
+    } catch (err) {
+      const code = networkCode(err);
+      if (attempt >= 2 || delay > 2e3 || !/^REPO_(DNS|TIMEOUT|REFUSED|RESET|HTTP_(429|500|502|503|504))$/.test(code)) {
+        throw new Error(code);
+      }
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
 // service-src/sourceEngine.ts
+var crypto = __toESM(require("crypto"), 1);
+var vm = __toESM(require("vm"), 1);
 var MAX_REPO_BYTES = 2 * 1024 * 1024;
 var MAX_PLUGIN_BYTES = 512 * 1024;
 var OFFICIAL_REPO_URL = "https://raw.githubusercontent.com/merteren97/AtrisStream-Sources/main/repo.json";
@@ -1366,10 +1527,32 @@ var SourceEngine = class {
     this.storage = storage;
   }
   pluginCache = /* @__PURE__ */ new Map();
-  parseRepoIndex(content) {
-    const parsed = JSON.parse((content || "").trim());
-    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.sources)) {
-      throw new Error("Repository index JSON missing 'sources' array");
+  parseRepoIndex(content, official = false) {
+    let parsed;
+    try {
+      parsed = JSON.parse(content.trim());
+    } catch {
+      throw new Error("REPO_JSON");
+    }
+    if (!parsed || !Array.isArray(parsed.sources) || parsed.schemaVersion != null && ![1, 2].includes(parsed.schemaVersion)) {
+      throw new Error("REPO_SCHEMA");
+    }
+    const ids = /* @__PURE__ */ new Set();
+    for (const entry of parsed.sources) {
+      if (!entry || typeof entry !== "object" || [
+        entry.id,
+        entry.name,
+        entry.version,
+        entry.manifestUrl,
+        entry.url,
+        entry.scriptUrl,
+        entry.minAppVersion,
+        entry.sha256
+      ].some((v) => v != null && typeof v !== "string") || entry.sha256 != null && !/^[a-f0-9]{64}$/i.test(entry.sha256) || official && !entry.sha256) throw new Error("REPO_SCHEMA");
+      const id = this.resolveEntryId(entry);
+      if (!id || ids.has(id)) throw new Error("REPO_SCHEMA");
+      ids.add(id);
+      repositoryUrl(entry.manifestUrl || entry.scriptUrl || entry.url || "");
     }
     return parsed;
   }
@@ -1594,27 +1777,21 @@ var SourceEngine = class {
     this.pluginCache.delete("open_cinema_demo");
     return this.storage.getAllSources();
   }
-  async seedDefaultRepositoryIfNeeded() {
+  // Make the first snapshot local. The UI refreshes this record in the background
+  // and on reconnect, including placeholders left by older versions.
+  prepareDefaultRepository() {
     if (this.storage.isDefaultRepoSeeded()) return;
-    if (this.storage.getRepositories().length === 0) {
-      try {
-        await this.addSourceRepository(OFFICIAL_REPO_URL);
-      } catch (err) {
-        const now = Date.now();
-        this.storage.upsertRepository(
-          {
-            url: OFFICIAL_REPO_URL,
-            name: "AtrisStream-Sources",
-            description: null,
-            homepage: null,
-            version: null,
-            addedAt: now,
-            lastSyncedAt: 0,
-            lastError: err instanceof Error ? err.message : String(err)
-          },
-          null
-        );
-      }
+    if (!this.storage.getRepositories().length) {
+      this.storage.upsertRepository({
+        url: OFFICIAL_REPO_URL,
+        name: "AtrisStream-Sources",
+        description: null,
+        homepage: null,
+        version: null,
+        addedAt: Date.now(),
+        lastSyncedAt: 0,
+        lastError: null
+      }, null);
     }
     this.storage.setDefaultRepoSeeded(true);
   }
@@ -1626,55 +1803,55 @@ var SourceEngine = class {
     }
     return out;
   }
+  pending = /* @__PURE__ */ new Map();
   async addSourceRepository(url) {
-    const trimmed = validateHttpUrl(url).toString();
-    const existing = this.storage.getRepositoryByUrl(trimmed);
-    const content = await httpGetText(trimmed, {}, MAX_REPO_BYTES);
-    const dto = this.parseRepoIndex(content);
-    const now = Date.now();
+    const key = repositoryUrl(url);
+    const pending = this.pending.get(key);
+    if (pending) return pending;
+    const request = this.fetchRepository(key).finally(() => this.pending.delete(key));
+    this.pending.set(key, request);
+    return request;
+  }
+  async fetchRepository(url) {
+    var _a, _b, _c, _d;
+    const existing = this.storage.getRepositoryByUrl(url);
+    const content = await download(url, MAX_REPO_BYTES);
+    const dto = this.parseRepoIndex(content, url === OFFICIAL_REPO_URL);
+    if (existing && !this.storage.getRepositoryByUrl(url)) throw new Error("REPO_REMOVED");
     const repo = {
-      url: trimmed,
-      name: (dto.name || "").trim() || deriveStem(trimmed, "Repository"),
-      description: (dto.description || "").trim() || null,
-      homepage: (dto.homepage || "").trim() || null,
-      version: (dto.version || "").trim() || null,
-      addedAt: existing ? existing.repository.addedAt : now,
-      lastSyncedAt: now,
+      url,
+      name: ((_a = dto.name) == null ? void 0 : _a.trim()) || (existing == null ? void 0 : existing.repository.name) || deriveStem(url, "Repository"),
+      description: ((_b = dto.description) == null ? void 0 : _b.trim()) || null,
+      homepage: ((_c = dto.homepage) == null ? void 0 : _c.trim()) || null,
+      version: ((_d = dto.version) == null ? void 0 : _d.trim()) || null,
+      addedAt: (existing == null ? void 0 : existing.repository.addedAt) || Date.now(),
+      lastSyncedAt: Date.now(),
       lastError: null
     };
+    const view = this.buildRepositoryView(repo, content);
     this.storage.upsertRepository(repo, content);
-    return this.buildRepositoryView(repo, content);
+    return view;
   }
   async refreshSourceRepository(url) {
-    const trimmed = validateHttpUrl(url).toString();
-    const existing = this.storage.getRepositoryByUrl(trimmed);
-    if (!existing) {
-      throw new Error(`Repository not found: ${trimmed}`);
-    }
-    const repo = existing.repository;
-    let cachedToUse = existing.cachedIndexJson || null;
     try {
-      const content = await httpGetText(trimmed, {}, MAX_REPO_BYTES);
-      const dto = this.parseRepoIndex(content);
-      if (dto.name && dto.name.trim()) repo.name = dto.name.trim();
-      repo.description = (dto.description || "").trim() || null;
-      repo.homepage = (dto.homepage || "").trim() || null;
-      repo.version = (dto.version || "").trim() || null;
-      repo.lastSyncedAt = Date.now();
-      repo.lastError = null;
-      this.storage.upsertRepository(repo, content);
-      cachedToUse = content;
+      if (!this.storage.getRepositoryByUrl(url)) throw new Error("REPO_REMOVED");
+      return await this.addSourceRepository(url);
     } catch (err) {
-      repo.lastError = err instanceof Error ? err.message : String(err);
-      this.storage.upsertRepository(repo, cachedToUse);
+      const existing = this.storage.getRepositoryByUrl(url);
+      if (!existing || err.message === "STORAGE_UNAVAILABLE") throw err;
+      const { repository, cachedIndexJson } = existing;
+      const message = err.message;
+      repository.lastError = /^REPO_[A-Z0-9_]+$/.test(message) ? message : "REPO_SCHEMA";
+      this.storage.upsertRepository(repository, cachedIndexJson);
+      return this.buildRepositoryView(repository, cachedIndexJson);
     }
-    return this.buildRepositoryView(repo, cachedToUse);
   }
   async refreshAllSourceRepositories() {
     const repos = this.storage.getRepositories();
     const out = [];
-    for (let i = 0; i < repos.length; i += 1) {
-      out.push(await this.refreshSourceRepository(repos[i].repository.url));
+    for (let i = 0; i < repos.length; i += 3) {
+      const batch = repos.slice(i, i + 3);
+      out.push(...await Promise.all(batch.map((r) => this.refreshSourceRepository(r.repository.url))));
     }
     return out;
   }
@@ -1684,7 +1861,7 @@ var SourceEngine = class {
     if (!existing || !existing.cachedIndexJson) {
       throw new Error("Repository index not cached");
     }
-    const dto = this.parseRepoIndex(existing.cachedIndexJson);
+    const dto = this.parseRepoIndex(existing.cachedIndexJson, trimmed === OFFICIAL_REPO_URL);
     const entry = dto.sources.find((e) => this.resolveEntryId(e) === sourceId);
     if (!entry) {
       throw new Error(`Source '${sourceId}' not found in repository`);
@@ -1693,11 +1870,13 @@ var SourceEngine = class {
     if (!manifestUrl) {
       throw new Error(`Source '${sourceId}' missing manifestUrl`);
     }
-    validateHttpUrl(manifestUrl);
-    const raw = await httpGetText(manifestUrl, {}, MAX_PLUGIN_BYTES);
+    if (entry.minAppVersion && compareSemver(APP_VERSION, entry.minAppVersion) < 0) {
+      throw new Error("REPO_VERSION");
+    }
+    const raw = await download(manifestUrl, MAX_PLUGIN_BYTES);
     const actualSha = sha256Hex(raw);
     if (entry.sha256 && entry.sha256.trim().toLowerCase() !== actualSha.toLowerCase()) {
-      throw new Error(`SHA-256 verification failed for ${sourceId}`);
+      throw new Error("REPO_INTEGRITY");
     }
     const driverType = parseDriverType(entry.driverType, manifestUrl);
     const meta = driverType === "JS_PLUGIN" ? extractJsManifest(raw, manifestUrl) : null;
@@ -2056,7 +2235,8 @@ function resolveDefaultDataDir() {
   if (process.env.ATRIS_WEBOS_DATA_DIR && process.env.ATRIS_WEBOS_DATA_DIR.trim()) {
     return process.env.ATRIS_WEBOS_DATA_DIR.trim();
   }
-  const home = os3.homedir() || os3.tmpdir();
+  const home = os3.homedir();
+  if (!home) throw new Error("STORAGE_UNAVAILABLE");
   return path2.join(home, ".atrisstream-webos");
 }
 function watchProgressKey(p) {
@@ -2130,13 +2310,18 @@ var ServiceStorage = class {
         defaultRepoSeeded: Boolean(parsed.defaultRepoSeeded)
       };
     } catch {
-      return this.createEmptyState();
+      throw new Error("STORAGE_UNAVAILABLE");
     }
   }
   flush() {
     const tmpPath = `${this.filePath}.${process.pid}.tmp`;
-    fs2.writeFileSync(tmpPath, JSON.stringify(this.state), "utf8");
-    fs2.renameSync(tmpPath, this.filePath);
+    try {
+      fs2.writeFileSync(tmpPath, JSON.stringify(this.state), "utf8");
+      fs2.renameSync(tmpPath, this.filePath);
+    } catch {
+      this.state = this.loadFromDisk();
+      throw new Error("STORAGE_UNAVAILABLE");
+    }
   }
   isDefaultRepoSeeded() {
     return Boolean(this.state.defaultRepoSeeded);
@@ -2814,7 +2999,16 @@ var LocalStreamProxy = class {
   constructor() {
     this.token = crypto3.randomBytes(16).toString("hex");
   }
-  async ensureStarted() {
+  starting;
+  ensureStarted() {
+    if (!this.starting) {
+      this.starting = this.start().finally(() => {
+        this.starting = void 0;
+      });
+    }
+    return this.starting;
+  }
+  async start() {
     if (this.server && this.port > 0) {
       return this.port;
     }
@@ -3188,10 +3382,21 @@ var ServiceRuntime = class {
     this.sourceEngine = new SourceEngine(this.storage);
     this.lanSync = new LanSyncManager(this.storage);
   }
+  lanStart;
+  syncPort = 8787;
+  ensureLan() {
+    if (!this.lanStart) {
+      this.lanStart = this.lanSync.startServer(this.syncPort).catch(() => {
+        throw new Error("LAN_UNAVAILABLE");
+      }).finally(() => {
+        this.lanStart = void 0;
+      });
+    }
+    return this.lanStart;
+  }
   async initialize(syncPort = 8787) {
-    await this.proxy.ensureStarted();
-    await this.lanSync.startServer(syncPort);
-    await this.sourceEngine.seedDefaultRepositoryIfNeeded();
+    this.syncPort = syncPort;
+    await Promise.all([this.proxy.ensureStarted(), this.ensureLan()]);
   }
   async shutdown() {
     await this.proxy.stop();
@@ -3199,10 +3404,12 @@ var ServiceRuntime = class {
   }
   async dispatch(method, params) {
     switch (method) {
+      case "setSessionActivity":
+        return this.proxy.getPort();
       case "ping":
         return {
           ok: true,
-          version: "0.2.14",
+          version: APP_VERSION,
           proxyPort: this.proxy.getPort(),
           syncServer: this.lanSync.getServerInfo()
         };
@@ -3221,6 +3428,7 @@ var ServiceRuntime = class {
       case "testSource":
         return this.sourceEngine.testSource(String(params.id || ""));
       case "getSourceRepositories":
+        this.sourceEngine.prepareDefaultRepository();
         return this.sourceEngine.getSourceRepositories();
       case "addSourceRepository":
         return this.sourceEngine.addSourceRepository(String(params.url || ""));
@@ -3412,12 +3620,16 @@ var ServiceRuntime = class {
         return searchExternalSubtitles(params);
       // LAN Sync
       case "getSyncServerInfo":
+        await this.ensureLan();
         return this.lanSync.getServerInfo();
       case "regenerateSyncPin":
+        await this.ensureLan();
         return this.lanSync.regeneratePin();
       case "getPairedDevices":
         return this.storage.getPairedDevices();
       case "pairDevice":
+        await this.ensureLan();
+        if (typeof params.host !== "string" || !/^[a-z0-9.-]{1,253}$/i.test(params.host) || !Number.isInteger(params.port) || Number(params.port) < 1 || Number(params.port) > 65535 || typeof params.pin !== "string" || !/^\d{4,8}$/.test(params.pin)) throw new Error("INVALID_ARGUMENTS");
         return this.lanSync.pairWithDevice(
           String(params.host || ""),
           Number(params.port || 8787),
@@ -3439,6 +3651,7 @@ var ServiceRuntime = class {
 // service-src/index.ts
 var RPC_METHODS = [
   "ping",
+  "setSessionActivity",
   "getSources",
   "addSourceFromUrl",
   "installSampleOpenCatalog",
@@ -3508,8 +3721,17 @@ function startHttpRpcServer(runtime, port) {
     }
     const method = pathName.slice("/rpc/".length);
     const chunks = [];
-    req.on("data", (c) => chunks.push(c));
+    let size = 0;
+    req.on("data", (c) => {
+      size += c.length;
+      if (size <= 2 * 1024 * 1024) chunks.push(c);
+    });
     req.on("end", () => {
+      if (size > 2 * 1024 * 1024) {
+        res.writeHead(413);
+        res.end();
+        return;
+      }
       let params = {};
       const bodyStr = Buffer.concat(chunks).toString("utf8").trim();
       if (bodyStr) {
@@ -3540,27 +3762,50 @@ function startHttpRpcServer(runtime, port) {
     srv.listen(port, "127.0.0.1", () => resolve(srv));
   });
 }
-function registerLunaService(runtime) {
+function registerLunaService() {
   try {
     const Service = require("webos-service");
     const service = new Service("com.atrishub.atrisstream.webos.service");
-    const initPromise = runtime.initialize(8787);
+    const activity = sessionActivity(service.activityManager);
+    let runtime;
     for (let i = 0; i < RPC_METHODS.length; i += 1) {
       const method = RPC_METHODS[i];
       service.register(method, (message) => {
-        initPromise.then(() => runtime.dispatch(method, message.payload || {})).then((result) => {
-          message.respond({ returnValue: true, result });
-        }).catch((err) => {
-          message.respond({
-            returnValue: false,
-            errorText: err instanceof Error ? err.message : String(err)
-          });
-        });
+        const handle = async () => {
+          var _a;
+          const params = (_a = message.payload) != null ? _a : {};
+          if (typeof params !== "object" || Array.isArray(params) || Buffer.byteLength(JSON.stringify(params)) > 2 * 1024 * 1024) {
+            throw new Error("INVALID_ARGUMENTS");
+          }
+          if (!runtime) {
+            try {
+              runtime = new ServiceRuntime();
+            } catch {
+              throw new Error("STORAGE_UNAVAILABLE");
+            }
+          }
+          if (method === "setSessionActivity") {
+            if (typeof params.enabled !== "boolean") throw new Error("INVALID_ARGUMENTS");
+            activity(params.enabled);
+          }
+          return runtime.dispatch(method, params);
+        };
+        void handle().then(
+          (result) => message.respond({ returnValue: true, result }),
+          (err) => {
+            const category = /^(STORAGE_UNAVAILABLE|INVALID_ARGUMENTS|REPO_[A-Z0-9_]+|LAN_UNAVAILABLE)$/.test(err == null ? void 0 : err.message) ? err.message : "RPC_FAILURE";
+            console.error("[webOS]", method, category);
+            message.respond({
+              returnValue: false,
+              errorCode: -1,
+              errorText: category === "RPC_FAILURE" ? method + ": RPC_FAILURE" : category
+            });
+          }
+        ).catch(() => console.error("[webOS]", method, "RESPONSE_FAILED"));
       });
     }
-    return true;
   } catch {
-    return false;
+    throw new Error("LUNA_REGISTRATION_FAILED");
   }
 }
 async function main() {
@@ -3571,10 +3816,9 @@ async function main() {
   }
   const devPortIdx = args.indexOf("--dev-port");
   const devPort = devPortIdx >= 0 ? Number(args[devPortIdx + 1] || 8789) : 0;
+  if (devPortIdx < 0) return registerLunaService();
+  if (!Number.isInteger(devPort) || devPort < 1 || devPort > 65535) throw new Error("Invalid dev port");
   const runtime = new ServiceRuntime();
-  if (!devPort && registerLunaService(runtime)) {
-    return;
-  }
   const rpcPort = devPort || 8789;
   const syncPort = Number(process.env.ATRIS_WEBOS_SYNC_PORT || 8787);
   await runtime.initialize(syncPort);

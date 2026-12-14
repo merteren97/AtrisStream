@@ -1,9 +1,11 @@
+import { Manager, sessionActivity } from "./activity";
 import * as http from "http";
 import { executeHttpWorkerFromStdin, runHttpWorkerThread } from "./httpClient";
 import { ServiceRuntime } from "./rpcRouter";
 
 const RPC_METHODS = [
   "ping",
+  "setSessionActivity",
   "getSources",
   "addSourceFromUrl",
   "installSampleOpenCatalog",
@@ -76,8 +78,17 @@ function startHttpRpcServer(runtime: ServiceRuntime, port: number): Promise<http
 
     const method = pathName.slice("/rpc/".length);
     const chunks: Buffer[] = [];
-    req.on("data", (c: Buffer) => chunks.push(c));
+    let size = 0;
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size <= 2 * 1024 * 1024) chunks.push(c);
+    });
     req.on("end", () => {
+      if (size > 2 * 1024 * 1024) {
+        res.writeHead(413);
+        res.end();
+        return;
+      }
       let params: Record<string, unknown> = {};
       const bodyStr = Buffer.concat(chunks).toString("utf8").trim();
       if (bodyStr) {
@@ -114,13 +125,11 @@ function startHttpRpcServer(runtime: ServiceRuntime, port: number): Promise<http
   });
 }
 
-function registerLunaService(runtime: ServiceRuntime): boolean {
+function registerLunaService(): void {
   try {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const Service = require("webos-service") as new (id: string) => {
-      activityManager?: {
-        create: (name: string, cb: (act: { complete?: () => void }) => void) => void;
-      };
+      activityManager?: Manager;
       register: (
         name: string,
         handler: (message: {
@@ -131,27 +140,45 @@ function registerLunaService(runtime: ServiceRuntime): boolean {
     };
 
     const service = new Service("com.atrishub.atrisstream.webos.service");
-    const initPromise = runtime.initialize(8787);
+    const activity = sessionActivity(service.activityManager);
+    let runtime: ServiceRuntime | undefined;
 
     for (let i = 0; i < RPC_METHODS.length; i += 1) {
       const method = RPC_METHODS[i];
       service.register(method, (message) => {
-        initPromise
-          .then(() => runtime.dispatch(method, message.payload || {}))
-          .then((result) => {
-            message.respond({ returnValue: true, result });
-          })
-          .catch((err) => {
-            message.respond({
-              returnValue: false,
-              errorText: err instanceof Error ? err.message : String(err),
-            });
-          });
+        const handle = async () => {
+          const params = message.payload ?? {};
+          if (typeof params !== "object" || Array.isArray(params) ||
+              Buffer.byteLength(JSON.stringify(params)) > 2 * 1024 * 1024) {
+            throw new Error("INVALID_ARGUMENTS");
+          }
+          if (!runtime) {
+            try {
+              runtime = new ServiceRuntime();
+            } catch {
+              throw new Error("STORAGE_UNAVAILABLE");
+            }
+          }
+          if (method === "setSessionActivity") {
+            if (typeof params.enabled !== "boolean") throw new Error("INVALID_ARGUMENTS");
+            activity(params.enabled);
+          }
+          return runtime.dispatch(method, params);
+        };
+        void handle().then(
+          result => message.respond({ returnValue: true, result }),
+          err => {
+            const category = /^(STORAGE_UNAVAILABLE|INVALID_ARGUMENTS|REPO_[A-Z0-9_]+|LAN_UNAVAILABLE)$/.test(err?.message)
+              ? err.message : "RPC_FAILURE";
+            console.error("[webOS]", method, category);
+            message.respond({ returnValue: false, errorCode: -1,
+              errorText: category === "RPC_FAILURE" ? method + ": RPC_FAILURE" : category });
+          }
+        ).catch(() => console.error("[webOS]", method, "RESPONSE_FAILED"));
       });
     }
-    return true;
   } catch {
-    return false;
+    throw new Error("LUNA_REGISTRATION_FAILED");
   }
 }
 
@@ -165,10 +192,9 @@ async function main(): Promise<void> {
   const devPortIdx = args.indexOf("--dev-port");
   const devPort = devPortIdx >= 0 ? Number(args[devPortIdx + 1] || 8789) : 0;
 
+  if (devPortIdx < 0) return registerLunaService();
+  if (!Number.isInteger(devPort) || devPort < 1 || devPort > 65535) throw new Error("Invalid dev port");
   const runtime = new ServiceRuntime();
-  if (!devPort && registerLunaService(runtime)) {
-    return;
-  }
 
   const rpcPort = devPort || 8789;
   const syncPort = Number(process.env.ATRIS_WEBOS_SYNC_PORT || 8787);

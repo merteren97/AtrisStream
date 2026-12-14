@@ -1,3 +1,4 @@
+import { APP_VERSION } from "./version";
 import { fetchSeasonalAnime, fetchWeeklyAnimeSchedule } from "./animeSchedule";
 import { LanSyncManager } from "./lanSync";
 import { SourceEngine } from "./sourceEngine";
@@ -29,10 +30,21 @@ export class ServiceRuntime {
     this.lanSync = new LanSyncManager(this.storage);
   }
 
+  private lanStart?: Promise<unknown>;
+  private syncPort = 8787;
+
+  private ensureLan() {
+    if (!this.lanStart) {
+      this.lanStart = this.lanSync.startServer(this.syncPort)
+        .catch(() => { throw new Error("LAN_UNAVAILABLE"); })
+        .finally(() => { this.lanStart = undefined; });
+    }
+    return this.lanStart;
+  }
+
   async initialize(syncPort = 8787): Promise<void> {
-    await this.proxy.ensureStarted();
-    await this.lanSync.startServer(syncPort);
-    await this.sourceEngine.seedDefaultRepositoryIfNeeded();
+    this.syncPort = syncPort;
+    await Promise.all([this.proxy.ensureStarted(), this.ensureLan()]);
   }
 
   async shutdown(): Promise<void> {
@@ -42,10 +54,12 @@ export class ServiceRuntime {
 
   async dispatch(method: string, params: Record<string, unknown>): Promise<unknown> {
     switch (method) {
+      case "setSessionActivity":
+        return this.proxy.getPort();
       case "ping":
         return {
           ok: true,
-          version: "0.2.14",
+          version: APP_VERSION,
           proxyPort: this.proxy.getPort(),
           syncServer: this.lanSync.getServerInfo(),
         };
@@ -65,6 +79,7 @@ export class ServiceRuntime {
       case "testSource":
         return this.sourceEngine.testSource(String(params.id || ""));
       case "getSourceRepositories":
+        this.sourceEngine.prepareDefaultRepository();
         return this.sourceEngine.getSourceRepositories();
       case "addSourceRepository":
         return this.sourceEngine.addSourceRepository(String(params.url || ""));
@@ -266,12 +281,18 @@ export class ServiceRuntime {
 
       // LAN Sync
       case "getSyncServerInfo":
+        await this.ensureLan();
         return this.lanSync.getServerInfo();
       case "regenerateSyncPin":
+        await this.ensureLan();
         return this.lanSync.regeneratePin();
       case "getPairedDevices":
         return this.storage.getPairedDevices();
       case "pairDevice":
+        await this.ensureLan();
+        if (typeof params.host !== "string" || !/^[a-z0-9.-]{1,253}$/i.test(params.host) ||
+            !Number.isInteger(params.port) || Number(params.port) < 1 || Number(params.port) > 65535 ||
+            typeof params.pin !== "string" || !/^\d{4,8}$/.test(params.pin)) throw new Error("INVALID_ARGUMENTS");
         return this.lanSync.pairWithDevice(
           String(params.host || ""),
           Number(params.port || 8787),

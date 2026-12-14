@@ -1,3 +1,5 @@
+import { download, repositoryUrl } from "./repositoryHttp";
+import { APP_VERSION } from "./version";
 import * as crypto from "crypto";
 import * as vm from "vm";
 import { httpGetText, runSyncHttpBridge } from "./httpClient";
@@ -587,10 +589,28 @@ export class SourceEngine {
 
   constructor(private readonly storage: ServiceStorage) {}
 
-  private parseRepoIndex(content: string): RepoIndexDto {
-    const parsed = JSON.parse((content || "").trim()) as RepoIndexDto;
-    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.sources)) {
-      throw new Error("Repository index JSON missing 'sources' array");
+  private parseRepoIndex(content: string, official = false): RepoIndexDto {
+    let parsed: RepoIndexDto & { schemaVersion?: number };
+    try {
+      parsed = JSON.parse(content.trim());
+    } catch {
+      throw new Error("REPO_JSON");
+    }
+    if (!parsed || !Array.isArray(parsed.sources) ||
+        (parsed.schemaVersion != null && ![1, 2].includes(parsed.schemaVersion))) {
+      throw new Error("REPO_SCHEMA");
+    }
+    const ids = new Set<string>();
+    for (const entry of parsed.sources) {
+      if (!entry || typeof entry !== "object" ||
+          [entry.id, entry.name, entry.version, entry.manifestUrl, entry.url, entry.scriptUrl,
+           entry.minAppVersion, entry.sha256].some(v => v != null && typeof v !== "string") ||
+          (entry.sha256 != null && !/^[a-f0-9]{64}$/i.test(entry.sha256)) ||
+          (official && !entry.sha256)) throw new Error("REPO_SCHEMA");
+      const id = this.resolveEntryId(entry);
+      if (!id || ids.has(id)) throw new Error("REPO_SCHEMA");
+      ids.add(id);
+      repositoryUrl(entry.manifestUrl || entry.scriptUrl || entry.url || "");
     }
     return parsed;
   }
@@ -846,27 +866,15 @@ export class SourceEngine {
     return this.storage.getAllSources();
   }
 
-  async seedDefaultRepositoryIfNeeded(): Promise<void> {
+  // Make the first snapshot local. The UI refreshes this record in the background
+  // and on reconnect, including placeholders left by older versions.
+  prepareDefaultRepository(): void {
     if (this.storage.isDefaultRepoSeeded()) return;
-    if (this.storage.getRepositories().length === 0) {
-      try {
-        await this.addSourceRepository(OFFICIAL_REPO_URL);
-      } catch (err) {
-        const now = Date.now();
-        this.storage.upsertRepository(
-          {
-            url: OFFICIAL_REPO_URL,
-            name: "AtrisStream-Sources",
-            description: null,
-            homepage: null,
-            version: null,
-            addedAt: now,
-            lastSyncedAt: 0,
-            lastError: err instanceof Error ? err.message : String(err),
-          },
-          null
-        );
-      }
+    if (!this.storage.getRepositories().length) {
+      this.storage.upsertRepository({
+        url: OFFICIAL_REPO_URL, name: "AtrisStream-Sources", description: null,
+        homepage: null, version: null, addedAt: Date.now(), lastSyncedAt: 0, lastError: null,
+      }, null);
     }
     this.storage.setDefaultRepoSeeded(true);
   }
@@ -880,57 +888,54 @@ export class SourceEngine {
     return out;
   }
 
+  private pending = new Map<string, Promise<SourceRepositoryView>>();
+
   async addSourceRepository(url: string): Promise<SourceRepositoryView> {
-    const trimmed = validateHttpUrl(url).toString();
-    const existing = this.storage.getRepositoryByUrl(trimmed);
-    const content = await httpGetText(trimmed, {}, MAX_REPO_BYTES);
-    const dto = this.parseRepoIndex(content);
-    const now = Date.now();
+    const key = repositoryUrl(url);
+    const pending = this.pending.get(key);
+    if (pending) return pending;
+    const request = this.fetchRepository(key).finally(() => this.pending.delete(key));
+    this.pending.set(key, request);
+    return request;
+  }
+
+  private async fetchRepository(url: string): Promise<SourceRepositoryView> {
+    const existing = this.storage.getRepositoryByUrl(url);
+    const content = await download(url, MAX_REPO_BYTES);
+    const dto = this.parseRepoIndex(content, url === OFFICIAL_REPO_URL);
+    if (existing && !this.storage.getRepositoryByUrl(url)) throw new Error("REPO_REMOVED");
     const repo: SourceRepository = {
-      url: trimmed,
-      name: (dto.name || "").trim() || deriveStem(trimmed, "Repository"),
-      description: (dto.description || "").trim() || null,
-      homepage: (dto.homepage || "").trim() || null,
-      version: (dto.version || "").trim() || null,
-      addedAt: existing ? existing.repository.addedAt : now,
-      lastSyncedAt: now,
-      lastError: null,
+      url, name: dto.name?.trim() || existing?.repository.name || deriveStem(url, "Repository"),
+      description: dto.description?.trim() || null, homepage: dto.homepage?.trim() || null,
+      version: dto.version?.trim() || null, addedAt: existing?.repository.addedAt || Date.now(),
+      lastSyncedAt: Date.now(), lastError: null,
     };
+    const view = this.buildRepositoryView(repo, content);
     this.storage.upsertRepository(repo, content);
-    return this.buildRepositoryView(repo, content);
+    return view;
   }
 
   async refreshSourceRepository(url: string): Promise<SourceRepositoryView> {
-    const trimmed = validateHttpUrl(url).toString();
-    const existing = this.storage.getRepositoryByUrl(trimmed);
-    if (!existing) {
-      throw new Error(`Repository not found: ${trimmed}`);
-    }
-    const repo = existing.repository;
-    let cachedToUse = existing.cachedIndexJson || null;
     try {
-      const content = await httpGetText(trimmed, {}, MAX_REPO_BYTES);
-      const dto = this.parseRepoIndex(content);
-      if (dto.name && dto.name.trim()) repo.name = dto.name.trim();
-      repo.description = (dto.description || "").trim() || null;
-      repo.homepage = (dto.homepage || "").trim() || null;
-      repo.version = (dto.version || "").trim() || null;
-      repo.lastSyncedAt = Date.now();
-      repo.lastError = null;
-      this.storage.upsertRepository(repo, content);
-      cachedToUse = content;
+      if (!this.storage.getRepositoryByUrl(url)) throw new Error("REPO_REMOVED");
+      return await this.addSourceRepository(url);
     } catch (err) {
-      repo.lastError = err instanceof Error ? err.message : String(err);
-      this.storage.upsertRepository(repo, cachedToUse);
+      const existing = this.storage.getRepositoryByUrl(url);
+      if (!existing || (err as Error).message === "STORAGE_UNAVAILABLE") throw err;
+      const { repository, cachedIndexJson } = existing;
+      const message = (err as Error).message;
+      repository.lastError = /^REPO_[A-Z0-9_]+$/.test(message) ? message : "REPO_SCHEMA";
+      this.storage.upsertRepository(repository, cachedIndexJson);
+      return this.buildRepositoryView(repository, cachedIndexJson);
     }
-    return this.buildRepositoryView(repo, cachedToUse);
   }
 
   async refreshAllSourceRepositories(): Promise<SourceRepositoryView[]> {
     const repos = this.storage.getRepositories();
     const out: SourceRepositoryView[] = [];
-    for (let i = 0; i < repos.length; i += 1) {
-      out.push(await this.refreshSourceRepository(repos[i].repository.url));
+    for (let i = 0; i < repos.length; i += 3) {
+      const batch = repos.slice(i, i + 3);
+      out.push(...await Promise.all(batch.map(r => this.refreshSourceRepository(r.repository.url))));
     }
     return out;
   }
@@ -941,7 +946,7 @@ export class SourceEngine {
     if (!existing || !existing.cachedIndexJson) {
       throw new Error("Repository index not cached");
     }
-    const dto = this.parseRepoIndex(existing.cachedIndexJson);
+    const dto = this.parseRepoIndex(existing.cachedIndexJson, trimmed === OFFICIAL_REPO_URL);
     const entry = dto.sources.find((e) => this.resolveEntryId(e) === sourceId);
     if (!entry) {
       throw new Error(`Source '${sourceId}' not found in repository`);
@@ -950,11 +955,13 @@ export class SourceEngine {
     if (!manifestUrl) {
       throw new Error(`Source '${sourceId}' missing manifestUrl`);
     }
-    validateHttpUrl(manifestUrl);
-    const raw = await httpGetText(manifestUrl, {}, MAX_PLUGIN_BYTES);
+    if (entry.minAppVersion && compareSemver(APP_VERSION, entry.minAppVersion) < 0) {
+      throw new Error("REPO_VERSION");
+    }
+    const raw = await download(manifestUrl, MAX_PLUGIN_BYTES);
     const actualSha = sha256Hex(raw);
     if (entry.sha256 && entry.sha256.trim().toLowerCase() !== actualSha.toLowerCase()) {
-      throw new Error(`SHA-256 verification failed for ${sourceId}`);
+      throw new Error("REPO_INTEGRITY");
     }
     const driverType = parseDriverType(entry.driverType, manifestUrl);
     const meta = driverType === "JS_PLUGIN" ? extractJsManifest(raw, manifestUrl) : null;

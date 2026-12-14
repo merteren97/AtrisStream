@@ -194,7 +194,7 @@ test("bundled Node 12 service runs JS plugins, repos, HLS/SRT proxy, and LAN syn
   const rpcPort = 18789;
   const syncPort = 18787;
 
-  const proc = spawn(process.execPath, [bundlePath, "--dev-port", String(rpcPort)], {
+  const proc = spawn(process.env.WEBOS_SERVICE_NODE || process.execPath, [bundlePath, "--dev-port", String(rpcPort)], {
     env: {
       ...process.env,
       ATRIS_WEBOS_DATA_DIR: dataDir,

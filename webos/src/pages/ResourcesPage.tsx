@@ -1,3 +1,7 @@
+import { useSessionActivity } from "../lib/sessionActivity";
+import { diagnostic } from "../lib/diagnostic";
+import { ServiceStatus } from "../components/ServiceStatus";
+import { TvField } from "../components/TvField";
 import {
   ArrowUp,
   CheckCircle2,
@@ -52,7 +56,7 @@ export function ResourcesPage() {
 
   const reloadSync = async () => {
     const [info, list] = await Promise.all([
-      tvApi.getSyncServerInfo().catch(() => null),
+      tvApi.getSyncServerInfo().catch(() => { setStatusMsg("LAN_UNAVAILABLE"); return null; }),
       tvApi.getPairedDevices().catch(() => []),
     ]);
     setServerInfo(info);
@@ -62,6 +66,9 @@ export function ResourcesPage() {
   useEffect(() => {
     if (activeTab === "lan") void reloadSync();
   }, [activeTab]);
+  useSessionActivity(activeTab === "lan", () => {
+    void tvApi.getSyncServerInfo().then(setServerInfo).catch(() => setServerInfo(null));
+  });
 
   const runAction = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -136,6 +143,7 @@ export function ResourcesPage() {
           <span>{t("refreshAll")}</span>
         </button>
       </div>
+      <ServiceStatus compact />
 
       {/* Android TV 3-Tab Header */}
       <div style={{ display: "flex", gap: 10, marginBottom: 18, flexWrap: "wrap" }}>
@@ -229,14 +237,7 @@ export function ResourcesPage() {
               {t("addSourceUrlLabel")}
             </div>
             <div style={{ display: "flex", gap: 10 }}>
-              <input
-                type="text"
-                data-tv-focusable="true"
-                className="tv-input"
-                placeholder="https://.../source.js or playlist.m3u"
-                value={addUrlInput}
-                onChange={(e) => setAddUrlInput(e.target.value)}
-              />
+              <TvField label={t("addSourceUrlLabel")} value={addUrlInput} change={setAddUrlInput} last />
               <button type="submit" data-tv-focusable="true" className="tv-btn tv-btn-primary">
                 <Plus size={16} />
                 <span>{t("add")}</span>
@@ -408,14 +409,7 @@ export function ResourcesPage() {
                 {t("addRepoUrlLabel")}
               </div>
               <div style={{ display: "flex", gap: 10 }}>
-                <input
-                  type="text"
-                  data-tv-focusable="true"
-                  className="tv-input"
-                  placeholder="https://.../repo.json"
-                  value={repoUrlInput}
-                  onChange={(e) => setRepoUrlInput(e.target.value)}
-                />
+                <TvField label={t("addRepoUrlLabel")} value={repoUrlInput} change={setRepoUrlInput} last />
                 <button type="submit" data-tv-focusable="true" className="tv-btn tv-btn-primary">
                   <Plus size={16} />
                   <span>{t("add")}</span>
@@ -448,7 +442,8 @@ export function ResourcesPage() {
                   <div>
                     <h2 style={{ fontSize: 20, fontWeight: 700 }}>{view.repository.name}</h2>
                     <div style={{ fontSize: 13, color: "var(--tv-text-muted)" }}>
-                      {view.repository.url}
+                      {view.repository.url.split(/[?#]/)[0]}
+                      {view.repository.lastError && <strong> · {diagnostic(view.repository.lastError)}</strong>}
                     </div>
                   </div>
                   <div style={{ display: "flex", gap: 10 }}>
@@ -607,38 +602,23 @@ export function ResourcesPage() {
           <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 10 }}>
             {t("pairRemoteTitle")}
           </div>
+          <p className="tv-subtitle" style={{ marginBottom: 12 }}>
+            {prefs.language === "tr" ? "← → Alan seç  ·  OK Düzenle / Sonraki  ·  Geri Klavyeyi kapat" : "← → Select field  ·  OK Edit / Next  ·  Back Close keyboard"}
+          </p>
           <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr auto", gap: 10, marginBottom: 16 }}>
-            <input
-              type="text"
-              data-tv-focusable="true"
-              className="tv-input"
-              placeholder={t("ipAddress")}
-              value={host}
-              onChange={(e) => setHost(e.target.value)}
-            />
-            <input
-              type="text"
-              data-tv-focusable="true"
-              className="tv-input tabular-nums"
-              placeholder={t("port")}
-              value={port}
-              onChange={(e) => setPort(e.target.value)}
-            />
-            <input
-              type="text"
-              data-tv-focusable="true"
-              className="tv-input tabular-nums"
-              placeholder={t("pinCode")}
-              value={pin}
-              onChange={(e) => setPin(e.target.value)}
-            />
+            <TvField label={t("ipAddress")} value={host} change={setHost} />
+            <TvField label={t("port")} value={port} change={setPort} numeric />
+            <TvField label={t("pinCode")} value={pin} change={setPin} numeric last />
             <button
               type="button"
               data-tv-focusable="true"
               className="tv-btn tv-btn-primary"
               onClick={() =>
                 void runAction(async () => {
-                  await tvApi.pairDevice(host.trim(), Number(port) || 8787, pin.trim());
+                  if (!host.trim() || !/^\d{1,5}$/.test(port) || +port < 1 || +port > 65535 || !/^\d{6}$/.test(pin.trim())) {
+                    throw new Error(prefs.language === "tr" ? "IP, port ve PIN bilgilerini kontrol edin." : "Check IP, port and PIN.");
+                  }
+                  await tvApi.pairDevice(host.trim(), Number(port), pin.trim());
                   setHost("");
                   setPin("");
                   await reloadSync();

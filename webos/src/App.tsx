@@ -1,7 +1,6 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { ExitConfirmModal } from "./components/ExitConfirmModal";
 import { TvSidebar } from "./components/TvSidebar";
-import { WebOsVideoPlayer } from "./components/WebOsVideoPlayer";
 import { translate } from "./lib/i18n";
 import { ensureInitialTvFocus, moveSpatialFocus, setTvFocus, TV_KEYS } from "./lib/spatialNav";
 import { BrowsePage } from "./pages/BrowsePage";
@@ -12,6 +11,8 @@ import { SearchPage } from "./pages/SearchPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { WatchlistPage } from "./pages/WatchlistPage";
 import { useTvStore } from "./store/tvStore";
+
+const WebOsVideoPlayer = lazy(() => import("./components/WebOsVideoPlayer").then(m => ({ default: m.WebOsVideoPlayer })));
 
 function isInputFocused(): boolean {
   const el = document.activeElement;
@@ -43,9 +44,16 @@ export default function App() {
     !preferences.categoryOrder;
 
   useEffect(() => {
-    void bootstrap().then(() => {
-      window.setTimeout(() => ensureInitialTvFocus(), 40);
-    });
+    const reconnect = () => {
+      if (!document.hidden && !useTvStore.getState().playerSession) void bootstrap();
+    };
+    reconnect();
+    window.addEventListener("online", reconnect);
+    document.addEventListener("visibilitychange", reconnect);
+    return () => {
+      window.removeEventListener("online", reconnect);
+      document.removeEventListener("visibilitychange", reconnect);
+    };
   }, [bootstrap]);
 
   useEffect(() => {
@@ -134,7 +142,7 @@ export default function App() {
         {route === "settings" && <SettingsPage />}
         {route === "details" && <DetailsPage />}
       </main>
-      <WebOsVideoPlayer />
+      {playerSession && <Suspense fallback={null}><WebOsVideoPlayer /></Suspense>}
       {categoryHintOpen && (
         <div className="tv-modal-mask" role="dialog" aria-modal="true">
           <div className="tv-modal">
