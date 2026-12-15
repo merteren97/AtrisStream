@@ -11,6 +11,7 @@ export interface SubtitleAppearanceConfig {
 export interface SubtitleOverlayProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   vttUrl: string | null;
+  vttText?: string | null;
   subDelaySecs: number;
   appearance: SubtitleAppearanceConfig;
   hudVisible: boolean;
@@ -50,6 +51,21 @@ function parseVttTimestamp(raw: string): number {
       Number.isFinite(seconds)
     ) {
       return hours * 3600 + minutes * 60 + seconds;
+    }
+    return NaN;
+  }
+  if (parts.length === 4) {
+    const hours = Number(parts[0]);
+    const minutes = Number(parts[1]);
+    const seconds = Number(parts[2]);
+    const millis = Number(parts[3]);
+    if (
+      Number.isFinite(hours) &&
+      Number.isFinite(minutes) &&
+      Number.isFinite(seconds) &&
+      Number.isFinite(millis)
+    ) {
+      return hours * 3600 + minutes * 60 + seconds + millis / 1000;
     }
     return NaN;
   }
@@ -241,6 +257,7 @@ function getEdgeTextShadow(edgeType: string | number): string {
 export function SubtitleOverlay({
   videoRef,
   vttUrl,
+  vttText = null,
   subDelaySecs,
   appearance,
   hudVisible,
@@ -261,8 +278,22 @@ export function SubtitleOverlay({
   subDelayRef.current = subDelaySecs;
   onFetchErrorRef.current = onFetchError;
 
-  // Fetch & parse WebVTT when vttUrl changes (with retry for iOS proxy wake-up)
+  // Parse direct vttText (IPC-first) or fetch & parse WebVTT when vttUrl changes
   useEffect(() => {
+    if (vttText) {
+      const parsed = parseWebVtt(vttText);
+      if (parsed.length === 0) {
+        setCues([]);
+        lastJoinedRef.current = "";
+        setActiveLines([]);
+        onFetchErrorRef.current?.("Subtitle file contains no playable cues");
+      } else {
+        setCues(parsed);
+        onFetchErrorRef.current?.(null);
+      }
+      return;
+    }
+
     if (!vttUrl) {
       setCues([]);
       lastJoinedRef.current = "";
@@ -285,7 +316,11 @@ export function SubtitleOverlay({
           }
           const text = await res.text();
           if (!active) return;
-          setCues(parseWebVtt(text));
+          const parsed = parseWebVtt(text);
+          if (parsed.length === 0) {
+            throw new Error("Subtitle file contains no playable cues");
+          }
+          setCues(parsed);
           onFetchErrorRef.current?.(null);
           return;
         } catch (err: unknown) {
@@ -313,7 +348,7 @@ export function SubtitleOverlay({
       active = false;
       abortController.abort();
     };
-  }, [vttUrl]);
+  }, [vttText, vttUrl]);
 
   // Disable unused native video.textTracks (preserving active embedded track or iOS fallback <track>) and attach playback listeners
   useEffect(() => {
@@ -369,6 +404,7 @@ export function SubtitleOverlay({
 
     video.addEventListener("loadedmetadata", disableNativeTracks);
     video.addEventListener("loadeddata", syncCues);
+    video.addEventListener("durationchange", syncCues);
     video.addEventListener("playing", syncCues);
     video.addEventListener("timeupdate", syncCues);
     video.addEventListener("seeked", syncCues);
@@ -383,6 +419,7 @@ export function SubtitleOverlay({
     return () => {
       video.removeEventListener("loadedmetadata", disableNativeTracks);
       video.removeEventListener("loadeddata", syncCues);
+      video.removeEventListener("durationchange", syncCues);
       video.removeEventListener("playing", syncCues);
       video.removeEventListener("timeupdate", syncCues);
       video.removeEventListener("seeked", syncCues);
@@ -392,6 +429,7 @@ export function SubtitleOverlay({
     };
   }, [
     videoRef,
+    vttText,
     vttUrl,
     activeNativeTrackIndex,
     allowNativeTextTracks,
@@ -433,7 +471,7 @@ export function SubtitleOverlay({
     appearance.edgeType,
   ]);
 
-  if (!vttUrl || activeLines.length === 0) {
+  if ((!vttText && !vttUrl) || activeLines.length === 0) {
     return null;
   }
 
@@ -448,6 +486,8 @@ export function SubtitleOverlay({
       className="absolute inset-x-0 pointer-events-none z-20 flex justify-center px-4"
       style={{
         bottom: `calc(${clampedOffsetPct}% + env(safe-area-inset-bottom, 0px))`,
+        transform: "translateZ(0)",
+        WebkitTransform: "translateZ(0)",
       }}
     >
       <div

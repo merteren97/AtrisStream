@@ -253,11 +253,13 @@ class FlixCloudExtractor(
         return arr.mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
             val rawUrl = obj.str("url") ?: obj.str("file") ?: obj.str("src") ?: return@mapNotNull null
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return@mapNotNull null
             val url = when {
-                rawUrl.startsWith("http://") || rawUrl.startsWith("https://") -> rawUrl
-                rawUrl.startsWith("//") -> "https:$rawUrl"
-                rawUrl.startsWith("/") -> "$BASE_URL$rawUrl"
-                else -> "$BASE_URL/$rawUrl"
+                trimmed.startsWith("http://") || trimmed.startsWith("https://") -> trimmed
+                trimmed.startsWith("//") -> "https:$trimmed"
+                trimmed.startsWith("/") -> "$BASE_URL$trimmed"
+                else -> "$BASE_URL/$trimmed"
             }
             val label = obj.str("label") ?: obj.str("lang") ?: obj.str("language") ?: "English"
             val language = obj.str("lang") ?: obj.str("language") ?: obj.str("srclang") ?: label.take(2).lowercase()

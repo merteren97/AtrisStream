@@ -217,6 +217,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const [activeProxySubUrl, setActiveProxySubUrl] = useState<string | null>(
     null
   );
+  const [activeVttText, setActiveVttText] = useState<string | null>(null);
+  const [fallbackTrackBlobUrl, setFallbackTrackBlobUrl] = useState<
+    string | null
+  >(null);
   const [subRetryEpoch, setSubRetryEpoch] = useState(0);
   const [subFetchError, setSubFetchError] = useState<string | null>(null);
   const [forceHlsJs, setForceHlsJs] = useState(false);
@@ -237,6 +241,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const subFileInputRef = useRef<HTMLInputElement>(null);
   const fallbackTrackRef = useRef<HTMLTrackElement>(null);
   const proxySubCacheRef = useRef<Map<string, string>>(new Map());
+  const vttTextCacheRef = useRef<Map<string, string>>(new Map());
+  const inlineSubVttRef = useRef<Map<string, string>>(new Map());
+  const selectedSubUrlRef = useRef<string | null>(null);
   const subRecoveryTriedRef = useRef<string>("");
   const gestureFeedbackTimerRef = useRef<number | null>(null);
   const suppressNextTapRef = useRef(false);
@@ -465,6 +472,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   useEffect(() => {
     userSelectedSubRef.current = false;
     pendingSelectSubIdxRef.current = null;
+    selectedSubUrlRef.current = null;
     latestPosRef.current = session.resumePositionMs;
     setExtraSubtitles([]);
     setHlsSubTracks([]);
@@ -472,6 +480,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     setAudioTracks([]);
     setSelectedAudioIdx(0);
     setActiveProxySubUrl(null);
+    setActiveVttText(null);
+    setFallbackTrackBlobUrl(null);
+    vttTextCacheRef.current.clear();
+    inlineSubVttRef.current.clear();
     setSubFetchError(null);
     subRecoveryTriedRef.current = "";
     setForceHlsJs(false);
@@ -498,6 +510,27 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     );
     if (idx >= 0) setSelectedSubIdx(idx);
   }, [allSubtitles, prefs.preferredSubtitleLang]);
+
+  // Keep user-selected subtitle index pinned to its stable URL if native/HLS tracks arrive late
+  useEffect(() => {
+    if (
+      !userSelectedSubRef.current ||
+      selectedSubIdx === null ||
+      !selectedSubUrlRef.current
+    ) {
+      return;
+    }
+    const current = allSubtitles[selectedSubIdx];
+    if (current?.url === selectedSubUrlRef.current) {
+      return;
+    }
+    const resolvedIdx = allSubtitles.findIndex(
+      (s) => s.url === selectedSubUrlRef.current
+    );
+    if (resolvedIdx >= 0 && resolvedIdx !== selectedSubIdx) {
+      setSelectedSubIdx(resolvedIdx);
+    }
+  }, [allSubtitles, selectedSubIdx]);
 
   const activeStream: StreamSource | undefined = streams[selectedStreamIdx];
 
@@ -715,7 +748,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     proxySubCacheRef.current.clear();
   }, [proxyEpoch]);
 
-  // Lazily register ONLY the currently selected external subtitle (avoids 150+ IPC storm & iOS <track> addtrack feedback loop)
+  // IPC-first subtitle loading (eliminates iOS WKWebView localhost fetch CORS/ATS/CSP/LiveContainer failures)
   useEffect(() => {
     if (
       useLibmpv ||
@@ -724,12 +757,72 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       selectedSubTrack.embeddedSource
     ) {
       setActiveProxySubUrl(null);
+      setActiveVttText(null);
       setSubFetchError(null);
       return;
     }
 
     setSubFetchError(null);
     const subUrl = selectedSubTrack.url;
+
+    // 1. Uploaded local file: already converted via IPC
+    if (inlineSubVttRef.current.has(subUrl)) {
+      setActiveVttText(inlineSubVttRef.current.get(subUrl) ?? null);
+      setActiveProxySubUrl(subUrl);
+      return;
+    }
+
+    // 2. Tauri runtime: fetch & convert subtitle to WebVTT directly over Tauri IPC
+    if (isTauriEnv()) {
+      const vttCacheKey = `${subUrl}|${selectedSubTrack.format}`;
+      const cachedVtt = vttTextCacheRef.current.get(vttCacheKey);
+      if (cachedVtt) {
+        setActiveVttText(cachedVtt);
+        setActiveProxySubUrl(null);
+        return;
+      }
+
+      setActiveVttText(null);
+      setActiveProxySubUrl(null);
+      let cancelled = false;
+      (async () => {
+        const maxAttempts = 2;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+          try {
+            const vttText = await api.fetchSubtitleVtt(
+              subUrl,
+              selectedSubTrack.headers,
+              selectedSubTrack.format
+            );
+            if (cancelled) return;
+            vttTextCacheRef.current.set(vttCacheKey, vttText);
+            setActiveVttText(vttText);
+            setActiveProxySubUrl(null);
+            setSubFetchError(null);
+            return;
+          } catch (err) {
+            if (cancelled) return;
+            if (attempt < maxAttempts) {
+              await new Promise((resolve) => setTimeout(resolve, 350 * attempt));
+              if (cancelled) return;
+            } else {
+              setActiveVttText(null);
+              setActiveProxySubUrl(null);
+              setSubFetchError(
+                err instanceof Error ? err.message : String(err)
+              );
+            }
+          }
+        }
+      })();
+
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    // 3. Browser/mock mode: proxy URL + fetch() fallback
+    setActiveVttText(null);
     const isLocalOrInline =
       subUrl.startsWith("http://127.0.0.1:") ||
       subUrl.startsWith("http://localhost:") ||
@@ -771,13 +864,28 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     };
   }, [useLibmpv, activeStream, selectedSubTrack, proxyEpoch, subRetryEpoch]);
 
+  // Same-origin blob: URL for iOS native fullscreen <track> (avoids cross-origin block on <video>)
+  useEffect(() => {
+    if (!iosRuntime || !activeVttText) {
+      setFallbackTrackBlobUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(
+      new Blob([activeVttText], { type: "text/vtt;charset=utf-8" })
+    );
+    setFallbackTrackBlobUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [iosRuntime, activeVttText]);
+
   const handleSubtitleFetchError = useCallback(
     (message: string | null) => {
       if (!message) {
         setSubFetchError(null);
         return;
       }
-      if (!selectedSubTrack || selectedSubTrack.embeddedSource) {
+      if (!selectedSubTrack || selectedSubTrack.embeddedSource || isTauriEnv()) {
         setSubFetchError(message);
         return;
       }
@@ -1343,7 +1451,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
     const onBeginFullscreen = () => {
       if (fallbackTrackRef.current?.track) {
-        fallbackTrackRef.current.track.mode = "showing";
+        fallbackTrackRef.current.track.mode = fallbackTrackRef.current.src
+          ? "showing"
+          : "disabled";
       }
     };
     const onEndFullscreen = () => {
@@ -1897,21 +2007,35 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       ? activeProxySubUrl
       : null;
 
+  const fallbackTrackUrl = fallbackTrackBlobUrl ?? activeVttUrl;
+
   const handleAddExternalSub = async () => {
     const url = extSubUrl.trim();
     if (!url) return;
-    const format = detectSubtitleFormat(url);
-    const track: SubtitleTrack = {
-      url,
-      language: "ext",
-      label: "External",
-      format,
-      headers: {},
-      isExternal: true,
-    };
-    setExtraSubtitles((prev) =>
-      prev.some((s) => s.url === url) ? prev : [...prev, track]
-    );
+    const prevAll = allSubtitlesRef.current;
+    const existingIdx = prevAll.findIndex((s) => s.url === url);
+    let targetIdx = existingIdx;
+    if (existingIdx < 0) {
+      const format = detectSubtitleFormat(url);
+      const track: SubtitleTrack = {
+        url,
+        language: "ext",
+        label: "External",
+        format,
+        headers: {},
+        isExternal: true,
+      };
+      targetIdx = prevAll.length;
+      setExtraSubtitles((prev) =>
+        prev.some((s) => s.url === url) ? prev : [...prev, track]
+      );
+    }
+    userSelectedSubRef.current = true;
+    selectedSubUrlRef.current = url;
+    setSelectedSubIdx(targetIdx);
+    if (useLibmpv) {
+      pendingSelectSubIdxRef.current = targetIdx;
+    }
     setExtSubUrl("");
   };
 
@@ -1970,6 +2094,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         const targetIdx = nextAll.findIndex((s) => s.url === firstMatch.url);
         if (targetIdx >= 0) {
           userSelectedSubRef.current = true;
+          selectedSubUrlRef.current = firstMatch.url;
           setSelectedSubIdx(targetIdx);
           if (useLibmpv) {
             if (uniqueNew.some((s) => s.url === firstMatch.url)) {
@@ -1996,7 +2121,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     try {
       const text = await file.text();
       const format = detectSubtitleFormat(file.name);
-      const proxyUrl = await api.registerInlineSubtitle(text, format);
+      const [convertedVtt, proxyUrl] = await Promise.all([
+        api.convertInlineSubtitleVtt(text, format),
+        api.registerInlineSubtitle(text, format),
+      ]);
+      inlineSubVttRef.current.set(proxyUrl, convertedVtt);
       const uploadLang =
         searchSubLang !== "all"
           ? searchSubLang
@@ -2014,6 +2143,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       const targetIdx = allSubtitlesRef.current.length;
       setExtraSubtitles((prev) => [...prev, track]);
       userSelectedSubRef.current = true;
+      selectedSubUrlRef.current = proxyUrl;
       setSelectedSubIdx(targetIdx);
       setSubSearchNotice(null);
       if (useLibmpv) {
@@ -2122,12 +2252,12 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             videoFit === "cover" ? "object-cover" : "object-contain"
           }`}
         >
-          {iosRuntime && activeVttUrl && (
+          {iosRuntime && fallbackTrackUrl && (
             <track
-              key={activeVttUrl}
+              key={fallbackTrackUrl}
               ref={fallbackTrackRef}
               kind="subtitles"
-              src={activeVttUrl}
+              src={fallbackTrackUrl}
               label={selectedSubTrack?.label || "Subtitles"}
               srcLang={selectedSubTrack?.language || "en"}
             />
@@ -2139,7 +2269,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       {!useLibmpv && (
         <SubtitleOverlay
           videoRef={videoRef}
-          vttUrl={activeVttUrl}
+          vttText={activeVttText}
+          vttUrl={activeVttText ? null : activeVttUrl}
           subDelaySecs={subDelaySecs}
           appearance={prefs.subtitleAppearance}
           hudVisible={hudVisible}
@@ -2230,6 +2361,22 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           >
             <LockOpen className="h-4 w-4 text-[var(--accent-ice)]" />
             <span>{t.player.tapToUnlock}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Non-blocking Subtitle Error Pill */}
+      {!useLibmpv && subFetchError && drawer !== "subtitles" && (
+        <div className="absolute left-1/2 top-[calc(1rem+env(safe-area-inset-top))] z-20 flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-full border border-rose-500/40 bg-[#141923]/95 px-3.5 py-1.5 text-xs text-rose-200 shadow-lg">
+          <Subtitles className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+          <span className="truncate">{subFetchError}</span>
+          <button
+            type="button"
+            onClick={() => setSubFetchError(null)}
+            aria-label={t.common.close}
+            className="shrink-0 rounded-full p-0.5 text-rose-300 transition hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
@@ -2645,6 +2792,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                     <button
                       onClick={() => {
                         userSelectedSubRef.current = true;
+                        selectedSubUrlRef.current = null;
                         setSelectedSubIdx(null);
                         if (useLibmpv) api.mpvSelectSubtitle(null).catch(() => {});
                         if (prefs.rememberLastSubtitleLang !== false) {
@@ -2665,6 +2813,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                         key={`${sub.url}_${idx}`}
                         onClick={() => {
                           userSelectedSubRef.current = true;
+                          selectedSubUrlRef.current = sub.url;
                           setSelectedSubIdx(idx);
                           if (useLibmpv) {
                             api.mpvSelectSubtitle(idx + 1).catch(() => {});

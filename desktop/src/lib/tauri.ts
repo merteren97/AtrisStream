@@ -464,6 +464,18 @@ export const api = {
     isTauriRuntime()
       ? invoke<string>("register_proxy_subtitle", { url, headers, format })
       : mockApi.registerProxySubtitle(url),
+  fetchSubtitleVtt: (
+    url: string,
+    headers: Record<string, string>,
+    format: SubtitleFormat
+  ) =>
+    isTauriRuntime()
+      ? invoke<string>("fetch_subtitle_vtt", { url, headers, format })
+      : mockApi.fetchSubtitleVtt(url),
+  convertInlineSubtitleVtt: (content: string, format: SubtitleFormat) =>
+    isTauriRuntime()
+      ? invoke<string>("convert_inline_subtitle_vtt", { content, format })
+      : mockApi.convertInlineSubtitleVtt(content),
   searchExternalSubtitles: (query: ExternalSubtitleQuery) =>
     isTauriRuntime()
       ? invoke<SubtitleTrack[]>("search_external_subtitles", { ...query })

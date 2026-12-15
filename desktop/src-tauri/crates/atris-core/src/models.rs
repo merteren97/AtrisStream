@@ -20,8 +20,11 @@ pub enum StreamFormat {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum SubtitleFormat {
+    #[serde(alias = "vtt", alias = "Vtt", alias = "webvtt", alias = "WEBVTT")]
     VTT,
+    #[serde(alias = "srt", alias = "Srt", alias = "subrip", alias = "SUBRIP")]
     SRT,
+    #[serde(alias = "ass", alias = "Ass", alias = "ssa", alias = "SSA")]
     ASS,
 }
 
