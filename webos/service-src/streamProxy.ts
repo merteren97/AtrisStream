@@ -177,27 +177,16 @@ export function rewriteM3u8Manifest(
 }
 
 export function convertSubtitleToVtt(raw: string, format: SubtitleFormat): string {
-  const cleaned = (raw || "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").trim();
-  if (format === "VTT" && cleaned.indexOf("WEBVTT") === 0) {
+  const cleaned = (raw || "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+  if (cleaned.indexOf("WEBVTT") === 0) {
     return cleaned;
   }
-  if (format === "SRT") {
-    const blocks = cleaned
-      .split(/\n{2,}/)
-      .map((block) => {
-        const lines = block.split("\n");
-        if (lines.length >= 2 && /^\d+$/.test(lines[0].trim())) {
-          lines.shift();
-        }
-        if (lines.length > 0 && lines[0].indexOf("-->") >= 0) {
-          lines[0] = lines[0].replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
-        }
-        return lines.join("\n");
-      })
-      .filter(Boolean);
-    return `WEBVTT\n\n${blocks.join("\n\n")}\n`;
-  }
-  if (format === "ASS") {
+  const looksLikeAss =
+    format === "ASS" ||
+    cleaned.indexOf("[Script Info]") >= 0 ||
+    cleaned.indexOf("[Events]") >= 0 ||
+    cleaned.indexOf("Dialogue:") >= 0;
+  if (looksLikeAss) {
     const lines = cleaned.split("\n");
     const cues: string[] = [];
     for (let i = 0; i < lines.length; i += 1) {
@@ -219,6 +208,28 @@ export function convertSubtitleToVtt(raw: string, format: SubtitleFormat): strin
       }
     }
     return `WEBVTT\n\n${cues.join("\n\n")}\n`;
+  }
+  if (format === "SRT" || cleaned.indexOf("-->") >= 0) {
+    const blocks = cleaned
+      .split(/\n{2,}/)
+      .map((block) => {
+        const lines = block.split("\n");
+        if (lines.length >= 2 && /^\d+$/.test(lines[0].trim())) {
+          lines.shift();
+        }
+        if (lines.length > 0 && lines[0].indexOf("-->") >= 0) {
+          lines[0] = lines[0]
+            .replace(/(\d{1,2}:\d{2}:\d{2}),(\d{1,3})/g, (_m, hms: string, ms: string) => {
+              const parts = hms.split(":");
+              const hh = parts[0].length < 2 ? `0${parts[0]}` : parts[0];
+              const paddedMs = ms.length === 1 ? `${ms}00` : ms.length === 2 ? `${ms}0` : ms.slice(0, 3);
+              return `${hh}:${parts[1]}:${parts[2]}.${paddedMs}`;
+            });
+        }
+        return lines.map((l) => l.replace(/\{\\[^}]*\}/g, "")).join("\n");
+      })
+      .filter(Boolean);
+    return `WEBVTT\n\n${blocks.join("\n\n")}\n`;
   }
   return `WEBVTT\n\n${cleaned}\n`;
 }
@@ -311,7 +322,7 @@ export class LocalStreamProxy {
       const oldest = this.subtitleOrder.shift();
       if (oldest) this.subtitles.delete(oldest);
     }
-    return `${this.getBaseUrl()}/subtitle/${id}?token=${encodeURIComponent(this.token)}`;
+    return `${this.getBaseUrl()}/subtitle/${id}.vtt?token=${encodeURIComponent(this.token)}`;
   }
 
   registerInlineSubtitle(content: string, format: SubtitleFormat): string {
@@ -327,7 +338,7 @@ export class LocalStreamProxy {
       const oldest = this.subtitleOrder.shift();
       if (oldest) this.subtitles.delete(oldest);
     }
-    return `${this.getBaseUrl()}/subtitle/${id}?token=${encodeURIComponent(this.token)}`;
+    return `${this.getBaseUrl()}/subtitle/${id}.vtt?token=${encodeURIComponent(this.token)}`;
   }
 
   async stop(): Promise<void> {
@@ -395,7 +406,8 @@ export class LocalStreamProxy {
     }
 
     if (pathName.indexOf("/subtitle/") === 0) {
-      const id = pathName.slice("/subtitle/".length);
+      const rawId = pathName.slice("/subtitle/".length);
+      const id = rawId.slice(-4) === ".vtt" ? rawId.slice(0, -4) : rawId;
       const sub = this.subtitles.get(id);
       if (!sub) {
         res.writeHead(404);

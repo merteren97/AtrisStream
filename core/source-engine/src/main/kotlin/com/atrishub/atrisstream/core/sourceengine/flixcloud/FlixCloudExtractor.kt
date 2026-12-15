@@ -252,13 +252,28 @@ class FlixCloudExtractor(
         if (arr == null) return emptyList()
         return arr.mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
-            val url = obj.str("url") ?: obj.str("file") ?: obj.str("src") ?: return@mapNotNull null
+            val rawUrl = obj.str("url") ?: obj.str("file") ?: obj.str("src") ?: return@mapNotNull null
+            val url = when {
+                rawUrl.startsWith("http://") || rawUrl.startsWith("https://") -> rawUrl
+                rawUrl.startsWith("//") -> "https:$rawUrl"
+                rawUrl.startsWith("/") -> "$BASE_URL$rawUrl"
+                else -> "$BASE_URL/$rawUrl"
+            }
             val label = obj.str("label") ?: obj.str("lang") ?: obj.str("language") ?: "English"
-            val language = obj.str("lang") ?: obj.str("language") ?: label.take(2).lowercase()
-            val format = when {
-                url.contains(".ass", ignoreCase = true) || obj.str("format").equals("ass", ignoreCase = true) -> SubtitleFormat.ASS
-                url.contains(".srt", ignoreCase = true) || obj.str("format").equals("srt", ignoreCase = true) -> SubtitleFormat.SRT
-                else -> SubtitleFormat.VTT
+            val language = obj.str("lang") ?: obj.str("language") ?: obj.str("srclang") ?: label.take(2).lowercase()
+            val explicitFmt = (obj.str("format") ?: obj.str("type") ?: obj.str("ext"))
+                ?.trim()
+                ?.trimStart('.')
+                ?.lowercase()
+            val format = when (explicitFmt) {
+                "ass", "ssa" -> SubtitleFormat.ASS
+                "srt", "subrip" -> SubtitleFormat.SRT
+                "vtt", "webvtt" -> SubtitleFormat.VTT
+                else -> when {
+                    url.contains(".ass", ignoreCase = true) || url.contains(".ssa", ignoreCase = true) -> SubtitleFormat.ASS
+                    url.contains(".srt", ignoreCase = true) -> SubtitleFormat.SRT
+                    else -> SubtitleFormat.VTT
+                }
             }
             SubtitleTrack(
                 url = url,

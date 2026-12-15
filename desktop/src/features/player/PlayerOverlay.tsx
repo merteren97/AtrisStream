@@ -217,6 +217,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const [activeProxySubUrl, setActiveProxySubUrl] = useState<string | null>(
     null
   );
+  const [subRetryEpoch, setSubRetryEpoch] = useState(0);
+  const [subFetchError, setSubFetchError] = useState<string | null>(null);
   const [forceHlsJs, setForceHlsJs] = useState(false);
   const [extSubUrl, setExtSubUrl] = useState("");
   const [subDrawerTab, setSubDrawerTab] = useState<"tracks" | "appearance">(
@@ -235,6 +237,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const subFileInputRef = useRef<HTMLInputElement>(null);
   const fallbackTrackRef = useRef<HTMLTrackElement>(null);
   const proxySubCacheRef = useRef<Map<string, string>>(new Map());
+  const subRecoveryTriedRef = useRef<string>("");
   const gestureFeedbackTimerRef = useRef<number | null>(null);
   const suppressNextTapRef = useRef(false);
   const touchGestureRef = useRef<{
@@ -469,6 +472,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     setAudioTracks([]);
     setSelectedAudioIdx(0);
     setActiveProxySubUrl(null);
+    setSubFetchError(null);
+    subRecoveryTriedRef.current = "";
     setForceHlsJs(false);
     setSelectedSubIdx(null);
     setSubSearchNotice(null);
@@ -719,9 +724,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       selectedSubTrack.embeddedSource
     ) {
       setActiveProxySubUrl(null);
+      setSubFetchError(null);
       return;
     }
 
+    setSubFetchError(null);
     const subUrl = selectedSubTrack.url;
     const isLocalOrInline =
       subUrl.startsWith("http://127.0.0.1:") ||
@@ -751,9 +758,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           proxySubCacheRef.current.set(cacheKey, proxied);
           setActiveProxySubUrl(proxied);
         }
-      } catch {
+      } catch (err) {
         if (!cancelled) {
           setActiveProxySubUrl(null);
+          setSubFetchError(String(err));
         }
       }
     })();
@@ -761,7 +769,45 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     return () => {
       cancelled = true;
     };
-  }, [useLibmpv, activeStream, selectedSubTrack, proxyEpoch]);
+  }, [useLibmpv, activeStream, selectedSubTrack, proxyEpoch, subRetryEpoch]);
+
+  const handleSubtitleFetchError = useCallback(
+    (message: string | null) => {
+      if (!message) {
+        setSubFetchError(null);
+        return;
+      }
+      if (!selectedSubTrack || selectedSubTrack.embeddedSource) {
+        setSubFetchError(message);
+        return;
+      }
+      const cacheKey = `${proxyEpoch}|${selectedSubTrack.url}|${selectedSubTrack.format}`;
+      if (subRecoveryTriedRef.current === cacheKey) {
+        setSubFetchError(message);
+        return;
+      }
+      subRecoveryTriedRef.current = cacheKey;
+      proxySubCacheRef.current.delete(cacheKey);
+      void api
+        .proxyEnsureAlive()
+        .then((status) => {
+          if (status.restarted) {
+            const video = videoRef.current;
+            resumeOverrideRef.current = {
+              posMs: video ? Math.floor(video.currentTime * 1000) : latestPosRef.current,
+              autoPlay: video ? !video.paused : !pausedRef.current,
+            };
+            setProxyEpoch((e) => e + 1);
+          } else {
+            setSubRetryEpoch((e) => e + 1);
+          }
+        })
+        .catch(() => {
+          setSubFetchError(message);
+        });
+    },
+    [proxyEpoch, selectedSubTrack]
+  );
 
   // Engine A: libmpv initialization & event listener
   useEffect(() => {
@@ -1281,7 +1327,13 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         tr.mode = "disabled";
       }
     }
-  }, [useLibmpv, selectedSubTrack, hlsSubTracks, nativeSubTracks]);
+  }, [
+    useLibmpv,
+    selectedSubTrack,
+    hlsSubTracks,
+    nativeSubTracks,
+    activeProxySubUrl,
+  ]);
 
   // iOS native fullscreen fallback: show external <track> during webkitbeginfullscreen, hide on webkitendfullscreen
   useEffect(() => {
@@ -2098,6 +2150,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               : null
           }
           allowNativeTextTracks={selectedSubTrack?.embeddedSource === "hls"}
+          preserveFallbackTrackRef={fallbackTrackRef}
+          onFetchError={handleSubtitleFetchError}
         />
       )}
 
@@ -2580,9 +2634,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                       <span>{t.player.uploadSubFile}</span>
                     </button>
 
-                    {subSearchNotice && (
+                    {(subSearchNotice || subFetchError) && (
                       <p className="rounded-lg bg-white/5 px-2.5 py-1.5 text-center text-[11px] text-slate-300">
-                        {subSearchNotice}
+                        {subFetchError ?? subSearchNotice}
                       </p>
                     )}
                   </div>

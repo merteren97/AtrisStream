@@ -287,7 +287,7 @@ impl StreamProxyServer {
             reg.insert(id.clone(), entry);
         }
         format!(
-            "http://127.0.0.1:{}/subtitle/{}?t={}",
+            "http://127.0.0.1:{}/subtitle/{}.vtt?t={}",
             self.port(),
             id,
             self.state.auth_token
@@ -380,6 +380,12 @@ fn build_upstream_headers(
             reqwest::header::HeaderValue::from_static(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
             ),
+        );
+    }
+    if !out.contains_key(reqwest::header::ACCEPT_LANGUAGE) {
+        out.insert(
+            reqwest::header::ACCEPT_LANGUAGE,
+            reqwest::header::HeaderValue::from_static("en-US,en;q=0.9"),
         );
     }
     out
@@ -506,6 +512,48 @@ fn validate_upstream_url(
     Ok(parsed)
 }
 
+fn decode_text_bytes(buf: Vec<u8>) -> String {
+    if let Some(rest) = buf.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(rest).into_owned();
+    }
+    if let Some(rest) = buf.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if let Some(rest) = buf.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    match String::from_utf8(buf) {
+        Ok(s) => s,
+        Err(err) => decode_windows_1252(err.as_bytes()),
+    }
+}
+
+fn decode_windows_1252(bytes: &[u8]) -> String {
+    const WIN1252_80_9F: [char; 32] = [
+        '\u{20AC}', '\u{FFFD}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
+        '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{FFFD}', '\u{017D}', '\u{FFFD}',
+        '\u{FFFD}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+        '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{FFFD}', '\u{017E}', '\u{0178}',
+    ];
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        match b {
+            0x00..=0x7F => out.push(b as char),
+            0x80..=0x9F => out.push(WIN1252_80_9F[(b - 0x80) as usize]),
+            0xA0..=0xFF => out.push(char::from(b)),
+        }
+    }
+    out
+}
+
 async fn read_text_with_limit(
     mut resp: reqwest::Response,
     max_bytes: usize,
@@ -533,8 +581,7 @@ async fn read_text_with_limit(
         }
         buf.extend_from_slice(&chunk);
     }
-    Ok(String::from_utf8(buf)
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+    Ok(decode_text_bytes(buf))
 }
 
 async fn proxy_media_url(
@@ -749,21 +796,98 @@ fn looks_like_hls_magic(bytes: &[u8]) -> bool {
     trimmed.starts_with(b"#EXTM3U")
 }
 
+async fn fetch_subtitle_upstream(
+    state: &ProxyState,
+    url: &str,
+    headers: &HashMap<String, String>,
+) -> Result<reqwest::Response, Response> {
+    let empty_incoming = HeaderMap::new();
+    let req_headers = build_upstream_headers(headers, &empty_incoming);
+    let primary = tokio::time::timeout(
+        Duration::from_secs(20),
+        state.client.get(url).headers(req_headers).send(),
+    )
+    .await;
+
+    let mut resp_opt = match primary {
+        Ok(Ok(r)) if r.status().is_success() => return Ok(r),
+        Ok(Ok(r)) => Some(r),
+        Ok(Err(e)) => {
+            if headers.is_empty() {
+                return Err((StatusCode::BAD_GATEWAY, format!("Upstream error: {e}")).into_response());
+            }
+            None
+        }
+        Err(_) => {
+            if headers.is_empty() {
+                return Err((StatusCode::GATEWAY_TIMEOUT, "Subtitle upstream timed out").into_response());
+            }
+            None
+        }
+    };
+
+    // Retry once without custom Origin/Referer headers when third-party subtitle CDNs reject them
+    if !headers.is_empty() {
+        let minimal_headers = build_upstream_headers(&HashMap::new(), &empty_incoming);
+        if let Ok(Ok(fallback)) = tokio::time::timeout(
+            Duration::from_secs(20),
+            state.client.get(url).headers(minimal_headers).send(),
+        )
+        .await
+        {
+            if fallback.status().is_success() {
+                return Ok(fallback);
+            }
+            resp_opt = Some(fallback);
+        }
+    }
+
+    match resp_opt {
+        Some(r) => Err((
+            StatusCode::from_u16(r.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
+            "Subtitle fetch failed",
+        )
+            .into_response()),
+        None => Err((StatusCode::BAD_GATEWAY, "Subtitle fetch failed").into_response()),
+    }
+}
+
+pub fn subtitle_to_vtt(raw: &str, format: &SubtitleFormat) -> String {
+    let trimmed = raw.trim_start_matches('\u{feff}').trim_start();
+    if trimmed.starts_with("WEBVTT") {
+        return trimmed.replace("\r\n", "\n").replace('\r', "\n");
+    }
+    if matches!(format, SubtitleFormat::ASS)
+        || trimmed.contains("[Script Info]")
+        || trimmed.contains("[Events]")
+        || trimmed
+            .lines()
+            .any(|l| l.trim_start().starts_with("Dialogue:"))
+    {
+        return ass_to_vtt(raw);
+    }
+    if matches!(format, SubtitleFormat::SRT) || trimmed.contains("-->") {
+        return srt_to_vtt(raw);
+    }
+    format!("WEBVTT\n\n{}", trimmed.replace("\r\n", "\n").replace('\r', "\n"))
+}
+
 async fn handle_subtitle(
     State(state): State<ProxyState>,
     Path(id): Path<String>,
     Query(query): Query<TokenQuery>,
-    incoming_headers: HeaderMap,
+    _incoming_headers: HeaderMap,
 ) -> Response {
     if query.t.as_deref() != Some(state.auth_token.as_str()) {
         return unauthorized_response();
     }
 
+    let clean_id = id.strip_suffix(".vtt").unwrap_or(&id);
     let entry = {
         let Ok(reg) = state.subtitles.read() else {
             return (StatusCode::INTERNAL_SERVER_ERROR, "Registry lock failed").into_response();
         };
-        reg.get(&id).cloned()
+        reg.get(clean_id).cloned()
     };
 
     let Some(entry) = entry else {
@@ -773,41 +897,36 @@ async fn handle_subtitle(
     let raw = if let Some(inline) = entry.inline_content {
         inline
     } else {
-        let req_headers = build_upstream_headers(&entry.headers, &incoming_headers);
-        let resp = match state.client.get(&entry.url).headers(req_headers).send().await {
+        if let Err((status, msg)) = validate_upstream_url(
+            &entry.url,
+            state.allow_loopback_upstream.load(Ordering::Acquire),
+        ) {
+            return (status, msg).into_response();
+        }
+        let resp = match fetch_subtitle_upstream(&state, &entry.url, &entry.headers).await {
             Ok(r) => r,
-            Err(e) => return (StatusCode::BAD_GATEWAY, format!("Upstream error: {e}")).into_response(),
+            Err(err_resp) => return err_resp,
         };
 
-        if !resp.status().is_success() {
-            return (
-                StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
-                "Subtitle fetch failed",
-            )
-                .into_response();
-        }
-
-        match read_text_with_limit(resp, MAX_TEXT_ASSET_BYTES, "subtitle").await {
-            Ok(t) => t,
-            Err(err_resp) => return err_resp,
-        }
-    };
-
-    let vtt = match entry.format {
-        SubtitleFormat::VTT => {
-            let trimmed = raw.trim_start_matches('\u{feff}');
-            if trimmed.starts_with("WEBVTT") {
-                trimmed.to_string()
-            } else {
-                format!("WEBVTT\n\n{trimmed}")
+        match tokio::time::timeout(
+            Duration::from_secs(20),
+            read_text_with_limit(resp, MAX_TEXT_ASSET_BYTES, "subtitle"),
+        )
+        .await
+        {
+            Ok(Ok(t)) => t,
+            Ok(Err(err_resp)) => return err_resp,
+            Err(_) => {
+                return (StatusCode::GATEWAY_TIMEOUT, "Subtitle body timed out").into_response()
             }
         }
-        SubtitleFormat::SRT => srt_to_vtt(&raw),
-        SubtitleFormat::ASS => ass_to_vtt(&raw),
     };
+
+    let vtt = subtitle_to_vtt(&raw, &entry.format);
 
     cors_headers(Response::builder().status(StatusCode::OK))
         .header(header::CONTENT_TYPE, "text/vtt; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
         .body(Body::from(vtt))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
@@ -961,9 +1080,12 @@ pub fn srt_to_vtt(srt: &str) -> String {
             out.push('\n');
             in_cue = true;
         } else {
-            out.push_str(line);
-            out.push('\n');
-            in_cue = true;
+            let cleaned = strip_srt_ass_overrides(line);
+            if !cleaned.trim().is_empty() {
+                out.push_str(&cleaned);
+                out.push('\n');
+                in_cue = true;
+            }
         }
         i += 1;
     }
@@ -975,22 +1097,94 @@ pub fn srt_to_vtt(srt: &str) -> String {
     out
 }
 
-fn convert_srt_timestamp_line(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let chars: Vec<char> = line.chars().collect();
-    for i in 0..chars.len() {
-        if chars[i] == ','
-            && i > 0
-            && chars[i - 1].is_ascii_digit()
-            && i + 1 < chars.len()
-            && chars[i + 1].is_ascii_digit()
-        {
-            out.push('.');
+fn strip_srt_ass_overrides(input: &str) -> String {
+    if !input.contains("{\\") {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("{\\") {
+        out.push_str(&rest[..start]);
+        if let Some(end_rel) = rest[start..].find('}') {
+            rest = &rest[start + end_rel + 1..];
         } else {
-            out.push(chars[i]);
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
         }
     }
+    out.push_str(rest);
     out
+}
+
+fn normalize_vtt_timestamp_token(token: &str) -> Option<String> {
+    let normalized = token.trim().replace(',', ".");
+    let (hms, ms_raw) = match normalized.split_once('.') {
+        Some((t, ms)) => (t, ms),
+        None => (normalized.as_str(), "000"),
+    };
+    let parts: Vec<&str> = hms.split(':').collect();
+    let (h, m, s) = match parts.as_slice() {
+        [mm, ss] => (
+            0u32,
+            mm.trim().parse::<u32>().ok()?,
+            ss.trim().parse::<u32>().ok()?,
+        ),
+        [hh, mm, ss] => (
+            hh.trim().parse::<u32>().ok()?,
+            mm.trim().parse::<u32>().ok()?,
+            ss.trim().parse::<u32>().ok()?,
+        ),
+        _ => return None,
+    };
+    let digits: String = ms_raw.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let ms = match digits.len() {
+        1 => format!("{digits}00"),
+        2 => format!("{digits}0"),
+        _ => digits[..3].to_string(),
+    };
+    Some(format!("{h:02}:{m:02}:{s:02}.{ms}"))
+}
+
+fn convert_srt_timestamp_line(line: &str) -> String {
+    let Some((left, right)) = line.split_once("-->") else {
+        return line.to_string();
+    };
+    let start_tok = left.trim();
+    let right_trimmed = right.trim();
+    let mut right_parts = right_trimmed.splitn(2, char::is_whitespace);
+    let end_tok = right_parts.next().unwrap_or("");
+    let rest = right_parts.next().map(str::trim).unwrap_or("");
+
+    if let (Some(start), Some(end)) = (
+        normalize_vtt_timestamp_token(start_tok),
+        normalize_vtt_timestamp_token(end_tok),
+    ) {
+        if rest.is_empty() {
+            format!("{start} --> {end}")
+        } else {
+            format!("{start} --> {end} {rest}")
+        }
+    } else {
+        let mut out = String::with_capacity(line.len());
+        let chars: Vec<char> = line.chars().collect();
+        for i in 0..chars.len() {
+            if chars[i] == ','
+                && i > 0
+                && chars[i - 1].is_ascii_digit()
+                && i + 1 < chars.len()
+                && chars[i + 1].is_ascii_digit()
+            {
+                out.push('.');
+            } else {
+                out.push(chars[i]);
+            }
+        }
+        out
+    }
 }
 
 pub fn ass_to_vtt(ass: &str) -> String {
@@ -1568,5 +1762,87 @@ mod tests {
             .contains("/proxy-asset/segment.m4s?"));
         assert!(make_proxy_asset_url("https://cdn.example/enc.key", 8080, "r", "t")
             .contains("/proxy-asset/key.bin?"));
+    }
+
+    #[test]
+    fn srt_normalization_handles_short_hours_ms_ass_tags_and_mislabelled_vtt() {
+        let srt = "1\n0:00:01,5 --> 0:00:04,20\n{\\an8}Hello\\Nworld\n\n2\n00:01:02,500-->00:01:05,000 align:center\nLine two\n";
+        let vtt = subtitle_to_vtt(srt, &SubtitleFormat::VTT);
+        assert!(vtt.starts_with("WEBVTT\n\n"));
+        assert!(vtt.contains("00:00:01.500 --> 00:00:04.200\nHello\\Nworld"));
+        assert!(vtt.contains("00:01:02.500 --> 00:01:05.000 align:center\nLine two"));
+        assert!(!vtt.contains("{\\an8}"));
+    }
+
+    #[test]
+    fn decodes_utf16le_and_windows_1252_subtitles() {
+        let sample = "1\n00:00:01,000 --> 00:00:02,000\nHello\n";
+        let mut utf16 = vec![0xFFu8, 0xFEu8];
+        for unit in sample.encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        let decoded = decode_text_bytes(utf16);
+        assert_eq!(decoded, sample);
+
+        let win1252 = vec![b'H', b'i', b' ', 0x93, b'o', b'k', 0x94, b'\n'];
+        assert_eq!(decode_text_bytes(win1252), "Hi \u{201C}ok\u{201D}\n");
+    }
+
+    #[tokio::test]
+    async fn subtitle_proxy_appends_vtt_extension_and_retries_without_forbidden_headers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut req_buf = [0u8; 2048];
+                    let n = stream.read(&mut req_buf).await.unwrap_or(0);
+                    let req_str = String::from_utf8_lossy(&req_buf[..n]).to_ascii_lowercase();
+                    if req_str.contains("origin:") || req_str.contains("referer:") {
+                        let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nforbidden";
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    } else {
+                        let body = "1\n00:00:01,000 --> 00:00:03,000\nEnglish SRT OK\n";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    }
+                    let _ = stream.flush().await;
+                    let _ = stream.shutdown().await;
+                }
+            }
+        });
+
+        let proxy = StreamProxyServer::start().await.expect("proxy starts");
+        proxy.set_allow_loopback_upstream(true);
+
+        let mut hdrs = HashMap::new();
+        hdrs.insert("Referer".to_string(), "https://flixcloud.cc/".to_string());
+        hdrs.insert("Origin".to_string(), "https://flixcloud.cc".to_string());
+
+        let sub_url = proxy.register_subtitle(
+            format!("http://{addr}/subs/en-no-ext"),
+            hdrs,
+            SubtitleFormat::VTT,
+        );
+        assert!(sub_url.contains(".vtt?t="), "expected .vtt suffix in {sub_url}");
+
+        let resp = reqwest::Client::new().get(&sub_url).send().await.unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            resp.headers().get("content-type").and_then(|v| v.to_str().ok()),
+            Some("text/vtt; charset=utf-8")
+        );
+        let text = resp.text().await.unwrap();
+        assert!(text.starts_with("WEBVTT\n\n"));
+        assert!(text.contains("00:00:01.000 --> 00:00:03.000\nEnglish SRT OK"));
+
+        let _ = server.await;
     }
 }
