@@ -149,6 +149,8 @@ pub fn run() {
             commands::register_proxy_stream,
             commands::register_proxy_subtitle,
             commands::register_inline_subtitle,
+            commands::fetch_subtitle_vtt,
+            commands::convert_inline_subtitle_vtt,
             commands::mpv_load,
             commands::mpv_set_viewport,
             commands::mpv_set_paused,

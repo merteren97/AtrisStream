@@ -143,6 +143,7 @@ version = "0.1.0"
 dependencies = [
  "atris-core",
  "axum",
+ "flate2",
  "futures-util",
  "reqwest 0.12.28",
  "serde",
@@ -191,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "atris-stream-desktop"
-version = "0.2.22"
+version = "0.2.24"
 dependencies = [
  "atris-core",
  "atris-proxy",

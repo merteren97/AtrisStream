@@ -1278,6 +1278,14 @@ export const mockApi = {
   }),
   registerProxyStream: async (url: string): Promise<string> => url,
   registerProxySubtitle: async (url: string): Promise<string> => url,
+  fetchSubtitleVtt: async (url: string): Promise<string> => {
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(`Subtitle fetch failed (${res.status})`);
+    }
+    return res.text();
+  },
+  convertInlineSubtitleVtt: async (content: string): Promise<string> => content,
   searchExternalSubtitles: async (): Promise<SubtitleTrack[]> => [],
   registerInlineSubtitle: async (
     content: string,

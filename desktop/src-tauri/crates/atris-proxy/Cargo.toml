@@ -6,7 +6,8 @@ edition = "2021"
 [dependencies]
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "gzip", "brotli"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "gzip", "brotli", "deflate"] }
+flate2 = "1"
 uuid = { version = "1", features = ["v4"] }
 url = "2"
 serde = { version = "1", features = ["derive"] }

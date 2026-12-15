@@ -1045,49 +1045,11 @@ pub async fn extract_streams(
         &encrypted_m,
     )?;
 
-    let mut subtitles = Vec::new();
-    if let Some(subs_arr) = obj
-        .get("subtitles")
-        .or_else(|| w_obj.get("subtitles"))
-        .and_then(|v| v.as_array())
-    {
-        for sub in subs_arr {
-            let Some(sub_url) = sub
-                .get("url")
-                .or_else(|| sub.get("file"))
-                .and_then(|v| v.as_str())
-            else {
-                continue;
-            };
-            let lang = sub
-                .get("lang")
-                .or_else(|| sub.get("language"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("en")
-                .to_string();
-            let label = sub
-                .get("label")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&lang)
-                .to_string();
-            let lower = sub_url.to_ascii_lowercase();
-            let format = if lower.contains(".srt") {
-                SubtitleFormat::SRT
-            } else if lower.contains(".ass") {
-                SubtitleFormat::ASS
-            } else {
-                SubtitleFormat::VTT
-            };
-            subtitles.push(SubtitleTrack {
-                url: sub_url.to_string(),
-                language: lang,
-                label,
-                format,
-                headers: headers.clone(),
-                is_external: false,
-            });
-        }
-    }
+    let subtitles = parse_flixcloud_subtitles(
+        obj.get("subtitles")
+            .or_else(|| w_obj.get("subtitles"))
+            .and_then(|v| v.as_array()),
+    );
 
     if let Some(key) = playlist_xor_key {
         headers.insert(
@@ -1107,6 +1069,103 @@ pub async fn extract_streams(
         }],
         subtitles,
     })
+}
+
+fn resolve_flixcloud_subtitle_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return Some(trimmed.to_string());
+    }
+    if trimmed.starts_with("//") {
+        return Some(format!("https:{trimmed}"));
+    }
+    let path = if trimmed.starts_with('/') {
+        trimmed.to_string()
+    } else {
+        format!("/{trimmed}")
+    };
+    Some(format!("{FLIXCLOUD_BASE}{path}"))
+}
+
+fn detect_flixcloud_subtitle_format(sub: &Value, resolved_url: &str) -> SubtitleFormat {
+    for key in ["format", "type", "ext"] {
+        if let Some(raw) = sub.get(key).and_then(|v| v.as_str()) {
+            match raw.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+                "srt" | "subrip" => return SubtitleFormat::SRT,
+                "ass" | "ssa" => return SubtitleFormat::ASS,
+                "vtt" | "webvtt" => return SubtitleFormat::VTT,
+                _ => {}
+            }
+        }
+    }
+    let clean_path = resolved_url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(resolved_url)
+        .to_ascii_lowercase();
+    if clean_path.ends_with(".srt") || resolved_url.to_ascii_lowercase().contains(".srt") {
+        SubtitleFormat::SRT
+    } else if clean_path.ends_with(".ass")
+        || clean_path.ends_with(".ssa")
+        || resolved_url.to_ascii_lowercase().contains(".ass")
+        || resolved_url.to_ascii_lowercase().contains(".ssa")
+    {
+        SubtitleFormat::ASS
+    } else {
+        SubtitleFormat::VTT
+    }
+}
+
+pub fn parse_flixcloud_subtitles(arr: Option<&Vec<Value>>) -> Vec<SubtitleTrack> {
+    let Some(subs_arr) = arr else {
+        return Vec::new();
+    };
+    let mut sub_headers = HashMap::new();
+    sub_headers.insert("Referer".to_string(), format!("{FLIXCLOUD_BASE}/"));
+
+    let mut subtitles = Vec::new();
+    for sub in subs_arr {
+        let Some(raw_url) = sub
+            .get("url")
+            .or_else(|| sub.get("file"))
+            .or_else(|| sub.get("src"))
+            .and_then(|v| v.as_str())
+        else {
+            continue;
+        };
+        let Some(sub_url) = resolve_flixcloud_subtitle_url(raw_url) else {
+            continue;
+        };
+        let lang = sub
+            .get("lang")
+            .or_else(|| sub.get("language"))
+            .or_else(|| sub.get("srclang"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("en")
+            .to_string();
+        let label = sub
+            .get("label")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&lang)
+            .to_string();
+        let format = detect_flixcloud_subtitle_format(sub, &sub_url);
+        subtitles.push(SubtitleTrack {
+            url: sub_url,
+            language: lang,
+            label,
+            format,
+            headers: sub_headers.clone(),
+            is_external: false,
+        });
+    }
+    subtitles
 }
 
 #[cfg(test)]
@@ -1372,5 +1431,37 @@ mod tests {
                 .unwrap();
         assert_eq!(url, "https://fetch.flixcloud.cc/_v7/abc/master.m3u8");
         assert_eq!(key_opt, Some(xor_key));
+    }
+
+    #[test]
+    fn parses_flixcloud_subtitles_with_src_format_and_relative_urls() {
+        let items = vec![
+            serde_json::json!({
+                "src": "/subs/english-track?token=abc",
+                "language": "en",
+                "label": "English",
+                "format": "srt"
+            }),
+            serde_json::json!({
+                "file": "//cdn.example.com/sub/en.srt?v=1",
+                "lang": "eng",
+                "label": "English (Alt)"
+            }),
+            serde_json::json!({
+                "url": "https://cdn.example.com/sub/style.ssa",
+                "lang": "en",
+                "type": "ass"
+            }),
+        ];
+        let tracks = parse_flixcloud_subtitles(Some(&items));
+        assert_eq!(tracks.len(), 3);
+        assert_eq!(tracks[0].url, "https://flixcloud.cc/subs/english-track?token=abc");
+        assert_eq!(tracks[0].format, SubtitleFormat::SRT);
+        assert_eq!(tracks[0].headers.get("Referer").map(String::as_str), Some("https://flixcloud.cc/"));
+        assert!(!tracks[0].headers.contains_key("Origin"));
+
+        assert_eq!(tracks[1].url, "https://cdn.example.com/sub/en.srt?v=1");
+        assert_eq!(tracks[1].format, SubtitleFormat::SRT);
+        assert_eq!(tracks[2].format, SubtitleFormat::ASS);
     }
 }

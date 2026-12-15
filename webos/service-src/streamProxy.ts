@@ -176,28 +176,126 @@ export function rewriteM3u8Manifest(
   return out.join("\n");
 }
 
+function pad2(n: string): string {
+  return n.length < 2 ? `0${n}` : n;
+}
+
+function padMs(ms: string): string {
+  const digits = ms.replace(/\D/g, "");
+  if (!digits) return "000";
+  if (digits.length === 1) return `${digits}00`;
+  if (digits.length === 2) return `${digits}0`;
+  return digits.slice(0, 3);
+}
+
+function normalizeVttTimestampToken(token: string): string | null {
+  const trimmed = token.trim();
+  if (!trimmed) return null;
+  const fourPart = /^(\d{1,2}):(\d{1,2}):(\d{1,2}):(\d{1,3})$/.exec(trimmed);
+  if (fourPart) {
+    return `${pad2(fourPart[1])}:${pad2(fourPart[2])}:${pad2(fourPart[3])}.${padMs(fourPart[4])}`;
+  }
+  const normalized = trimmed.replace(",", ".");
+  const dotIdx = normalized.indexOf(".");
+  const hms = dotIdx >= 0 ? normalized.slice(0, dotIdx) : normalized;
+  const msRaw = dotIdx >= 0 ? normalized.slice(dotIdx + 1) : "000";
+  const parts = hms.split(":");
+  let hh: string;
+  let mm: string;
+  let ss: string;
+  if (parts.length === 2) {
+    hh = "00";
+    mm = parts[0].trim();
+    ss = parts[1].trim();
+  } else if (parts.length === 3) {
+    hh = parts[0].trim();
+    mm = parts[1].trim();
+    ss = parts[2].trim();
+  } else {
+    return null;
+  }
+  if (!/^\d+$/.test(hh) || !/^\d+$/.test(mm) || !/^\d+$/.test(ss)) {
+    return null;
+  }
+  if (dotIdx >= 0 && !/^\d+$/.test(msRaw.trim())) {
+    return null;
+  }
+  return `${pad2(hh)}:${pad2(mm)}:${pad2(ss)}.${padMs(msRaw)}`;
+}
+
+function convertTimestampLine(line: string): string {
+  const arrowIdx = line.indexOf("-->");
+  if (arrowIdx < 0) return line;
+  const left = line.slice(0, arrowIdx).trim();
+  const right = line.slice(arrowIdx + 3).trim();
+  const wsMatch = /\s/.exec(right);
+  const endTok = wsMatch ? right.slice(0, wsMatch.index) : right;
+  const rest = wsMatch ? right.slice(wsMatch.index).trim() : "";
+  const start = normalizeVttTimestampToken(left);
+  const end = normalizeVttTimestampToken(endTok);
+  if (start && end) {
+    return rest ? `${start} --> ${end} ${rest}` : `${start} --> ${end}`;
+  }
+  return line
+    .replace(/(\d),(\d)/g, "$1.$2")
+    .replace(/\s*-->\s*/g, " --> ");
+}
+
+function stripAssOverrides(line: string): string {
+  return line.replace(/\{\\[^}]*\}/g, "");
+}
+
+export function isHtmlOrNonSubtitlePayload(rawText: string, contentType?: string): boolean {
+  const ct = (contentType || "").toLowerCase();
+  if (ct.indexOf("text/html") >= 0 || ct.indexOf("application/xhtml+xml") >= 0) {
+    return true;
+  }
+  const head = (rawText || "").replace(/^\uFEFF/, "").trimStart().slice(0, 512).toLowerCase();
+  if (
+    /^(?:<!doctype\s+html\b|<html[\s>]|<head[\s>]|<body[\s>]|<script[\s>]|<title[\s>]|<meta[\s>]|<h1[\s>])/.test(
+      head
+    )
+  ) {
+    return true;
+  }
+  if (
+    (head.indexOf("<html") >= 0 || head.indexOf("<!doctype html") >= 0) &&
+    rawText.indexOf("-->") < 0 &&
+    rawText.indexOf("Dialogue:") < 0
+  ) {
+    return true;
+  }
+  if (
+    head.charAt(0) === "{" &&
+    rawText.indexOf("-->") < 0 &&
+    rawText.indexOf("Dialogue:") < 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function convertSubtitleToVtt(raw: string, format: SubtitleFormat): string {
-  const cleaned = (raw || "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").trim();
-  if (format === "VTT" && cleaned.indexOf("WEBVTT") === 0) {
-    return cleaned;
+  const cleaned = (raw || "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+  if (cleaned.indexOf("WEBVTT") === 0) {
+    const lines = cleaned.split("\n");
+    const out: string[] = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (line.indexOf("-->") >= 0) {
+        out.push(convertTimestampLine(line.trim()));
+      } else {
+        out.push(stripAssOverrides(line));
+      }
+    }
+    return `${out.join("\n")}\n`;
   }
-  if (format === "SRT") {
-    const blocks = cleaned
-      .split(/\n{2,}/)
-      .map((block) => {
-        const lines = block.split("\n");
-        if (lines.length >= 2 && /^\d+$/.test(lines[0].trim())) {
-          lines.shift();
-        }
-        if (lines.length > 0 && lines[0].indexOf("-->") >= 0) {
-          lines[0] = lines[0].replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
-        }
-        return lines.join("\n");
-      })
-      .filter(Boolean);
-    return `WEBVTT\n\n${blocks.join("\n\n")}\n`;
-  }
-  if (format === "ASS") {
+  const looksLikeAss =
+    format === "ASS" ||
+    cleaned.indexOf("[Script Info]") >= 0 ||
+    cleaned.indexOf("[Events]") >= 0 ||
+    cleaned.indexOf("Dialogue:") >= 0;
+  if (looksLikeAss) {
     const lines = cleaned.split("\n");
     const cues: string[] = [];
     for (let i = 0; i < lines.length; i += 1) {
@@ -220,7 +318,51 @@ export function convertSubtitleToVtt(raw: string, format: SubtitleFormat): strin
     }
     return `WEBVTT\n\n${cues.join("\n\n")}\n`;
   }
-  return `WEBVTT\n\n${cleaned}\n`;
+  if (format === "SRT" || cleaned.indexOf("-->") >= 0) {
+    const lines = cleaned.split("\n");
+    const out: string[] = ["WEBVTT", ""];
+    let inCue = false;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!trimmed) {
+        if (inCue) {
+          out.push("");
+          inCue = false;
+        }
+        continue;
+      }
+      if (
+        /^\d+$/.test(trimmed) &&
+        i + 1 < lines.length &&
+        lines[i + 1].indexOf("-->") >= 0
+      ) {
+        if (inCue) {
+          out.push("");
+          inCue = false;
+        }
+        continue;
+      }
+      if (line.indexOf("-->") >= 0) {
+        if (inCue && out[out.length - 1] !== "") {
+          out.push("");
+        }
+        out.push(convertTimestampLine(trimmed));
+        inCue = true;
+      } else {
+        const cleanLine = stripAssOverrides(line);
+        if (cleanLine.trim()) {
+          out.push(cleanLine);
+          inCue = true;
+        }
+      }
+    }
+    if (out[out.length - 1] !== "") {
+      out.push("");
+    }
+    return out.join("\n");
+  }
+  return `WEBVTT\n\n${stripAssOverrides(cleaned)}\n`;
 }
 
 function formatAssTime(ts: string): string {
@@ -311,7 +453,7 @@ export class LocalStreamProxy {
       const oldest = this.subtitleOrder.shift();
       if (oldest) this.subtitles.delete(oldest);
     }
-    return `${this.getBaseUrl()}/subtitle/${id}?token=${encodeURIComponent(this.token)}`;
+    return `${this.getBaseUrl()}/subtitle/${id}.vtt?token=${encodeURIComponent(this.token)}`;
   }
 
   registerInlineSubtitle(content: string, format: SubtitleFormat): string {
@@ -327,7 +469,7 @@ export class LocalStreamProxy {
       const oldest = this.subtitleOrder.shift();
       if (oldest) this.subtitles.delete(oldest);
     }
-    return `${this.getBaseUrl()}/subtitle/${id}?token=${encodeURIComponent(this.token)}`;
+    return `${this.getBaseUrl()}/subtitle/${id}.vtt?token=${encodeURIComponent(this.token)}`;
   }
 
   async stop(): Promise<void> {
@@ -395,7 +537,8 @@ export class LocalStreamProxy {
     }
 
     if (pathName.indexOf("/subtitle/") === 0) {
-      const id = pathName.slice("/subtitle/".length);
+      const rawId = pathName.slice("/subtitle/".length);
+      const id = rawId.slice(-4) === ".vtt" ? rawId.slice(0, -4) : rawId;
       const sub = this.subtitles.get(id);
       if (!sub) {
         res.writeHead(404);
@@ -404,11 +547,23 @@ export class LocalStreamProxy {
       }
       let rawText = sub.inlineContent || "";
       if (!rawText && sub.url) {
-        const fetched = await httpRequestRaw(sub.url, {
-          headers: sub.headers,
-          maxBytes: 2 * 1024 * 1024,
+        const fetched = await this.fetchSubtitleWithFallback(sub.url, sub.headers || {});
+        if (!fetched.ok) {
+          res.writeHead(502, {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Cache-Control": "no-store",
+          });
+          res.end(fetched.isHtml ? "Upstream returned HTML instead of subtitle" : "Subtitle fetch failed");
+          return;
+        }
+        rawText = fetched.text;
+      } else if (rawText && isHtmlOrNonSubtitlePayload(rawText)) {
+        res.writeHead(502, {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "no-store",
         });
-        rawText = fetched.buffer.toString("utf8");
+        res.end("Upstream returned HTML instead of subtitle");
+        return;
       }
       const vtt = convertSubtitleToVtt(rawText, sub.format);
       res.writeHead(200, {
@@ -557,6 +712,40 @@ export class LocalStreamProxy {
     }
     req.on("close", () => opened.stream.destroy());
     opened.stream.pipe(res);
+  }
+
+  private async fetchSubtitleWithFallback(
+    url: string,
+    headers: Record<string, string>
+  ): Promise<{ ok: boolean; isHtml: boolean; text: string }> {
+    const attempt = async (
+      reqHeaders: Record<string, string>
+    ): Promise<{ ok: boolean; isHtml: boolean; text: string }> => {
+      try {
+        const res = await httpRequestRaw(url, {
+          headers: reqHeaders,
+          maxBytes: 2 * 1024 * 1024,
+          timeoutMs: 20000,
+        });
+        const isOk = res.status >= 200 && res.status < 300;
+        const text = res.buffer.toString("utf8");
+        const isHtml = isHtmlOrNonSubtitlePayload(text, res.headers["content-type"]);
+        return { ok: isOk && !isHtml, isHtml, text };
+      } catch {
+        return { ok: false, isHtml: false, text: "" };
+      }
+    };
+
+    const primary = await attempt(headers);
+    if (primary.ok) {
+      return primary;
+    }
+
+    if (Object.keys(headers).length > 0) {
+      return attempt({});
+    }
+
+    return primary;
   }
 }
 

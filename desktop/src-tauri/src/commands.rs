@@ -923,6 +923,28 @@ pub async fn register_inline_subtitle(
     Ok(state.proxy.register_inline_subtitle(content, format))
 }
 
+#[tauri::command]
+pub async fn fetch_subtitle_vtt(
+    state: State<'_, AppState>,
+    url: String,
+    headers: Option<HashMap<String, String>>,
+    format: SubtitleFormat,
+) -> Result<String, String> {
+    state.proxy.ensure_alive().await?;
+    state
+        .proxy
+        .fetch_subtitle_vtt(&url, &headers.unwrap_or_default(), format)
+        .await
+}
+
+#[tauri::command]
+pub async fn convert_inline_subtitle_vtt(
+    content: String,
+    format: SubtitleFormat,
+) -> Result<String, String> {
+    atris_proxy::StreamProxyServer::convert_inline_subtitle_vtt(&content, format)
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn mpv_load(
