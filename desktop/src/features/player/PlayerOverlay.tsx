@@ -115,6 +115,46 @@ function detectSubtitleFormat(fileName: string): SubtitleFormat {
   return "VTT";
 }
 
+function scoreSubtitleTrackForAutoSelect(track: PlayerSubtitleTrack): number {
+  const combined = `${track.label || ""} ${track.language || ""}`.toLowerCase();
+  let score = 0;
+  // Prefer full dialogue tracks over signs/songs, episode title, or forced tracks
+  if (
+    /\b(signs?\s*&?\s*songs?|signs?|songs?|forced|episode\s*name|titles?)\b/.test(
+      combined
+    )
+  ) {
+    score -= 100;
+  }
+  if (/\b(full|dialogue|dialog|complete|main)\b/.test(combined)) {
+    score += 30;
+  }
+  if (/\b(dubtitle|generated|sdh|cc)\b/.test(combined)) {
+    score -= 10;
+  }
+  return score;
+}
+
+function findBestAutoSubtitleIndex(
+  tracks: PlayerSubtitleTrack[],
+  preferredLang: string,
+  excludeUrls?: Set<string>
+): number {
+  let bestIdx = -1;
+  let bestScore = -Infinity;
+  for (let i = 0; i < tracks.length; i++) {
+    const tr = tracks[i];
+    if (excludeUrls?.has(tr.url)) continue;
+    if (!matchesSubtitleLang(tr.language, tr.label, preferredLang)) continue;
+    const score = scoreSubtitleTrackForAutoSelect(tr);
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
 function formatSubDelay(secs: number): string {
   if (Math.abs(secs) < 0.05) return "0.0s";
   return `${secs > 0 ? "+" : ""}${secs.toFixed(1)}s`;
@@ -243,8 +283,12 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const proxySubCacheRef = useRef<Map<string, string>>(new Map());
   const vttTextCacheRef = useRef<Map<string, string>>(new Map());
   const inlineSubVttRef = useRef<Map<string, string>>(new Map());
+  const failedAutoSubUrlsRef = useRef<Set<string>>(new Set());
   const selectedSubUrlRef = useRef<string | null>(null);
   const subRecoveryTriedRef = useRef<string>("");
+  const exitingRef = useRef(false);
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
   const gestureFeedbackTimerRef = useRef<number | null>(null);
   const suppressNextTapRef = useRef(false);
   const touchGestureRef = useRef<{
@@ -484,6 +528,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     setFallbackTrackBlobUrl(null);
     vttTextCacheRef.current.clear();
     inlineSubVttRef.current.clear();
+    failedAutoSubUrlsRef.current.clear();
     setSubFetchError(null);
     subRecoveryTriedRef.current = "";
     setForceHlsJs(false);
@@ -505,8 +550,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       setSelectedSubIdx(null);
       return;
     }
-    const idx = allSubtitles.findIndex((s) =>
-      matchesSubtitleLang(s.language, s.label, prefs.preferredSubtitleLang)
+    const idx = findBestAutoSubtitleIndex(
+      allSubtitles,
+      prefs.preferredSubtitleLang,
+      failedAutoSubUrlsRef.current
     );
     if (idx >= 0) setSelectedSubIdx(idx);
   }, [allSubtitles, prefs.preferredSubtitleLang]);
@@ -598,8 +645,46 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     return () => document.removeEventListener("visibilitychange", onHide);
   }, [persistProgress]);
 
+  const stopWebViewVideo = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    try {
+      video.pause();
+      video.muted = true;
+      video.removeAttribute("src");
+      video.srcObject = null;
+      video.load();
+    } catch {
+      // ignore teardown errors on detached video elements
+    }
+  }, []);
+
+  // Ensure iOS AVPlayer / WebView video is torn down on unmount even if exiting before first frame
+  useEffect(() => {
+    exitingRef.current = false;
+    return () => {
+      exitingRef.current = true;
+      stopWebViewVideo();
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+    };
+  }, [stopWebViewVideo]);
+
   // Save & stop on exit
   const handleExit = useCallback(async () => {
+    if (exitingRef.current) return;
+    exitingRef.current = true;
+    // Immediately stop media synchronously before any async cleanup so iOS AVPlayer cannot start in background
+    stopWebViewVideo();
+    if (hlsRef.current) {
+      hlsRef.current.destroy();
+      hlsRef.current = null;
+    }
+    if (useLibmpv) {
+      void api.mpvStop().catch(() => {});
+    }
     await persistProgress(false);
     queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
     queryClient.invalidateQueries({ queryKey: ["watchlist"] });
@@ -609,13 +694,6 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     queryClient.invalidateQueries({
       queryKey: ["latestProgress", session.sourceId, session.mediaId],
     });
-    if (useLibmpv) {
-      await api.mpvStop().catch(() => {});
-    }
-    if (hlsRef.current) {
-      hlsRef.current.destroy();
-      hlsRef.current = null;
-    }
     if (!mobileOS && document.fullscreenElement) {
       await document.exitFullscreen().catch(() => {});
     }
@@ -633,6 +711,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     queryClient,
     session.mediaId,
     session.sourceId,
+    stopWebViewVideo,
     useLibmpv,
   ]);
 
@@ -792,22 +871,40 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             const vttText = await api.fetchSubtitleVtt(
               subUrl,
               selectedSubTrack.headers,
-              selectedSubTrack.format
+              selectedSubTrack.format,
+              activeStream.headers
             );
-            if (cancelled) return;
+            if (cancelled || exitingRef.current) return;
             vttTextCacheRef.current.set(vttCacheKey, vttText);
             setActiveVttText(vttText);
             setActiveProxySubUrl(null);
             setSubFetchError(null);
             return;
           } catch (err) {
-            if (cancelled) return;
+            if (cancelled || exitingRef.current) return;
             if (attempt < maxAttempts) {
               await new Promise((resolve) => setTimeout(resolve, 350 * attempt));
-              if (cancelled) return;
+              if (cancelled || exitingRef.current) return;
             } else {
               setActiveVttText(null);
               setActiveProxySubUrl(null);
+              // When auto-selected track fails (e.g. dead mirror), automatically try next matching-language track
+              if (
+                !userSelectedSubRef.current &&
+                prefs.preferredSubtitleLang &&
+                prefs.preferredSubtitleLang !== "off"
+              ) {
+                failedAutoSubUrlsRef.current.add(subUrl);
+                const nextIdx = findBestAutoSubtitleIndex(
+                  allSubtitlesRef.current,
+                  prefs.preferredSubtitleLang,
+                  failedAutoSubUrlsRef.current
+                );
+                if (nextIdx >= 0 && nextIdx !== selectedSubIdxRef.current) {
+                  setSelectedSubIdx(nextIdx);
+                  return;
+                }
+              }
               setSubFetchError(
                 err instanceof Error ? err.message : String(err)
               );
@@ -862,7 +959,14 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     return () => {
       cancelled = true;
     };
-  }, [useLibmpv, activeStream, selectedSubTrack, proxyEpoch, subRetryEpoch]);
+  }, [
+    useLibmpv,
+    activeStream,
+    selectedSubTrack,
+    proxyEpoch,
+    subRetryEpoch,
+    prefs.preferredSubtitleLang,
+  ]);
 
   // Same-origin blob: URL for iOS native fullscreen <track> (avoids cross-origin block on <video>)
   useEffect(() => {
@@ -981,7 +1085,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               activeStream.format
             )
           : activeStream.url;
-        if (cancelled) return;
+        if (cancelled || exitingRef.current) return;
 
         await api.mpvLoad({
           url: mpvStreamUrl,
@@ -991,10 +1095,12 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           subtitleAppearance: subtitleAppearanceRef.current,
           topInsetLogical: isFullscreenRef.current ? 0 : 36,
         });
-        if (!cancelled) {
-          mpvLoadedRef.current = true;
-          setMpvReadyEpoch((e) => e + 1);
+        if (cancelled || exitingRef.current) {
+          void api.mpvStop().catch(() => {});
+          return;
         }
+        mpvLoadedRef.current = true;
+        setMpvReadyEpoch((e) => e + 1);
       } catch (err) {
         if (!cancelled) {
           console.warn("libmpv load failed, falling back to WebView player:", err);
@@ -1068,10 +1174,13 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
   // Engine B: WebView HLS.js / Native HLS initialization
   useEffect(() => {
-    if (useLibmpv || !activeStream || !videoRef.current) return;
+    if (useLibmpv || !activeStream || !videoRef.current || exitingRef.current) {
+      return;
+    }
     let cancelled = false;
     let cleanupNativeListenersRef: (() => void) | null = null;
     const video = videoRef.current;
+    video.muted = mutedRef.current;
     const override = resumeOverrideRef.current;
     resumeOverrideRef.current = null;
     const targetResumeMs = override ? override.posMs : session.resumePositionMs;
@@ -1091,7 +1200,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           activeStream.headers,
           activeStream.format
         );
-        if (cancelled) return;
+        if (cancelled || exitingRef.current) return;
         setReconnectingProxy(false);
 
         if (hlsRef.current) {
@@ -1108,10 +1217,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           Boolean(video.canPlayType("application/vnd.apple.mpegurl"));
 
         const attemptVideoPlay = () => {
+          if (cancelled || exitingRef.current) return;
           const playPromise = video.play();
           if (playPromise && typeof playPromise.catch === "function") {
             playPromise.catch((err: unknown) => {
-              if (cancelled) return;
+              if (cancelled || exitingRef.current) return;
               const name = err instanceof DOMException ? err.name : "";
               if (name === "NotAllowedError") {
                 setPaused(true);
@@ -1332,7 +1442,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           }
 
           const applySeekAndPlay = () => {
-            if (cancelled) return;
+            if (cancelled || exitingRef.current) return;
             discoverNativeTracks();
             if (targetResumeMs > 0) {
               try {
@@ -1382,6 +1492,15 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
+      }
+      try {
+        video.pause();
+        video.muted = true;
+        video.removeAttribute("src");
+        video.srcObject = null;
+        video.load();
+      } catch {
+        // ignore teardown errors
       }
     };
   }, [

@@ -332,6 +332,17 @@ impl StreamProxyServer {
         headers: &HashMap<String, String>,
         format: SubtitleFormat,
     ) -> Result<String, String> {
+        self.fetch_subtitle_vtt_with_fallback(url, headers, None, format)
+            .await
+    }
+
+    pub async fn fetch_subtitle_vtt_with_fallback(
+        &self,
+        url: &str,
+        headers: &HashMap<String, String>,
+        fallback_headers: Option<&HashMap<String, String>>,
+        format: SubtitleFormat,
+    ) -> Result<String, String> {
         if let Ok(parsed) = Url::parse(url) {
             if parsed.scheme() == "http"
                 && matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"))
@@ -362,6 +373,7 @@ impl StreamProxyServer {
                         &self.state,
                         &entry.url,
                         &entry.headers,
+                        fallback_headers,
                         &entry.format,
                     )
                     .await
@@ -376,7 +388,7 @@ impl StreamProxyServer {
         )
         .map_err(|(_, msg)| msg)?;
 
-        fetch_and_convert_subtitle_upstream(&self.state, url, headers, &format)
+        fetch_and_convert_subtitle_upstream(&self.state, url, headers, fallback_headers, &format)
             .await
             .map_err(|(_, msg)| msg)
     }
@@ -457,6 +469,12 @@ fn build_upstream_headers(
         out.insert(
             reqwest::header::ACCEPT_LANGUAGE,
             reqwest::header::HeaderValue::from_static("en-US,en;q=0.9"),
+        );
+    }
+    if !out.contains_key(reqwest::header::ACCEPT) {
+        out.insert(
+            reqwest::header::ACCEPT,
+            reqwest::header::HeaderValue::from_static("*/*"),
         );
     }
     out
@@ -1066,9 +1084,14 @@ async fn try_fetch_and_convert_subtitle_once(
     };
 
     if !resp.status().is_success() {
+        let code = resp.status().as_u16();
+        let host = Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_else(|| "upstream".to_string());
         return Err((
-            StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
-            "Subtitle fetch failed".to_string(),
+            StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY),
+            format!("Subtitle fetch failed (HTTP {code} · {host})"),
         ));
     }
 
@@ -1106,32 +1129,90 @@ async fn try_fetch_and_convert_subtitle_once(
     Ok(vtt)
 }
 
+fn sanitize_public_headers(headers: &HashMap<String, String>) -> HashMap<String, String> {
+    headers
+        .iter()
+        .filter(|(k, v)| !k.to_ascii_lowercase().starts_with("x-atris-") && !v.trim().is_empty())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+fn find_header_ci<'a>(headers: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+fn build_subtitle_header_attempts(
+    primary: &HashMap<String, String>,
+    fallback: Option<&HashMap<String, String>>,
+) -> Vec<HashMap<String, String>> {
+    let mut attempts: Vec<HashMap<String, String>> = Vec::new();
+    let push_unique = |list: &mut Vec<HashMap<String, String>>, candidate: HashMap<String, String>| {
+        if !list.iter().any(|existing| existing == &candidate) {
+            list.push(candidate);
+        }
+    };
+
+    let clean_primary = sanitize_public_headers(primary);
+    push_unique(&mut attempts, clean_primary.clone());
+
+    let clean_fb = fallback.map(sanitize_public_headers).unwrap_or_default();
+    if !clean_fb.is_empty() {
+        let mut merged = clean_fb.clone();
+        for (k, v) in &clean_primary {
+            merged.insert(k.clone(), v.clone());
+        }
+        push_unique(&mut attempts, merged);
+        push_unique(&mut attempts, clean_fb.clone());
+    }
+
+    // Try headerless retry promptly when primary headers are rejected by third-party CDNs
+    push_unique(&mut attempts, HashMap::new());
+
+    if let Some(referer) = find_header_ci(&clean_fb, "referer")
+        .or_else(|| find_header_ci(&clean_primary, "referer"))
+    {
+        let mut ref_only = HashMap::new();
+        ref_only.insert("Referer".to_string(), referer.to_string());
+        push_unique(&mut attempts, ref_only);
+    }
+
+    attempts
+}
+
 async fn fetch_and_convert_subtitle_upstream(
     state: &ProxyState,
     url: &str,
     headers: &HashMap<String, String>,
+    fallback_headers: Option<&HashMap<String, String>>,
     format: &SubtitleFormat,
 ) -> Result<String, (StatusCode, String)> {
-    match try_fetch_and_convert_subtitle_once(state, url, headers, format).await {
-        Ok(vtt) => Ok(vtt),
-        Err((primary_status, primary_msg)) => {
-            if headers.is_empty() {
-                return Err((primary_status, primary_msg));
-            }
-            // Retry once without custom Origin/Referer headers when third-party subtitle CDNs reject them
-            match try_fetch_and_convert_subtitle_once(state, url, &HashMap::new(), format).await {
-                Ok(vtt) => Ok(vtt),
-                Err((fallback_status, fallback_msg)) => {
-                    if primary_status == StatusCode::GATEWAY_TIMEOUT
-                        && fallback_status == StatusCode::GATEWAY_TIMEOUT
-                    {
-                        Err((StatusCode::GATEWAY_TIMEOUT, fallback_msg))
-                    } else {
-                        Err((fallback_status, fallback_msg))
-                    }
+    let attempts = build_subtitle_header_attempts(headers, fallback_headers);
+    let mut primary_err: Option<(StatusCode, String)> = None;
+    let mut all_timeouts = true;
+
+    for candidate in &attempts {
+        match try_fetch_and_convert_subtitle_once(state, url, candidate, format).await {
+            Ok(vtt) => return Ok(vtt),
+            Err((status, msg)) => {
+                if status != StatusCode::GATEWAY_TIMEOUT {
+                    all_timeouts = false;
+                }
+                if primary_err.is_none() {
+                    primary_err = Some((status, msg));
                 }
             }
         }
+    }
+
+    let (status, msg) = primary_err
+        .unwrap_or_else(|| (StatusCode::BAD_GATEWAY, "Subtitle fetch failed".to_string()));
+    if all_timeouts {
+        Err((StatusCode::GATEWAY_TIMEOUT, msg))
+    } else {
+        Err((status, msg))
     }
 }
 
@@ -1237,8 +1318,14 @@ async fn handle_subtitle(
         ) {
             return cors_error_response(status, msg);
         }
-        match fetch_and_convert_subtitle_upstream(&state, &entry.url, &entry.headers, &entry.format)
-            .await
+        match fetch_and_convert_subtitle_upstream(
+            &state,
+            &entry.url,
+            &entry.headers,
+            None,
+            &entry.format,
+        )
+        .await
         {
             Ok(v) => v,
             Err((status, msg)) => return cors_error_response(status, msg),
@@ -2494,6 +2581,85 @@ mod tests {
                 .get("content-type")
                 .and_then(|v| v.to_str().ok()),
             Some("text/vtt; charset=utf-8")
+        );
+
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn fetch_subtitle_vtt_falls_back_to_stream_headers_and_preserves_primary_error() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // 1. First request (empty track headers) -> 403; second request (stream Referer) -> 200 SRT
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut req_buf = [0u8; 4096];
+                let n = stream.read(&mut req_buf).await.unwrap_or(0);
+                let req_text = String::from_utf8_lossy(&req_buf[..n]).to_ascii_lowercase();
+                let resp = if req_text.contains("referer: https://flixcloud.cc/") {
+                    let srt = "1\n00:00:01,000 --> 00:00:03,000\nRescued via stream Referer\n";
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        srt.len(),
+                        srt
+                    )
+                } else {
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden".to_string()
+                };
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.flush().await;
+            }
+            // 2. Primary returns 403, headerless fallback returns 404 -> primary 403 error must be preserved
+            for idx in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut req_buf = [0u8; 4096];
+                let _ = stream.read(&mut req_buf).await;
+                let resp = if idx == 0 {
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden"
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found"
+                };
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.flush().await;
+            }
+        });
+
+        let proxy = StreamProxyServer::start().await.expect("proxy starts");
+        proxy.set_allow_loopback_upstream(true);
+
+        let mut stream_hdrs = HashMap::new();
+        stream_hdrs.insert("Referer".to_string(), "https://flixcloud.cc/".to_string());
+        stream_hdrs.insert("Origin".to_string(), "https://flixcloud.cc".to_string());
+
+        let vtt = proxy
+            .fetch_subtitle_vtt_with_fallback(
+                &format!("http://{addr}/sub.srt"),
+                &HashMap::new(),
+                Some(&stream_hdrs),
+                SubtitleFormat::SRT,
+            )
+            .await
+            .expect("should succeed using fallback stream Referer");
+        assert!(vtt.contains("Rescued via stream Referer"));
+
+        let mut primary_hdrs = HashMap::new();
+        primary_hdrs.insert("Referer".to_string(), "https://flixcloud.cc/".to_string());
+        let err = proxy
+            .fetch_subtitle_vtt_with_fallback(
+                &format!("http://{addr}/dead.srt"),
+                &primary_hdrs,
+                None,
+                SubtitleFormat::SRT,
+            )
+            .await
+            .expect_err("should fail when both attempts fail");
+        assert!(
+            err.contains("HTTP 403") && err.contains("127.0.0.1"),
+            "expected preserved HTTP 403 + host in error, got: {err}"
         );
 
         let _ = server.await;

@@ -928,12 +928,20 @@ pub async fn fetch_subtitle_vtt(
     state: State<'_, AppState>,
     url: String,
     headers: Option<HashMap<String, String>>,
+    fallback_headers: Option<HashMap<String, String>>,
     format: SubtitleFormat,
 ) -> Result<String, String> {
-    state.proxy.ensure_alive().await?;
+    if url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:") {
+        state.proxy.ensure_alive().await?;
+    }
     state
         .proxy
-        .fetch_subtitle_vtt(&url, &headers.unwrap_or_default(), format)
+        .fetch_subtitle_vtt_with_fallback(
+            &url,
+            &headers.unwrap_or_default(),
+            fallback_headers.as_ref(),
+            format,
+        )
         .await
 }
 

@@ -467,10 +467,16 @@ export const api = {
   fetchSubtitleVtt: (
     url: string,
     headers: Record<string, string>,
-    format: SubtitleFormat
+    format: SubtitleFormat,
+    fallbackHeaders?: Record<string, string> | null
   ) =>
     isTauriRuntime()
-      ? invoke<string>("fetch_subtitle_vtt", { url, headers, format })
+      ? invoke<string>("fetch_subtitle_vtt", {
+          url,
+          headers,
+          fallbackHeaders: fallbackHeaders ?? null,
+          format,
+        })
       : mockApi.fetchSubtitleVtt(url),
   convertInlineSubtitleVtt: (content: string, format: SubtitleFormat) =>
     isTauriRuntime()
