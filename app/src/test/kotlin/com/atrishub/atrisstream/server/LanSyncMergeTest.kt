@@ -505,5 +505,8 @@ class LanSyncMergeTest {
         assertTrue(reencoded.contains("\"mediaType\":\"ANIME\""))
         assertTrue(reencoded.contains("\"primaryTitle\":\"Frieren: Beyond Journey's End\""))
         assertTrue(reencoded.contains("\"sourceTitle\":\"Frieren\""))
+
+        assertTrue("\"type\":" !in reencoded)
+        assertTrue("\"title\":" !in reencoded)
     }
 }

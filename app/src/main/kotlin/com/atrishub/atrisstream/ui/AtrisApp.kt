@@ -1,9 +1,6 @@
 package com.atrishub.atrisstream.ui
 
 import android.net.Uri
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -99,7 +96,6 @@ fun AtrisApp(
     val isPlayerRoute = currentRoute?.startsWith("player/") == true
     val isDetailsRoute = currentRoute?.startsWith("details/") == true
     val showNavRail = !isPlayerRoute && !isDetailsRoute
-    var isRailExpanded by remember { mutableStateOf(false) }
     val updateState by container.updateManager.state.collectAsState()
     val sourceRepositories by container.sourceManager.observeSourceRepositories().collectAsState(initial = emptyList())
     val allSources by container.sourceManager.observeSources().collectAsState(initial = emptyList())
@@ -406,25 +402,11 @@ fun AtrisApp(
             }
         }
 
-        AnimatedVisibility(
-            visible = showNavRail && isRailExpanded,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.48f))
-            )
-        }
-
         if (showNavRail) {
             TvNavigationRail(
                 currentRoute = currentRoute,
                 sourceUpdateCount = sourceUpdateCount,
                 categoryOrder = effectiveCategoryOrder,
-                onExpandedChange = { isRailExpanded = it },
                 onNavigate = { route ->
                     if (currentRoute != route) {
                         val keepState = !container.isLowRamDevice
