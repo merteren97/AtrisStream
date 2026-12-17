@@ -8,6 +8,7 @@ import com.atrishub.atrisstream.core.database.entity.MediaSourceLinkEntity
 import com.atrishub.atrisstream.core.database.entity.WatchProgressEntity
 import com.atrishub.atrisstream.core.database.entity.WatchlistEntity
 import com.atrishub.atrisstream.core.database.mapper.decodeCachedReleasedPairs
+import com.atrishub.atrisstream.core.database.mapper.decodeExternalIds
 import com.atrishub.atrisstream.core.database.mapper.encodeCachedReleasedPairs
 import com.atrishub.atrisstream.core.database.mapper.encodeExternalIds
 import com.atrishub.atrisstream.core.database.mapper.toEntity
@@ -467,6 +468,53 @@ class AtrisRepository(
         watchlistDao.delete(sourceId, mediaId)
     }
 
+    /**
+     * Non-destructively updates airing schedule fields (`nextAiringAt`, `nextAiringEpisode`)
+     * and backfills missing `externalIds` without overwriting existing tracking or metadata.
+     */
+    suspend fun updateWatchlistNextAiring(
+        sourceId: String,
+        mediaId: String,
+        nextAiringAt: Long?,
+        nextAiringEpisode: Int?,
+        externalIds: ExternalIds? = null,
+        nowMs: Long = System.currentTimeMillis(),
+        clearPastAiring: Boolean = false
+    ): Boolean {
+        val keyId = WatchlistEntity.buildKeyId(sourceId, mediaId)
+        val existing = watchlistDao.getByKey(keyId) ?: return false
+
+        val existingExt = decodeExternalIds(existing.externalIdsJson)
+        val mergedExt = fillMissingExternalIds(existingExt, externalIds)
+        val mergedExtJson = mergedExt?.let(::encodeExternalIds)
+
+        val resolvedAiringAt: Long?
+        val resolvedAiringEp: Int?
+        if (nextAiringAt != null) {
+            resolvedAiringAt = nextAiringAt
+            resolvedAiringEp = nextAiringEpisode ?: existing.nextAiringEpisode
+        } else if (clearPastAiring && existing.nextAiringAt != null && existing.nextAiringAt <= nowMs) {
+            resolvedAiringAt = null
+            resolvedAiringEp = null
+        } else {
+            resolvedAiringAt = existing.nextAiringAt
+            resolvedAiringEp = existing.nextAiringEpisode
+        }
+
+        val changed = resolvedAiringAt != existing.nextAiringAt ||
+            resolvedAiringEp != existing.nextAiringEpisode ||
+            mergedExtJson != existing.externalIdsJson
+        if (!changed) return false
+
+        watchlistDao.updateNextAiringAndExternalIds(
+            keyId = keyId,
+            nextAiringAt = resolvedAiringAt,
+            nextAiringEpisode = resolvedAiringEp,
+            externalIdsJson = mergedExtJson
+        )
+        return true
+    }
+
     // --- Canonical Media & Source Switching ---
 
     suspend fun getAllCanonicalMedia(): List<CanonicalMedia> =
@@ -605,6 +653,18 @@ class AtrisRepository(
             newMediaId = newMediaId,
             preservedEpisodeCount = mergedProgress.size,
             watchlistUpdated = watchlistUpdated
+        )
+    }
+
+    private fun fillMissingExternalIds(existing: ExternalIds?, incoming: ExternalIds?): ExternalIds? {
+        if (existing == null) return incoming
+        if (incoming == null) return existing
+        return ExternalIds(
+            anilistId = existing.anilistId ?: incoming.anilistId,
+            malId = existing.malId ?: incoming.malId,
+            tmdbId = existing.tmdbId ?: incoming.tmdbId,
+            imdbId = existing.imdbId ?: incoming.imdbId,
+            livechartId = existing.livechartId ?: incoming.livechartId
         )
     }
 

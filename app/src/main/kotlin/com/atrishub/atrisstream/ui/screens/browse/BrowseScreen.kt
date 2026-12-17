@@ -24,9 +24,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.atrishub.atrisstream.R
@@ -46,6 +52,27 @@ fun BrowseScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val gridState = rememberLazyGridState()
+    val seasonalGridState = rememberLazyGridState()
+    val scheduleGridState = rememberLazyGridState()
+
+    var selectedDetailItemId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingRestoreScheduleFocusId by remember { mutableStateOf<String?>(null) }
+    var pendingRestoreDiscoverKey by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (selectedDetailItemId == null) {
+            when (state.activeTab) {
+                BrowseTab.DISCOVER -> pendingRestoreDiscoverKey = state.lastFocusedDiscoverKey
+                BrowseTab.SEASONAL, BrowseTab.SCHEDULE -> pendingRestoreScheduleFocusId = state.lastFocusedScheduleItemId
+            }
+        }
+    }
+
+    val selectedDetailItem = remember(selectedDetailItemId, state.seasonalItems, state.scheduleItems) {
+        val id = selectedDetailItemId ?: return@remember null
+        state.seasonalItems.firstOrNull { it.id == id }
+            ?: state.scheduleItems.firstOrNull { it.id == id }
+    }
 
     val titleRes = when (state.mediaType) {
         MediaType.MOVIE -> R.string.browse_movies_title
@@ -144,9 +171,16 @@ fun BrowseScreen(
                     error = state.seasonalError,
                     addingItemId = state.addingScheduleItemId,
                     onSelectSeason = { season, year -> viewModel.selectSeason(season, year) },
-                    onAddWatchlist = { viewModel.addScheduleItemToWatchlist(it) },
-                    onOpenLinked = onOpenDetails,
-                    onRetry = { viewModel.retry() }
+                    onOpenDetail = { item ->
+                        viewModel.setLastFocusedScheduleItem(item.id)
+                        selectedDetailItemId = item.id
+                    },
+                    onToggleWatchlist = { viewModel.toggleScheduleWatchlist(it) },
+                    onRetry = { viewModel.retry() },
+                    gridState = seasonalGridState,
+                    pendingRestoreFocusId = pendingRestoreScheduleFocusId,
+                    onFocusRestored = { pendingRestoreScheduleFocusId = null },
+                    onItemFocused = { viewModel.setLastFocusedScheduleItem(it) }
                 )
             }
             state.mediaType == MediaType.ANIME && state.activeTab == BrowseTab.SCHEDULE -> {
@@ -159,9 +193,16 @@ fun BrowseScreen(
                     addingItemId = state.addingScheduleItemId,
                     onSelectDay = { viewModel.selectDayOfWeek(it) },
                     onToggleOnlyWatchlist = { viewModel.toggleOnlyWatchlistSchedule() },
-                    onAddWatchlist = { viewModel.addScheduleItemToWatchlist(it) },
-                    onOpenLinked = onOpenDetails,
-                    onRetry = { viewModel.retry() }
+                    onOpenDetail = { item ->
+                        viewModel.setLastFocusedScheduleItem(item.id)
+                        selectedDetailItemId = item.id
+                    },
+                    onToggleWatchlist = { viewModel.toggleScheduleWatchlist(it) },
+                    onRetry = { viewModel.retry() },
+                    gridState = scheduleGridState,
+                    pendingRestoreFocusId = pendingRestoreScheduleFocusId,
+                    onFocusRestored = { pendingRestoreScheduleFocusId = null },
+                    onItemFocused = { viewModel.setLastFocusedScheduleItem(it) }
                 )
             }
             state.providers.isEmpty() && !state.isLoading -> {
@@ -206,9 +247,27 @@ fun BrowseScreen(
                         key = { "${it.sourceId}_${it.type.name}_${it.id}" },
                         contentType = { "media_card" }
                     ) { card ->
+                        val cardKey = "${card.sourceId}_${card.type.name}_${card.id}"
+                        val focusRequester = remember { FocusRequester() }
+                        LaunchedEffect(pendingRestoreDiscoverKey) {
+                            if (pendingRestoreDiscoverKey == cardKey) {
+                                runCatching { focusRequester.requestFocus() }
+                                pendingRestoreDiscoverKey = null
+                            }
+                        }
                         TvPosterCard(
                             item = card,
-                            onClick = { onOpenDetails(card.sourceId, card.id, card.type) }
+                            onClick = {
+                                viewModel.setLastFocusedDiscoverKey(cardKey)
+                                onOpenDetails(card.sourceId, card.id, card.type)
+                            },
+                            modifier = Modifier
+                                .focusRequester(focusRequester)
+                                .onFocusChanged {
+                                    if (it.isFocused) {
+                                        viewModel.setLastFocusedDiscoverKey(cardKey)
+                                    }
+                                }
                         )
                     }
 
@@ -234,5 +293,23 @@ fun BrowseScreen(
                 }
             }
         }
+    }
+
+    selectedDetailItem?.let { detailItem ->
+        ScheduleAnimeDetailDialog(
+            item = detailItem,
+            isTogglingWatchlist = state.addingScheduleItemId == detailItem.id,
+            onToggleWatchlist = { viewModel.toggleScheduleWatchlist(detailItem) },
+            onOpenLinked = { sourceId, mediaId, type ->
+                viewModel.setLastFocusedScheduleItem(detailItem.id)
+                selectedDetailItemId = null
+                onOpenDetails(sourceId, mediaId, type)
+            },
+            onDismiss = {
+                val restoreId = detailItem.id
+                selectedDetailItemId = null
+                pendingRestoreScheduleFocusId = restoreId
+            }
+        )
     }
 }

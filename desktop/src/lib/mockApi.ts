@@ -1,3 +1,4 @@
+import { scheduleLinks } from "./scheduleMatch";
 import type {
   AddScheduleAnimeResult,
   AnimeScheduleItem,
@@ -692,12 +693,10 @@ const baseScheduleItems: Omit<AnimeScheduleItem, "isInWatchlist" | "linkedSource
 ];
 
 function hydrateScheduleItems(): AnimeScheduleItem[] {
-  return baseScheduleItems.map((item) => {
-    const matchedWl = mockWatchlist.find(
-      (w) =>
-        (item.externalIds.anilistId && w.externalIds?.anilistId === item.externalIds.anilistId) ||
-        w.title.toLowerCase().includes(item.title.toLowerCase().slice(0, 10))
-    );
+  const entries = baseScheduleItems.map(item => ({ ...item, isInWatchlist: false }));
+  const links = scheduleLinks(mockWatchlist, entries);
+  return entries.map((item) => {
+    const matchedWl = Array.from(links).find(([, entry]) => entry === item)?.[0];
     return {
       ...item,
       isInWatchlist: Boolean(matchedWl),

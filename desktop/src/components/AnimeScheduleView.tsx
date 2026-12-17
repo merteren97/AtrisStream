@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { ScheduleDetails } from "./ScheduleDetails";
+import { scheduleLinks } from "../lib/scheduleMatch";
+import { useCallback, useRef, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeftRight,
@@ -54,21 +56,31 @@ interface ToastState {
   };
 }
 
+let filters = {
+  ...getCurrentAnimeSeason(),
+  formatFilter: "ALL" as FormatFilter,
+  sortMode: "popularity" as SortMode,
+  selectedDay: getLocalWeekdayIndex(Date.now()),
+  watchlistOnly: false,
+};
+
 export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
   const { prefs, t } = usePreferences();
   const isMobile = useIsMobileLayout();
   const queryClient = useQueryClient();
   const openDetails = useAppStore((s) => s.openDetails);
 
-  const initialSeason = useMemo(() => getCurrentAnimeSeason(), []);
-  const [season, setSeason] = useState<AnimeSeason>(initialSeason.season);
-  const [year, setYear] = useState<number>(initialSeason.year);
-  const [formatFilter, setFormatFilter] = useState<FormatFilter>("ALL");
-  const [sortMode, setSortMode] = useState<SortMode>("popularity");
+  const [season, setSeason] = useState<AnimeSeason>(filters.season);
+  const [year, setYear] = useState<number>(filters.year);
+  const [formatFilter, setFormatFilter] = useState<FormatFilter>(filters.formatFilter);
+  const [sortMode, setSortMode] = useState<SortMode>(filters.sortMode);
 
   const todayWeekday = useMemo(() => getLocalWeekdayIndex(Date.now()), []);
-  const [selectedDay, setSelectedDay] = useState<number>(todayWeekday);
-  const [watchlistOnly, setWatchlistOnly] = useState<boolean>(false);
+  const [selectedDay, setSelectedDay] = useState<number>(filters.selectedDay);
+  const [watchlistOnly, setWatchlistOnly] = useState<boolean>(filters.watchlistOnly);
+  useEffect(() => {
+    filters = { season, year, formatFilter, sortMode, selectedDay, watchlistOnly };
+  }, [season, year, formatFilter, sortMode, selectedDay, watchlistOnly]);
 
   // Live minute ticker for countdown badges
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -107,7 +119,21 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
   });
 
   const activeQuery = mode === "seasonal" ? seasonalQuery : weeklyQuery;
-  const response = activeQuery.data;
+  const watchlist = useQuery({ queryKey: ["watchlist"], queryFn: api.getWatchlist });
+  const response = useMemo(() => {
+    const data = activeQuery.data;
+    if (!data || !watchlist.data) return data;
+    const saved = new Map(Array.from(scheduleLinks(watchlist.data, data.items), ([row, entry]) => [entry.id, row]));
+    return { ...data, items: data.items.map(item => {
+      const row = saved.get(item.id);
+      const linked = row && row.sourceId !== "schedule_pending";
+      return {
+        ...item, isInWatchlist: !!row,
+        linkedSourceId: linked ? row.sourceId : item.linkedSourceId,
+        linkedMediaId: linked ? row.mediaId : item.linkedMediaId,
+      };
+    }) };
+  }, [activeQuery.data, watchlist.data]);
 
   const refreshMutation = useMutation({
     mutationFn: () =>
@@ -135,6 +161,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
     },
     onSuccess: (res, vars) => {
       queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+      queryClient.invalidateQueries({ queryKey: ["watchlistSaved"] });
       queryClient.invalidateQueries({ queryKey: ["animeSeasonal"] });
       queryClient.invalidateQueries({ queryKey: ["animeWeekly"] });
 
@@ -186,6 +213,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
     onSuccess: (res, vars) => {
       setMatchSheet(null);
       queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+      queryClient.invalidateQueries({ queryKey: ["watchlistSaved"] });
       queryClient.invalidateQueries({ queryKey: ["animeSeasonal"] });
       queryClient.invalidateQueries({ queryKey: ["animeWeekly"] });
       const msg = t.schedule.matchedToast
@@ -296,20 +324,64 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
     addMutation.mutate({ item });
   };
 
+  const [selected, setSelected] = useState<string | null>(null);
+  const detail = response?.items.find(item => item.id === selected);
+  const afterClose = useRef<(() => void) | null>(null);
+  const close = useCallback(() => {
+    if (window.history.state?.scheduleDetail) window.history.back();
+    else setSelected(null);
+  }, []);
+  useEffect(() => {
+    const back = () => {
+      if (selected === null) return;
+      setSelected(null);
+      afterClose.current?.();
+      afterClose.current = null;
+    };
+    window.addEventListener("popstate", back);
+    return () => window.removeEventListener("popstate", back);
+  }, [selected]);
   const handleCardClick = (item: AnimeScheduleItem) => {
-    if (item.linkedSourceId && item.linkedMediaId) {
-      openDetails({
-        sourceId: item.linkedSourceId,
-        mediaId: item.linkedMediaId,
-        mediaType: "ANIME",
-      });
+    window.history.pushState({ scheduleDetail: true }, "");
+    setSelected(item.id);
+  };
+  const remove = useMutation({
+    mutationFn: api.toggleWatchlist,
+    onSuccess: async () => {
+      await Promise.all(["watchlist", "watchlistSaved", "animeSeasonal", "animeWeekly"]
+        .map(key => queryClient.invalidateQueries({ queryKey: [key] })));
+    },
+  });
+  const busy = addMutation.isPending || linkCandidateMutation.isPending || remove.isPending || watchlist.isFetching;
+  const toggle = (item: AnimeScheduleItem) => {
+    if (busy) return;
+    if (!item.isInWatchlist) {
+      handleCardAction(item);
       return;
     }
-    handleCardAction(item);
+    const links = scheduleLinks(watchlist.data ?? [], activeQuery.data?.items ?? []);
+    const row = Array.from(links).find(([, entry]) => entry.id === item.id)?.[0];
+    if (row) remove.mutate(row);
   };
 
   return (
     <div className="space-y-4">
+      {detail && (
+        <ScheduleDetails item={detail} season={mode === "seasonal" ? seasonLabel(season) + " " + year : ""}
+          now={nowMs} busy={busy} onClose={close}
+          onAction={() => {
+            close();
+            toggle(detail);
+          }}
+          onSource={detail.isInWatchlist ? () => {
+            afterClose.current = () => handleCardAction(detail);
+            close();
+          } : undefined}
+        />
+      )}
+      {(addMutation.isError || remove.isError || linkCandidateMutation.isError) && (
+        <p role="alert" className="text-sm text-red-300">{t.common.error}</p>
+      )}
       {/* Controls Bar */}
       {mode === "seasonal" ? (
         <div className="space-y-3">
@@ -547,8 +619,8 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
               return (
                 <div
                   key={item.id}
-                  onClick={() => handleCardClick(item)}
-                  className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-[#111318] transition-colors hover:border-white/[0.18]"
+
+                  className="group relative flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-[#111318] transition-colors hover:border-white/[0.18]"
                 >
                   <div className="flex gap-3 p-3">
                     {item.posterUrl ? (
@@ -579,7 +651,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                         </div>
 
                         <h3 className="line-clamp-2 text-sm font-bold leading-snug text-[#F8FAFC] group-hover:text-[var(--accent-ice)]">
-                          {item.title}
+                          <button className="text-left after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-[var(--accent-ice)]" onClick={() => handleCardClick(item)}>{item.title}</button>
                         </h3>
 
                         {item.studios.length > 0 && (
@@ -600,13 +672,14 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                   </div>
 
                   {/* Footer action */}
-                  <div className="mt-auto border-t border-white/[0.07] bg-[#0B0C10]/60 px-3 py-2">
+                  <div className="relative mt-auto border-t border-white/[0.07] bg-[#0B0C10]/60 px-3 py-2">
                     <button
                       type="button"
-                      disabled={addMutation.isPending || linkCandidateMutation.isPending}
+                      disabled={busy}
+                      title={item.isInWatchlist ? t.watchlist.remove : t.schedule.addToWatchlist}
                       onClick={(e) => {
                         e.stopPropagation();
-                        handleCardAction(item);
+                        toggle(item);
                       }}
                       className={`flex min-h-[38px] w-full items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold ${
                         item.isInWatchlist
@@ -654,8 +727,8 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
             return (
               <div
                 key={item.id}
-                onClick={() => handleCardClick(item)}
-                className="group flex cursor-pointer items-center gap-3 rounded-2xl border border-white/[0.08] bg-[#111318] p-3 transition-colors hover:border-white/[0.18]"
+
+                className="group relative flex cursor-pointer items-center gap-3 rounded-2xl border border-white/[0.08] bg-[#111318] p-3 transition-colors hover:border-white/[0.18]"
               >
                 {/* Poster */}
                 {item.posterUrl ? (
@@ -691,7 +764,7 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                   </div>
 
                   <h3 className="truncate text-sm font-bold text-[#F8FAFC] group-hover:text-[var(--accent-ice)]">
-                    {item.title}
+                    <button className="text-left after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-[var(--accent-ice)]" onClick={() => handleCardClick(item)}>{item.title}</button>
                   </h3>
 
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#8B95A7]">
@@ -710,12 +783,13 @@ export function AnimeScheduleView({ mode }: AnimeScheduleViewProps) {
                 {/* Right compact action */}
                 <button
                   type="button"
-                  disabled={addMutation.isPending || linkCandidateMutation.isPending}
+                  disabled={busy}
+                      title={item.isInWatchlist ? t.watchlist.remove : t.schedule.addToWatchlist}
                   onClick={(e) => {
                     e.stopPropagation();
-                    handleCardAction(item);
+                    toggle(item);
                   }}
-                  className={`flex min-h-[44px] shrink-0 items-center justify-center gap-1 px-3 text-xs font-semibold ${
+                  className={`relative flex min-h-[44px] shrink-0 items-center justify-center gap-1 px-3 text-xs font-semibold ${
                     item.isInWatchlist
                       ? "btn-obsidian-saved"
                       : "btn-obsidian-glass"

@@ -33,6 +33,7 @@ import com.atrishub.atrisstream.core.sourceengine.driver.JsonManifestProvider
 import com.atrishub.atrisstream.core.sourceengine.movy.MovyProvider
 import com.atrishub.atrisstream.core.sourceengine.reanime.ReAnimeProvider
 import com.atrishub.atrisstream.core.sourceengine.schedule.AnimeScheduleService
+import com.atrishub.atrisstream.core.sourceengine.schedule.ConservativeAnimeMatcher
 import com.atrishub.atrisstream.core.sourceengine.subtitles.ExternalSubtitleSearch
 import com.atrishub.atrisstream.core.sourceengine.schedule.TitleMatcher
 import kotlinx.coroutines.CancellationException
@@ -45,6 +46,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -354,22 +356,8 @@ class SourceManager(
         return response.copy(items = annotated)
     }
 
-    private fun matchesScheduleItem(wl: WatchlistItem, item: AnimeScheduleItem): Boolean {
-        if (wl.sourceId == PENDING_SCHEDULE_SOURCE_ID && wl.mediaId == item.id) return true
-        val wlExt = wl.externalIds
-        val itExt = item.externalIds
-        if (wlExt?.anilistId != null && itExt?.anilistId != null && wlExt.anilistId == itExt.anilistId) return true
-        if (wlExt?.malId != null && itExt?.malId != null && wlExt.malId == itExt.malId) return true
-        if (wlExt?.livechartId != null && itExt?.livechartId != null && wlExt.livechartId == itExt.livechartId) return true
-        if (itExt?.anilistId != null && wl.mediaId == itExt.anilistId.toString()) return true
-        val (score, _) = TitleMatcher.bestMatchScore(
-            referenceTitles = listOf(item.title) + item.altTitles,
-            referenceYear = item.year,
-            candidateTitle = wl.title,
-            candidateYear = wl.year
-        )
-        return score >= 0.88
-    }
+    private fun matchesScheduleItem(wl: WatchlistItem, item: AnimeScheduleItem): Boolean =
+        ConservativeAnimeMatcher.matches(wl, item)
 
     suspend fun addScheduleAnimeToWatchlist(
         item: AnimeScheduleItem,
@@ -408,7 +396,8 @@ class SourceManager(
             )
         }
 
-        val candidates = searchSourceSwitchCandidates(
+        // Slow providers must not hold up a schedule-only save.
+        suspend fun search(sourceId: String?) = searchSourceSwitchCandidates(
             currentSourceId = PENDING_SCHEDULE_SOURCE_ID,
             currentMediaId = item.id,
             mediaType = MediaType.ANIME,
@@ -416,23 +405,13 @@ class SourceManager(
             altTitles = item.altTitles,
             externalIds = item.externalIds,
             year = item.year,
-            targetSourceId = preferredSourceId
-        ).ifEmpty {
-            if (preferredSourceId != null) {
-                searchSourceSwitchCandidates(
-                    currentSourceId = PENDING_SCHEDULE_SOURCE_ID,
-                    currentMediaId = item.id,
-                    mediaType = MediaType.ANIME,
-                    title = item.title,
-                    altTitles = item.altTitles,
-                    externalIds = item.externalIds,
-                    year = item.year,
-                    targetSourceId = null
-                )
-            } else {
-                emptyList()
+            targetSourceId = sourceId
+        )
+        val candidates = withTimeoutOrNull(6_000L) {
+            search(preferredSourceId).ifEmpty {
+                if (preferredSourceId != null) search(null) else emptyList()
             }
-        }
+        }.orEmpty()
 
         val bestExact = candidates.firstOrNull { it.isExactMatch }
         if (bestExact != null) {
@@ -599,35 +578,62 @@ class SourceManager(
         }
         if (targets.isEmpty()) return@coroutineScope 0
 
-        val semaphore = Semaphore(3)
         val nowMs = System.currentTimeMillis()
+        val weeklyScheduleItems = if (targets.any { it.type == MediaType.ANIME }) {
+            runCatching { scheduleService.getWeeklySchedule(forceRefresh = false).items }
+                .getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
+        val semaphore = Semaphore(3)
         val results = targets.map { item ->
             async {
                 semaphore.withPermit {
                     runCatching {
-                        val provider = getProvider(item.sourceId) ?: return@withPermit false
-                        val progressList = repository.getAllProgressForMedia(item.sourceId, item.mediaId)
-                        val anchor = WatchlistTrackingPolicy.highestCompletedEpisode(progressList)
-                            ?: item.lastWatchedEpisode?.let { (item.lastWatchedSeason ?: 1) to it }
-                        val episodes = fetchRelevantEpisodesForWatchlist(
-                            provider = provider,
-                            mediaId = item.mediaId,
-                            mediaType = item.type,
-                            anchorSeason = anchor?.first,
-                            anchorEpisode = anchor?.second
-                        )
-                        val updated = WatchlistTrackingPolicy.evaluateWatchlistUpdate(
-                            item = item,
-                            releasedEpisodes = episodes,
-                            progressList = progressList,
-                            nowMs = nowMs
-                        )
-                        if (updated != item) {
-                            repository.upsertWatchlistItem(updated)
+                        val provider = getProvider(item.sourceId)
+                        var hasNewFound = false
+                        if (provider != null) {
+                            val progressList = repository.getAllProgressForMedia(item.sourceId, item.mediaId)
+                            val anchor = WatchlistTrackingPolicy.highestCompletedEpisode(progressList)
+                                ?: item.lastWatchedEpisode?.let { (item.lastWatchedSeason ?: 1) to it }
+                            val episodes = fetchRelevantEpisodesForWatchlist(
+                                provider = provider,
+                                mediaId = item.mediaId,
+                                mediaType = item.type,
+                                anchorSeason = anchor?.first,
+                                anchorEpisode = anchor?.second
+                            )
+                            val updated = WatchlistTrackingPolicy.evaluateWatchlistUpdate(
+                                item = item,
+                                releasedEpisodes = episodes,
+                                progressList = progressList,
+                                nowMs = nowMs
+                            )
+                            if (updated != item) {
+                                repository.upsertWatchlistItem(updated)
+                            }
+                            val pairs = WatchlistTrackingPolicy.normalizeReleasedEpisodes(episodes)
+                            repository.saveWatchlistCachedEpisodes(item.sourceId, item.mediaId, pairs)
+                            hasNewFound = updated.hasNewEpisode && !item.hasNewEpisode
                         }
-                        val pairs = WatchlistTrackingPolicy.normalizeReleasedEpisodes(episodes)
-                        repository.saveWatchlistCachedEpisodes(item.sourceId, item.mediaId, pairs)
-                        updated.hasNewEpisode && !item.hasNewEpisode
+
+                        if (item.type == MediaType.ANIME && (item.nextAiringAt ?: 0L) <= nowMs) {
+                            val resolved = scheduleService.resolveWatchlistNextAiring(item, weeklyScheduleItems)
+                            if (resolved != null) {
+                                repository.updateWatchlistNextAiring(
+                                    sourceId = item.sourceId,
+                                    mediaId = item.mediaId,
+                                    nextAiringAt = resolved.nextAiringAt,
+                                    nextAiringEpisode = resolved.nextAiringEpisode,
+                                    externalIds = resolved.externalIds,
+                                    nowMs = nowMs,
+                                    clearPastAiring = resolved.isConfirmedFinished
+                                )
+                            }
+                        }
+
+                        hasNewFound
                     }.getOrElse { err ->
                         if (err is CancellationException) throw err
                         false
@@ -637,6 +643,49 @@ class SourceManager(
         }.awaitAll()
 
         results.count { it }
+    }
+
+    /**
+     * Refreshes `nextAiringAt` and `nextAiringEpisode` for watchlist anime whose airing time
+     * is missing or already in the past, using conservative matching without overwriting
+     * episode progress or watchlist metadata.
+     */
+    suspend fun refreshWatchlistAiringSchedule(forceRefresh: Boolean = false): Int = coroutineScope {
+        val nowMs = System.currentTimeMillis()
+        val targets = repository.getAllWatchlistItems().filter { item ->
+            item.type == MediaType.ANIME && (item.nextAiringAt ?: 0L) <= nowMs
+        }
+        if (targets.isEmpty()) return@coroutineScope 0
+
+        val weeklyScheduleItems = runCatching {
+            scheduleService.getWeeklySchedule(forceRefresh = forceRefresh).items
+        }.getOrDefault(emptyList())
+
+        val semaphore = Semaphore(3)
+        val updatedCounts = targets.map { item ->
+            async {
+                semaphore.withPermit {
+                    runCatching {
+                        val resolved = scheduleService.resolveWatchlistNextAiring(item, weeklyScheduleItems)
+                            ?: return@withPermit false
+                        repository.updateWatchlistNextAiring(
+                            sourceId = item.sourceId,
+                            mediaId = item.mediaId,
+                            nextAiringAt = resolved.nextAiringAt,
+                            nextAiringEpisode = resolved.nextAiringEpisode,
+                            externalIds = resolved.externalIds,
+                            nowMs = nowMs,
+                            clearPastAiring = resolved.isConfirmedFinished
+                        )
+                    }.getOrElse { err ->
+                        if (err is CancellationException) throw err
+                        false
+                    }
+                }
+            }
+        }.awaitAll()
+
+        updatedCounts.count { it }
     }
 
     private suspend fun getSeasonEpisodesStrict(

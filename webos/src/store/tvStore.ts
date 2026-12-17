@@ -5,13 +5,27 @@ import { create } from "zustand";
 import { tvApi } from "../lib/lunaClient";
 import { applyAccentTheme } from "../lib/themes";
 import {
+  AnimeSeason,
   AppPreferences,
   DetailsTarget,
   InstalledSource,
+  MediaType,
   PlayerSession,
   SourceRepositoryView,
   TvRoute,
 } from "../types";
+
+export type AnimeTab = "discover" | "seasonal" | "schedule";
+
+export interface BrowseFilterState {
+  animeTab: AnimeTab;
+  season: AnimeSeason;
+  seasonYear: number;
+  sourceIdByType: Partial<Record<MediaType, string>>;
+  presetIdByType: Partial<Record<MediaType, string | null>>;
+  pageByType: Partial<Record<MediaType, number>>;
+  lastFocusedScheduleItemId: string | null;
+}
 
 let lastSources = "";
 function validateCatalog(sources: InstalledSource[]) {
@@ -32,6 +46,7 @@ interface TvState {
   preferences: AppPreferences;
   selectedHomeSourceId: string | null;
   searchInitialQuery: string | null;
+  browseState: BrowseFilterState;
   bootstrapped: boolean;
   connecting: boolean;
   refreshing: boolean;
@@ -46,6 +61,7 @@ interface TvState {
   openPlayer: (session: PlayerSession) => void;
   closePlayer: () => void;
   setSelectedHomeSourceId: (id: string | null) => void;
+  setBrowseState: (patch: Partial<BrowseFilterState>) => void;
   bootstrap: () => Promise<void>;
   refreshSourcesAndRepos: (syncRemote?: boolean) => Promise<void>;
   updatePreferences: (patch: Partial<AppPreferences>) => Promise<void>;
@@ -91,6 +107,15 @@ export const useTvStore = create<TvState>((set, get) => ({
   preferences: DEFAULT_PREFS,
   selectedHomeSourceId: null,
   searchInitialQuery: null,
+  browseState: {
+    animeTab: "discover",
+    season: "FALL",
+    seasonYear: new Date().getFullYear(),
+    sourceIdByType: {},
+    presetIdByType: {},
+    pageByType: {},
+    lastFocusedScheduleItemId: null,
+  },
   bootstrapped: false,
   connecting: false,
   refreshing: false,
@@ -137,6 +162,10 @@ export const useTvStore = create<TvState>((set, get) => ({
       set({ route: state.previousRoute || "home" });
       return true;
     }
+    if (state.route === "search" && state.searchInitialQuery) {
+      set({ route: state.previousRoute || "home", searchInitialQuery: null });
+      return true;
+    }
     if (state.route !== "home") {
       set({ route: "home" });
       return true;
@@ -151,6 +180,14 @@ export const useTvStore = create<TvState>((set, get) => ({
   closePlayer: () => set({ playerSession: null }),
 
   setSelectedHomeSourceId: (id) => set({ selectedHomeSourceId: id }),
+
+  setBrowseState: (patch) =>
+    set((state) => ({
+      browseState: {
+        ...state.browseState,
+        ...patch,
+      },
+    })),
 
   bootstrap: async () => {
     if (get().connecting || get().refreshing) return;

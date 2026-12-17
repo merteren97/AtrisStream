@@ -1,3 +1,4 @@
+import { createVideoSeek } from "../../../../shared/videoSeek";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -307,6 +308,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const manualOrientationLockUntilRef = useRef(0);
   const orientationSettleTimerRef = useRef<number | null>(null);
 
+  const videoSeek = useRef<ReturnType<typeof createVideoSeek> | null>(null);
   const latestPosRef = useRef(session.resumePositionMs);
   const latestDurRef = useRef(durationMs);
   latestDurRef.current = durationMs;
@@ -626,6 +628,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     [queryClient, session]
   );
 
+  const saveSeekProgress = useRef(persistProgress);
+  saveSeekProgress.current = persistProgress;
+
   // Periodic 25s progress save
   useEffect(() => {
     const interval = window.setInterval(() => {
@@ -638,6 +643,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   useEffect(() => {
     const onHide = () => {
       if (document.visibilityState === "hidden") {
+        if (videoSeek.current?.holding) {
+          videoSeek.current.cancelResume();
+          setPaused(true);
+        }
         void persistProgress(false);
       }
     };
@@ -646,6 +655,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   }, [persistProgress]);
 
   const stopWebViewVideo = useCallback(() => {
+    videoSeek.current?.dispose();
+    videoSeek.current = null;
     const video = videoRef.current;
     if (!video) return;
     try {
@@ -1180,6 +1191,13 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     let cancelled = false;
     let cleanupNativeListenersRef: (() => void) | null = null;
     const video = videoRef.current;
+    const seeks = createVideoSeek(video, seconds => {
+      if (cancelled || exitingRef.current) return;
+      latestPosRef.current = Math.round(seconds * 1000);
+      setPaused(video.paused);
+      void saveSeekProgress.current(false);
+    }, iosRuntime);
+    videoSeek.current = seeks;
     video.muted = mutedRef.current;
     const override = resumeOverrideRef.current;
     resumeOverrideRef.current = null;
@@ -1488,6 +1506,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
     return () => {
       cancelled = true;
+      seeks.dispose();
+      videoSeek.current = null;
       cleanupNativeListenersRef?.();
       if (hlsRef.current) {
         hlsRef.current.destroy();
@@ -1639,7 +1659,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         void persistProgress(false);
       }
     } else if (videoRef.current) {
-      if (videoRef.current.paused) {
+      if (videoSeek.current?.holding) {
+        videoSeek.current.cancelResume();
+        setPaused(true);
+      } else if (videoRef.current.paused) {
         videoRef.current.play().catch(() => {});
       } else {
         videoRef.current.pause();
@@ -1648,15 +1671,16 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   }, [paused, persistProgress, useLibmpv]);
 
   const seekTo = useCallback(
-    (ms: number) => {
-      const clamped = Math.max(0, Math.min(durationMs || ms, ms));
-      latestPosRef.current = clamped;
-      if (useLibmpv) {
-        setPositionMs(clamped);
-        api.mpvSeek(clamped).catch(() => {});
-      } else if (videoRef.current) {
-        videoRef.current.currentTime = clamped / 1000;
+    (ms: number, relative = false) => {
+      if (!useLibmpv) {
+        videoSeek.current?.seek(ms / 1000, relative);
+        return;
       }
+      const target = relative ? latestPosRef.current + ms : ms;
+      const clamped = Math.max(0, Math.min(durationMs || target, target));
+      latestPosRef.current = clamped;
+      setPositionMs(clamped);
+      api.mpvSeek(clamped).catch(() => {});
       void persistProgress(false);
     },
     [durationMs, persistProgress, useLibmpv]
@@ -1875,11 +1899,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     });
     safeSetHandler("seekbackward", (details) => {
       const offsetMs = (details.seekOffset ?? 10) * 1000;
-      seekToRef.current(latestPosRef.current - offsetMs);
+      seekToRef.current(-offsetMs, true);
     });
     safeSetHandler("seekforward", (details) => {
       const offsetMs = (details.seekOffset ?? 10) * 1000;
-      seekToRef.current(latestPosRef.current + offsetMs);
+      seekToRef.current(offsetMs, true);
     });
     safeSetHandler("seekto", (details) => {
       if (details.seekTime != null) {
@@ -1928,11 +1952,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           break;
         case "ArrowLeft":
           e.preventDefault();
-          seekToRef.current(latestPosRef.current - 10_000);
+          seekToRef.current(-10_000, true);
           break;
         case "ArrowRight":
           e.preventDefault();
-          seekToRef.current(latestPosRef.current + 10_000);
+          seekToRef.current(10_000, true);
           break;
         case "ArrowUp":
           e.preventDefault();
@@ -2090,10 +2114,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         }
         lastTapRef.current = { time: 0, zone: "center" };
         if (zone === "left") {
-          seekTo(latestPosRef.current - 10_000);
+          seekTo(-10_000, true);
           triggerSeekFeedback("back");
         } else {
-          seekTo(latestPosRef.current + 10_000);
+          seekTo(10_000, true);
           triggerSeekFeedback("forward");
         }
         return;
@@ -2307,6 +2331,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           }
           onPlay={() => setPaused(false)}
           onPause={() => {
+            if (videoSeek.current?.holding || !videoRef.current?.paused) return;
             setPaused(true);
             void persistProgress(false);
           }}
@@ -2314,7 +2339,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           onPlaying={() => setBuffering(false)}
           onCanPlay={() => setBuffering(false)}
           onTimeUpdate={() => {
-            if (videoRef.current) {
+            if (videoRef.current && !videoSeek.current?.pending && !videoRef.current.seeking) {
               latestPosRef.current = Math.floor(
                 videoRef.current.currentTime * 1000
               );
@@ -2685,7 +2710,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                   type="button"
                   aria-label={t.player.seekBackward10}
                   onClick={() => {
-                    seekTo(latestPosRef.current - 10_000);
+                    seekTo(-10_000, true);
                     triggerSeekFeedback("back");
                     bumpHud();
                   }}
@@ -2714,7 +2739,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                   type="button"
                   aria-label={t.player.seekForward10}
                   onClick={() => {
-                    seekTo(latestPosRef.current + 10_000);
+                    seekTo(10_000, true);
                     triggerSeekFeedback("forward");
                     bumpHud();
                   }}

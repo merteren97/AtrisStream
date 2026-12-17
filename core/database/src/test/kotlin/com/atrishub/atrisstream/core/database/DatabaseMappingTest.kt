@@ -1,9 +1,11 @@
 package com.atrishub.atrisstream.core.database
 
+import com.atrishub.atrisstream.core.database.entity.AnimeScheduleCacheEntity
 import com.atrishub.atrisstream.core.database.entity.WatchProgressEntity
 import com.atrishub.atrisstream.core.database.entity.WatchlistEntity
 import com.atrishub.atrisstream.core.database.mapper.toEntity
 import com.atrishub.atrisstream.core.database.mapper.toModel
+import com.atrishub.atrisstream.core.model.ExternalIds
 import com.atrishub.atrisstream.core.model.InstalledSource
 import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.core.model.SourceDriverType
@@ -100,5 +102,41 @@ class DatabaseMappingTest {
         val entity = item.toEntity()
         assertEquals("movy-sx:dune-2", entity.keyId)
         assertEquals(item, entity.toModel())
+    }
+
+    @Test
+    fun `watchlist item preserves airing metadata and externalIds through entity round-trip`() {
+        val item = WatchlistItem(
+            mediaId = "one-piece",
+            sourceId = "reanime",
+            type = MediaType.ANIME,
+            title = "One Piece",
+            posterUrl = "https://cdn.example.com/op.jpg",
+            year = 1999,
+            rating = 8.8,
+            addedAt = 1_700_000_000L,
+            externalIds = ExternalIds(anilistId = 21L, malId = 21L, livechartId = 321L),
+            nextAiringAt = 1_760_000_000_000L,
+            nextAiringEpisode = 1125
+        )
+
+        val entity = item.toEntity()
+        assertEquals(1_760_000_000_000L, entity.nextAiringAt)
+        assertEquals(1125, entity.nextAiringEpisode)
+        assertEquals(item, entity.toModel())
+    }
+
+    @Test
+    fun `anime schedule cache entity stores provider and expiry`() {
+        val cache = AnimeScheduleCacheEntity(
+            cacheKey = "weekly_schedule",
+            payloadJson = "{}",
+            provider = "livechart",
+            fetchedAt = 1_000L,
+            expiresAt = 2_000L
+        )
+        assertEquals("weekly_schedule", cache.cacheKey)
+        assertEquals("livechart", cache.provider)
+        assertEquals(2_000L, cache.expiresAt)
     }
 }

@@ -221,7 +221,8 @@ fun AtrisApp(
                         factory = BrowseViewModel.Factory(
                             MediaType.MOVIE,
                             container.sourceManager,
-                            container.preferencesRepository
+                            container.preferencesRepository,
+                            container.repository
                         )
                     )
                     BrowseScreen(
@@ -238,7 +239,8 @@ fun AtrisApp(
                         factory = BrowseViewModel.Factory(
                             MediaType.TV,
                             container.sourceManager,
-                            container.preferencesRepository
+                            container.preferencesRepository,
+                            container.repository
                         )
                     )
                     BrowseScreen(
@@ -255,7 +257,8 @@ fun AtrisApp(
                         factory = BrowseViewModel.Factory(
                             MediaType.ANIME,
                             container.sourceManager,
-                            container.preferencesRepository
+                            container.preferencesRepository,
+                            container.repository
                         )
                     )
                     BrowseScreen(

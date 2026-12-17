@@ -36,6 +36,12 @@ class WatchlistViewModel(
     private val _refreshState = MutableStateFlow(WatchlistRefreshUiState())
     val refreshState: StateFlow<WatchlistRefreshUiState> = _refreshState.asStateFlow()
 
+    init {
+        viewModelScope.launch {
+            sourceManager.refreshWatchlistAiringSchedule()
+        }
+    }
+
     fun refreshNewEpisodes() {
         if (_refreshState.value.isRefreshing) return
         _refreshState.value = _refreshState.value.copy(isRefreshing = true)

@@ -648,6 +648,191 @@ button {
   overflow-y: auto;
 }
 
+/* Seasonal / Schedule Card Quick Watchlist Toggle & Detail Modal */
+.tv-card-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.tv-card-watchlist-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background-color: rgba(11, 15, 27, 0.84);
+  color: var(--tv-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.tv-card-watchlist-btn.active {
+  border-color: var(--accent);
+  background-color: var(--accent-soft, rgba(34, 211, 238, 0.22));
+  color: var(--accent);
+}
+
+.tv-card-watchlist-btn[data-tv-focusable="true"].tv-focused,
+.tv-card-watchlist-btn[data-tv-focusable="true"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tv-seasonal-modal {
+  max-width: 840px;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.tv-seasonal-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.tv-seasonal-modal-title {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--tv-text);
+}
+
+.tv-seasonal-modal-subtitle {
+  margin-top: 4px;
+  font-size: 14px;
+  color: var(--tv-text-muted);
+}
+
+.tv-seasonal-close-btn {
+  flex-shrink: 0;
+}
+
+.tv-seasonal-modal-body {
+  display: flex;
+  gap: 22px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.tv-seasonal-modal-poster {
+  width: 196px;
+  flex-shrink: 0;
+  aspect-ratio: 2 / 3;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--tv-border);
+  background-color: #0b0f1b;
+}
+
+.tv-seasonal-modal-poster img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.tv-seasonal-modal-poster-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tv-text-dim);
+}
+
+.tv-seasonal-modal-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tv-seasonal-meta-row,
+.tv-seasonal-genres {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tv-seasonal-airing-box {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--tv-border-strong);
+  background-color: rgba(255, 255, 255, 0.04);
+}
+
+.tv-seasonal-airing-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tv-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.tv-seasonal-airing-value {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--tv-text);
+  margin-top: 2px;
+}
+
+.tv-seasonal-airing-countdown {
+  color: var(--accent);
+}
+
+.tv-seasonal-detail-line {
+  font-size: 14px;
+  color: var(--tv-text);
+}
+
+.tv-seasonal-detail-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tv-text-muted);
+}
+
+.tv-seasonal-synopsis-wrap {
+  min-height: 0;
+}
+
+.tv-seasonal-synopsis {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--tv-text-muted);
+  max-height: 180px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.tv-seasonal-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.tv-btn-watchlist-remove {
+  border-color: rgba(244, 63, 94, 0.45);
+  color: #fda4af;
+}
+
 /* Keep the focus ring, avoid promoting every poster to a scaled layer. */
 .tv-card[data-tv-focusable="true"].tv-focused,
 .tv-card[data-tv-focusable="true"]:focus-visible {

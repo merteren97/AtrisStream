@@ -265,6 +265,7 @@ export interface WatchlistItem {
   lastWatchedEpisode?: number | null;
   hasNewEpisode?: boolean;
   unwatchedAheadCount?: number;
+  externalIds?: ExternalIds | null;
   nextAiringAt?: number | null;
   nextAiringEpisode?: number | null;
 }

@@ -439,9 +439,14 @@ export class ServiceStorage {
   }
 
   toggleWatchlist(item: WatchlistItem): boolean {
-    const idx = this.state.watchlist.findIndex(
+    let idx = this.state.watchlist.findIndex(
       (w) => w.sourceId === item.sourceId && w.mediaId === item.mediaId
     );
+    if (idx < 0 && item.sourceId === "anilist" && item.externalIds?.anilistId) {
+      idx = this.state.watchlist.findIndex(
+        (w) => w.type === "ANIME" && w.externalIds?.anilistId === item.externalIds?.anilistId
+      );
+    }
     if (idx >= 0) {
       this.state.watchlist.splice(idx, 1);
       this.flush();
