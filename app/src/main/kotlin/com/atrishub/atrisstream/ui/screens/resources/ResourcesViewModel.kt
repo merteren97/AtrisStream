@@ -61,11 +61,11 @@ class ResourcesViewModel(
     val uiState: StateFlow<ResourcesUiState> = _uiState.asStateFlow()
 
     fun toggleLanServer() {
-        if (lanPasteServer.isRunning.value) {
-            lanPasteServer.stop()
-        } else {
-            lanPasteServer.start()
-        }
+        lanPasteServer.setEnabled(!lanPasteServer.isRunning.value)
+    }
+
+    fun setLanSetupVisible(visible: Boolean) {
+        lanPasteServer.setupVisible = visible
     }
 
     fun regenerateLanPin() {

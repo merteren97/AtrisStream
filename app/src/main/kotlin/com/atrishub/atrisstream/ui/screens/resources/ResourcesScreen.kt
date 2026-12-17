@@ -35,6 +35,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -437,6 +438,10 @@ fun ResourcesScreen(viewModel: ResourcesViewModel) {
 
             ResourceTab.LAN_SYNC -> {
                 item(key = "lan_server") {
+                    DisposableEffect(viewModel) {
+                        viewModel.setLanSetupVisible(true)
+                        onDispose { viewModel.setLanSetupVisible(false) }
+                    }
                     LanPasteCard(
                         isRunning = isLanRunning,
                         serverUrl = lanUrl,

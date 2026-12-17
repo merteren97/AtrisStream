@@ -21,6 +21,7 @@ import com.atrishub.atrisstream.update.ApkPackageInspector
 import com.atrishub.atrisstream.update.AppUpdateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +31,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -49,13 +52,15 @@ import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+// Desktop treats type/title as aliases, even when null. Omit unused aliases.
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class SyncCanonicalMediaWire(
     val canonicalId: String,
     val mediaType: MediaType? = null,
-    val type: MediaType? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val type: MediaType? = null,
     val primaryTitle: String? = null,
-    val title: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val title: String? = null,
     val altTitles: List<String> = emptyList(),
     val anilistId: Long? = null,
     val malId: Long? = null,
@@ -112,15 +117,16 @@ data class SyncCanonicalMediaWire(
     }
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class SyncMediaSourceLinkWire(
     val sourceId: String,
     val mediaId: String,
     val canonicalId: String,
     val mediaType: MediaType? = null,
-    val type: MediaType? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val type: MediaType? = null,
     val sourceTitle: String? = null,
-    val title: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val title: String? = null,
     val matchKind: String = "title",
     val episodeOffset: Int = 0,
     val linkedAt: Long = 0L
@@ -568,42 +574,85 @@ class LanPasteServer(
     private val _pairingPin = MutableStateFlow<String?>(null)
     val pairingPin: StateFlow<String?> = _pairingPin.asStateFlow()
 
-    fun start() {
-        if (_isRunning.value) return
-        _pairingPin.value = generatePin()
-        acceptJob = scope.launch {
+    @Volatile
+    var setupVisible = false
+
+    fun startIfEnabled() {
+        if (prefs?.getBoolean(KEY_ENABLED, true) != false) start()
+    }
+
+    fun setEnabled(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_ENABLED, enabled)?.apply()
+        if (enabled) start() else stop()
+    }
+
+    private fun bindListener(): ServerSocket {
+        if (port != DEFAULT_PORT) return ServerSocket(port)
+        // Desktop stores the paired endpoint. Reuse a fallback port across app launches.
+        val preferred = prefs?.getInt(KEY_PORT, DEFAULT_PORT) ?: DEFAULT_PORT
+        for (candidate in listOf(preferred, DEFAULT_PORT).distinct()) {
             try {
-                val socket = try {
-                    ServerSocket(port)
-                } catch (e: BindException) {
-                    if (port == DEFAULT_PORT) ServerSocket(0) else throw e
-                }
-                serverSocket = socket
-                val boundPort = socket.localPort
+                val socket = ServerSocket(candidate)
+                if (candidate != preferred) prefs?.edit()?.putInt(KEY_PORT, candidate)?.apply()
+                return socket
+            } catch (_: BindException) {
+                // Another app may already own this port.
+            }
+        }
+        return ServerSocket(0).also { prefs?.edit()?.putInt(KEY_PORT, it.localPort)?.apply() }
+    }
+
+    @Synchronized
+    fun start() {
+        if (acceptJob != null) return
+        _pairingPin.value = generatePin()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val owner = coroutineContext[Job]
+            try {
                 val ip = getLocalIpAddress() ?: "127.0.0.1"
-                _serverUrl.value = "http://$ip:$boundPort"
-                _isRunning.value = true
-                _lastStatusMessage.value = null
-                nsdAdvertiser?.register(boundPort)
+                val socket = synchronized(this@LanPasteServer) {
+                    if (acceptJob !== owner) return@launch
+                    val bound = bindListener()
+                    serverSocket = bound
+                    _serverUrl.value = "http://$ip:${bound.localPort}"
+                    _isRunning.value = true
+                    _lastStatusMessage.value = null
+                    nsdAdvertiser?.register(bound.localPort)
+                    bound
+                }
 
                 while (isActive && !socket.isClosed) {
                     val client = runCatching { socket.accept() }.getOrNull() ?: break
                     runCatching { client.soTimeout = 30_000 }
-                    launch { handleClient(client) }
+                    launch {
+                        try {
+                            handleClient(client)
+                        } catch (_: java.io.IOException) {
+                            // A disconnected peer must not stop the listener.
+                        }
+                    }.invokeOnCompletion { runCatching { client.close() } }
                 }
             } catch (e: Exception) {
-                _lastStatusMessage.value = "Server error: ${e.message}"
+                synchronized(this@LanPasteServer) {
+                    if (acceptJob === owner) _lastStatusMessage.value = "Server error: ${e.message}"
+                }
             } finally {
-                nsdAdvertiser?.unregister()
-                _isRunning.value = false
-                _serverUrl.value = null
-                _pairingPin.value = null
+                synchronized(this@LanPasteServer) {
+                    if (acceptJob === owner) clearListener()
+                }
             }
         }
+        acceptJob = job
+        job.start()
     }
 
+    @Synchronized
     fun stop() {
         acceptJob?.cancel()
+        clearListener()
+    }
+
+    private fun clearListener() {
         acceptJob = null
         nsdAdvertiser?.unregister()
         runCatching { serverSocket?.close() }
@@ -676,6 +725,13 @@ class LanPasteServer(
                     String(buffer, 0, totalRead, StandardCharsets.UTF_8)
                 } else {
                     ""
+                }
+
+                // Automatic startup allows sync, but setup requires the LAN tab on TV.
+                if (method == "POST" && (path == "/add" || path == "/api/v1/pair") && !setupVisible) {
+                    writeJsonResponse(client, 403, "Forbidden",
+                        json.encodeToString(LanErrorResponse("Open the LAN sync tab on TV first")))
+                    return@withContext
                 }
 
                 when {
@@ -1553,6 +1609,8 @@ class LanPasteServer(
         private const val MAX_BACKUP_BYTES = 16 * 1024 * 1024
         private const val MAX_APK_BYTES = 200L * 1024 * 1024
         private const val MAX_HEADER_LINE_BYTES = 8 * 1024
+        private const val KEY_PORT = "listener_port"
+        private const val KEY_ENABLED = "enabled"
         private const val PREFS_NAME = "atris_lan_sync"
         private const val KEY_AUTHORIZED_TOKENS = "authorized_tokens"
     }

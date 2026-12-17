@@ -27,6 +27,16 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val pendingDeepLink = MutableStateFlow<TvDeepLinkTarget?>(null)
 
+    override fun onStart() {
+        super.onStart()
+        (application as AtrisApplication).container.lanPasteServer.startIfEnabled()
+    }
+
+    override fun onStop() {
+        (application as AtrisApplication).container.lanPasteServer.stop()
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val container = (application as AtrisApplication).container

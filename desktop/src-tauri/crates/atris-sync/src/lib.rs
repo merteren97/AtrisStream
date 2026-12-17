@@ -297,10 +297,19 @@ pub async fn sync_with_device(
         });
     }
 
-    let remote_payload: SyncPayload = resp
-        .json()
+    let body = resp
+        .bytes()
         .await
         .map_err(|e| format!("Invalid sync payload from {}: {e}", device.name))?;
+    let remote_payload = parse_sync_payload(&body).map_err(|e| {
+        format!(
+            "Invalid sync payload from {} ({:?}, line {}, column {})",
+            device.name,
+            e.classify(),
+            e.line(),
+            e.column()
+        )
+    })?;
 
     let summary = storage
         .merge_sync_payload(&remote_payload)
@@ -456,6 +465,39 @@ pub async fn push_apk_update_to_tv(
     })
 }
 
+fn parse_sync_payload(bytes: &[u8]) -> Result<SyncPayload, serde_json::Error> {
+    let original = match serde_json::from_slice(bytes) {
+        Ok(payload) => return Ok(payload),
+        Err(err) if err.is_data() => err,
+        Err(err) => return Err(err),
+    };
+
+    // Older TVs emit unused aliases as null. Serde treats these as duplicate fields.
+    // Keep conflicting non-null values invalid, and never strip type/title from watch data.
+    let mut value: serde_json::Value = serde_json::from_slice(bytes)?;
+    let mut changed = false;
+    for (collection, title) in [
+        ("canonicalMedia", "primaryTitle"),
+        ("mediaSourceLinks", "sourceTitle"),
+    ] {
+        let Some(items) = value.get_mut(collection).and_then(|v| v.as_array_mut()) else {
+            continue;
+        };
+        for item in items.iter_mut().filter_map(|v| v.as_object_mut()) {
+            for (field, alias) in [("mediaType", "type"), (title, "title")] {
+                if item.contains_key(field) && item.get(alias).is_some_and(|v| v.is_null()) {
+                    item.remove(alias);
+                    changed = true;
+                }
+            }
+        }
+    }
+    if !changed {
+        return Err(original);
+    }
+    serde_json::from_value(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,5 +539,126 @@ mod tests {
             extended.signing_cert_sha256.as_deref(),
             Some("daa29c07470f2f45dd343c648604376301faf0f01d2265d9fc8d1b1c7b7de5d6")
         );
+    }
+
+    #[test]
+    fn sync_payload_parses_legacy_null_aliases_in_both_arrays_and_preserves_other_records() {
+        let json = r#"{
+            "sources": [
+                {
+                    "id": "src-1",
+                    "name": "Example Source",
+                    "version": "1.0.0",
+                    "driverType": "JS_PLUGIN",
+                    "isBuiltIn": false,
+                    "baseUrl": "https://example.com",
+                    "supportedTypes": ["ANIME"],
+                    "enabled": true,
+                    "repoUrl": null,
+                    "addedAt": 0
+                }
+            ],
+            "canonicalMedia": [
+                {
+                    "canonicalId": "canon-1",
+                    "mediaType": "ANIME",
+                    "type": null,
+                    "primaryTitle": "Frieren",
+                    "title": null,
+                    "altTitles": ["Sousou no Frieren"],
+                    "updatedAt": 1700000000
+                }
+            ],
+            "mediaSourceLinks": [
+                {
+                    "sourceId": "src-1",
+                    "mediaId": "m-1",
+                    "canonicalId": "canon-1",
+                    "mediaType": "ANIME",
+                    "type": null,
+                    "sourceTitle": "Frieren (Sub)",
+                    "title": null,
+                    "matchKind": "exact",
+                    "episodeOffset": 0,
+                    "linkedAt": 1700000001
+                }
+            ]
+        }"#;
+
+        let payload = parse_sync_payload(json.as_bytes())
+            .expect("legacy null type/title aliases alongside primary keys should parse");
+
+        assert_eq!(payload.sources.len(), 1);
+        assert_eq!(payload.sources[0].id, "src-1");
+
+        assert_eq!(payload.canonical_media.len(), 1);
+        assert_eq!(payload.canonical_media[0].canonical_id, "canon-1");
+        assert_eq!(
+            payload.canonical_media[0].media_type,
+            atris_core::MediaType::ANIME
+        );
+        assert_eq!(payload.canonical_media[0].primary_title, "Frieren");
+
+        assert_eq!(payload.media_source_links.len(), 1);
+        assert_eq!(payload.media_source_links[0].source_id, "src-1");
+        assert_eq!(
+            payload.media_source_links[0].media_type,
+            atris_core::MediaType::ANIME
+        );
+        assert_eq!(payload.media_source_links[0].source_title, "Frieren (Sub)");
+    }
+
+    #[test]
+    fn sync_payload_rejects_invalid_data_and_non_null_or_unpaired_aliases() {
+        let non_null_conflicting_alias = r#"{
+            "canonicalMedia": [
+                {
+                    "canonicalId": "canon-1",
+                    "mediaType": "ANIME",
+                    "type": "MOVIE",
+                    "primaryTitle": "Frieren"
+                }
+            ]
+        }"#;
+        assert!(parse_sync_payload(non_null_conflicting_alias.as_bytes()).is_err());
+
+        let null_type_without_media_type = r#"{
+            "canonicalMedia": [
+                {
+                    "canonicalId": "canon-1",
+                    "type": null,
+                    "primaryTitle": "Frieren"
+                }
+            ]
+        }"#;
+        assert!(parse_sync_payload(null_type_without_media_type.as_bytes()).is_err());
+
+        let null_media_type_with_null_alias = r#"{
+            "canonicalMedia": [
+                {
+                    "canonicalId": "canon-1",
+                    "mediaType": null,
+                    "type": null,
+                    "primaryTitle": "Frieren"
+                }
+            ]
+        }"#;
+        assert!(parse_sync_payload(null_media_type_with_null_alias.as_bytes()).is_err());
+
+        let null_title_without_source_title = r#"{
+            "mediaSourceLinks": [
+                {
+                    "sourceId": "src-1",
+                    "mediaId": "m-1",
+                    "canonicalId": "canon-1",
+                    "mediaType": "ANIME",
+                    "title": null
+                }
+            ]
+        }"#;
+        assert!(parse_sync_payload(null_title_without_source_title.as_bytes()).is_err());
+
+        let malformed_json = r#"{"canonicalMedia": [{"canonicalId": "#;
+        assert!(parse_sync_payload(malformed_json.as_bytes()).is_err());
     }
 }
