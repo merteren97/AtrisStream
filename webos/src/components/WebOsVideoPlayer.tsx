@@ -1,3 +1,4 @@
+import { createVideoSeek } from "../../../shared/videoSeek";
 import { prepareSubtitles } from "../lib/subtitleQueue";
 import { now, timings } from "../lib/performance";
 import { useSessionActivity } from "../lib/sessionActivity";
@@ -77,6 +78,7 @@ export function WebOsVideoPlayer() {
   const closePlayer = useTvStore((s) => s.closePlayer);
   const t = (k: Parameters<typeof translate>[1]) => translate(prefs.language, k);
 
+  const videoSeek = useRef<ReturnType<typeof createVideoSeek> | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const hudTimerRef = useRef<number | null>(null);
@@ -243,6 +245,10 @@ export function WebOsVideoPlayer() {
     };
 
     destroyPlayback();
+    videoSeek.current = createVideoSeek(video, seconds => {
+      setCurrentSec(seconds);
+      progressRef.current.currentMs = seconds * 1000;
+    });
 
     tvApi
       .registerProxyStream(stream.url, stream.headers || {})
@@ -367,6 +373,8 @@ export function WebOsVideoPlayer() {
 
     return () => {
       cancelled = true;
+      videoSeek.current?.dispose();
+      videoSeek.current = null;
       destroyPlayback();
     };
   }, [session, streams, activeStreamIdx, generation]);
@@ -433,11 +441,7 @@ export function WebOsVideoPlayer() {
       bumpHud();
     };
     const seekBy = (deltaSec: number) => {
-      const v = videoRef.current;
-      if (!v) return;
-      const next = Math.max(0, Math.min(v.duration || 999999, v.currentTime + deltaSec));
-      v.currentTime = next;
-      setCurrentSec(next);
+      videoSeek.current?.seek(deltaSec, true);
       bumpHud();
     };
 
@@ -593,7 +597,7 @@ export function WebOsVideoPlayer() {
         }}
         onTimeUpdate={() => {
           const v = videoRef.current;
-          if (!v) return;
+          if (!v || videoSeek.current?.pending || v.seeking) return;
           setCurrentSec(v.currentTime || 0);
           progressRef.current.currentMs = (v.currentTime || 0) * 1000;
         }}
@@ -695,8 +699,7 @@ export function WebOsVideoPlayer() {
                 data-tv-focusable="true"
                 className="tv-btn"
                 onClick={() => {
-                  const v = videoRef.current;
-                  if (v) v.currentTime = Math.max(0, v.currentTime - 10);
+                  videoSeek.current?.seek(-10, true);
                   bumpHud();
                 }}
               >
@@ -725,8 +728,7 @@ export function WebOsVideoPlayer() {
                 data-tv-focusable="true"
                 className="tv-btn"
                 onClick={() => {
-                  const v = videoRef.current;
-                  if (v) v.currentTime = Math.min(v.duration || 999999, v.currentTime + 10);
+                  videoSeek.current?.seek(10, true);
                   bumpHud();
                 }}
               >

@@ -1,3 +1,4 @@
+import { upcomingLinks } from "../lib/scheduleMatch";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -49,6 +50,16 @@ export function WatchlistPage() {
     queryKey: ["watchlist"],
     queryFn: api.getWatchlist,
   });
+
+  const weekly = useQuery({
+    queryKey: ["animeWeekly"],
+    queryFn: () => api.getWeeklyAnimeSchedule(false),
+    enabled: items.some(item => item.type === "ANIME"),
+    staleTime: 15 * 60_000,
+    refetchInterval: 2 * 60 * 60_000,
+  });
+  const upcoming = useMemo(() => upcomingLinks(items, weekly.data?.items ?? [], nowMs),
+    [items, weekly.data, nowMs]);
 
   const refreshMutation = useMutation({
     mutationFn: api.refreshWatchlistEpisodes,
@@ -200,9 +211,10 @@ export function WatchlistPage() {
               t.watchlist.watchedProgress,
               prefs.language
             );
+            const airing = upcoming.get(item) ?? item;
             const airingBadge = formatNextAiringBadge(
-              item.nextAiringEpisode,
-              item.nextAiringAt,
+              airing.nextAiringEpisode,
+              airing.nextAiringAt,
               prefs.language,
               nowMs
             );

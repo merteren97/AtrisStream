@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.atrishub.atrisstream.core.database.preferences.UserPreferencesRepository
+import com.atrishub.atrisstream.core.database.repository.AtrisRepository
 import com.atrishub.atrisstream.core.model.AddScheduleAnimeResult
 import com.atrishub.atrisstream.core.model.AnimeScheduleItem
 import com.atrishub.atrisstream.core.model.AnimeScheduleResponse
@@ -13,8 +14,10 @@ import com.atrishub.atrisstream.core.model.BrowsePreset
 import com.atrishub.atrisstream.core.model.MediaCard
 import com.atrishub.atrisstream.core.model.MediaProvider
 import com.atrishub.atrisstream.core.model.MediaType
+import com.atrishub.atrisstream.core.model.WatchlistItem
 import com.atrishub.atrisstream.core.sourceengine.SourceManager
 import com.atrishub.atrisstream.core.sourceengine.schedule.AnimeScheduleService
+import com.atrishub.atrisstream.core.sourceengine.schedule.ConservativeAnimeMatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,7 +25,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 enum class BrowseTab {
@@ -55,7 +60,9 @@ data class BrowseUiState(
     val scheduleError: String? = null,
     val selectedDayOfWeek: Int? = null, // null = All, 1..7 = Mon..Sun
     val onlyWatchlistSchedule: Boolean = false,
-    val addingScheduleItemId: String? = null
+    val addingScheduleItemId: String? = null,
+    val lastFocusedScheduleItemId: String? = null,
+    val lastFocusedDiscoverKey: String? = null
 )
 
 class BrowseViewModel(
@@ -68,20 +75,27 @@ class BrowseViewModel(
     private val fetchWeeklySchedule: suspend (Boolean) -> AnimeScheduleResponse = { AnimeScheduleResponse() },
     private val addScheduleAnime: suspend (AnimeScheduleItem, String?) -> AddScheduleAnimeResult = { _, _ ->
         AddScheduleAnimeResult(added = false)
-    }
+    },
+    private val removeScheduleAnime: suspend (AnimeScheduleItem) -> Boolean = { false },
+    private val observeWatchlist: () -> Flow<List<WatchlistItem>> = { emptyFlow() }
 ) : ViewModel() {
 
     constructor(
         mediaType: MediaType,
         sourceManager: SourceManager,
-        preferencesRepository: UserPreferencesRepository
+        preferencesRepository: UserPreferencesRepository,
+        repository: AtrisRepository
     ) : this(
         mediaType = mediaType,
         observeProviders = sourceManager::observeEnabledProviders,
         observePrimarySourceId = { preferencesRepository.getPrimarySourceIdFlow(mediaType) },
         fetchSeasonalAnime = sourceManager::getSeasonalAnime,
         fetchWeeklySchedule = sourceManager::getWeeklyAnimeSchedule,
-        addScheduleAnime = sourceManager::addScheduleAnimeToWatchlist
+        addScheduleAnime = sourceManager::addScheduleAnimeToWatchlist,
+        removeScheduleAnime = { item ->
+            removeScheduleItemFromRepository(repository, item)
+        },
+        observeWatchlist = repository::observeWatchlist
     )
 
     private val _uiState = MutableStateFlow(BrowseUiState(mediaType = mediaType))
@@ -90,8 +104,23 @@ class BrowseViewModel(
     private var userSelectedSourceId: String? = null
     private var seasonalLoaded = false
     private var scheduleLoaded = false
+    private var hasWatchlistSnapshot = false
+    private var latestAnimeWatchlist: List<WatchlistItem> = emptyList()
 
     init {
+        if (mediaType == MediaType.ANIME) {
+            viewModelScope.launch {
+                observeWatchlist().collectLatest { allWatchlist ->
+                    val animeWatchlist = allWatchlist.filter { it.type == MediaType.ANIME }
+                    latestAnimeWatchlist = animeWatchlist
+                    hasWatchlistSnapshot = true
+                    _uiState.value = _uiState.value.copy(
+                        seasonalItems = applyWatchlistState(_uiState.value.seasonalItems, animeWatchlist),
+                        scheduleItems = applyWatchlistState(_uiState.value.scheduleItems, animeWatchlist)
+                    )
+                }
+            }
+        }
         viewModelScope.launch {
             combine(observeProviders(), observePrimarySourceId()) { allProviders, primaryId ->
                 allProviders to primaryId
@@ -206,6 +235,40 @@ class BrowseViewModel(
         )
     }
 
+    fun setLastFocusedScheduleItem(itemId: String?) {
+        if (_uiState.value.lastFocusedScheduleItemId == itemId) return
+        _uiState.value = _uiState.value.copy(lastFocusedScheduleItemId = itemId)
+    }
+
+    fun setLastFocusedDiscoverKey(key: String?) {
+        if (_uiState.value.lastFocusedDiscoverKey == key) return
+        _uiState.value = _uiState.value.copy(lastFocusedDiscoverKey = key)
+    }
+
+    fun toggleScheduleWatchlist(item: AnimeScheduleItem) {
+        if (item.inWatchlist) {
+            removeScheduleItemFromWatchlist(item)
+        } else {
+            addScheduleItemToWatchlist(item)
+        }
+    }
+
+    fun removeScheduleItemFromWatchlist(item: AnimeScheduleItem) {
+        if (_uiState.value.addingScheduleItemId != null) return
+        _uiState.value = _uiState.value.copy(addingScheduleItemId = item.id)
+        viewModelScope.launch {
+            runCatching {
+                removeScheduleAnime(item)
+            }.onSuccess {
+                // The repository flow is authoritative, including other saved sources.
+                _uiState.value = _uiState.value.copy(addingScheduleItemId = null)
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _uiState.value = _uiState.value.copy(addingScheduleItemId = null)
+            }
+        }
+    }
+
     fun addScheduleItemToWatchlist(item: AnimeScheduleItem) {
         if (_uiState.value.addingScheduleItemId != null) return
         _uiState.value = _uiState.value.copy(addingScheduleItemId = item.id)
@@ -238,16 +301,25 @@ class BrowseViewModel(
         }
     }
 
+    private var seasonalJob: kotlinx.coroutines.Job? = null
+
     private fun loadSeasonal(forceRefresh: Boolean) {
+        seasonalJob?.cancel()
         val state = _uiState.value
         _uiState.value = state.copy(isLoadingSeasonal = true, seasonalError = null)
-        viewModelScope.launch {
+        seasonalJob = viewModelScope.launch {
             runCatching {
                 fetchSeasonalAnime(state.selectedSeason, state.selectedSeasonYear, forceRefresh)
             }.onSuccess { response ->
+                if (!kotlinx.coroutines.currentCoroutineContext().isActive) return@launch
                 seasonalLoaded = true
+                val annotatedItems = if (hasWatchlistSnapshot) {
+                    applyWatchlistState(response.items, latestAnimeWatchlist)
+                } else {
+                    response.items
+                }
                 _uiState.value = _uiState.value.copy(
-                    seasonalItems = response.items,
+                    seasonalItems = annotatedItems,
                     isLoadingSeasonal = false,
                     seasonalError = null
                 )
@@ -268,8 +340,13 @@ class BrowseViewModel(
                 fetchWeeklySchedule(forceRefresh)
             }.onSuccess { response ->
                 scheduleLoaded = true
+                val annotatedItems = if (hasWatchlistSnapshot) {
+                    applyWatchlistState(response.items, latestAnimeWatchlist)
+                } else {
+                    response.items
+                }
                 _uiState.value = _uiState.value.copy(
-                    scheduleItems = response.items,
+                    scheduleItems = annotatedItems,
                     isLoadingSchedule = false,
                     scheduleError = null
                 )
@@ -344,15 +421,59 @@ class BrowseViewModel(
 
     companion object {
         const val MAX_BROWSE_ITEMS = 200
+
+        private fun applyWatchlistState(
+            items: List<AnimeScheduleItem>,
+            watchlist: List<WatchlistItem>
+        ): List<AnimeScheduleItem> {
+            if (items.isEmpty()) return items
+            return items.map { item ->
+                val matched = watchlist.firstOrNull { wl -> matchesScheduleItem(wl, item) }
+                if (matched != null) {
+                    val linkedSource = matched.sourceId.takeIf { it != SourceManager.PENDING_SCHEDULE_SOURCE_ID }
+                    val linkedMedia = matched.mediaId.takeIf { matched.sourceId != SourceManager.PENDING_SCHEDULE_SOURCE_ID }
+                    item.copy(
+                        inWatchlist = true,
+                        linkedSourceId = linkedSource,
+                        linkedMediaId = linkedMedia
+                    )
+                } else if (item.inWatchlist || item.linkedSourceId != null || item.linkedMediaId != null) {
+                    item.copy(
+                        inWatchlist = false,
+                        linkedSourceId = null,
+                        linkedMediaId = null
+                    )
+                } else {
+                    item
+                }
+            }
+        }
+
+        private fun matchesScheduleItem(wl: WatchlistItem, item: AnimeScheduleItem): Boolean =
+            ConservativeAnimeMatcher.matches(wl, item)
+
+        private suspend fun removeScheduleItemFromRepository(
+            repository: AtrisRepository,
+            item: AnimeScheduleItem
+        ): Boolean {
+            val allAnime = repository.getAllWatchlistItems().filter { it.type == MediaType.ANIME }
+            val target = allAnime.firstOrNull { wl ->
+                wl.sourceId == item.linkedSourceId && wl.mediaId == item.linkedMediaId
+            } ?: allAnime.singleOrNull { wl -> matchesScheduleItem(wl, item) }
+                ?: return false
+            repository.removeFromWatchlist(target.sourceId, target.mediaId)
+            return true
+        }
     }
 
     class Factory(
         private val mediaType: MediaType,
         private val sourceManager: SourceManager,
-        private val preferencesRepository: UserPreferencesRepository
+        private val preferencesRepository: UserPreferencesRepository,
+        private val repository: AtrisRepository
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            BrowseViewModel(mediaType, sourceManager, preferencesRepository) as T
+            BrowseViewModel(mediaType, sourceManager, preferencesRepository, repository) as T
     }
 }

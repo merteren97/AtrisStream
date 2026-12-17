@@ -287,6 +287,7 @@ export function DetailsPage() {
         posterUrl: details!.posterUrl,
         year: details!.year,
         rating: details!.rating,
+        externalIds: details!.externalIds,
         addedAt: Date.now(),
         knownEpisodeCount: 0,
         lastWatchedSeason: highestCompleted?.seasonNumber ?? null,

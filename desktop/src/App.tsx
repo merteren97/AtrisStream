@@ -210,6 +210,7 @@ export default function App() {
 
   useEffect(() => {
     const onPopState = () => {
+      if (document.querySelector("dialog[data-schedule-detail][open]")) return;
       const updater = useUpdaterStore.getState();
       if (updater.modalOpen) {
         handlingPopRef.current = true;

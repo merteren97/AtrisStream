@@ -42,6 +42,22 @@ interface WatchlistDao {
     @Query("UPDATE watchlist SET cachedReleasedEpisodesJson = :json WHERE keyId = :keyId")
     suspend fun updateCachedReleasedEpisodes(keyId: String, json: String)
 
+    @Query(
+        """
+        UPDATE watchlist
+        SET nextAiringAt = :nextAiringAt,
+            nextAiringEpisode = :nextAiringEpisode,
+            externalIdsJson = COALESCE(:externalIdsJson, externalIdsJson)
+        WHERE keyId = :keyId
+        """
+    )
+    suspend fun updateNextAiringAndExternalIds(
+        keyId: String,
+        nextAiringAt: Long?,
+        nextAiringEpisode: Int?,
+        externalIdsJson: String?
+    )
+
     @Query("DELETE FROM watchlist WHERE keyId = :keyId")
     suspend fun deleteByKey(keyId: String)
 

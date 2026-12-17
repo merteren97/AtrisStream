@@ -31,7 +31,7 @@ var require_package = __commonJS({
     module2.exports = {
       name: "atris-stream-webos",
       private: true,
-      version: "0.2.26",
+      version: "0.2.27",
       type: "module",
       scripts: {
         "build:service": "esbuild service-src/index.ts --bundle --platform=node --target=node12 --format=cjs --outfile=services/com.atrishub.atrisstream.webos.service/index.js --external:webos-service",
@@ -65,82 +65,177 @@ var require_package = __commonJS({
   }
 });
 
-// service-src/pluginPool.ts
-var Lane = class {
-  worker;
-  sequence = 0;
-  pending = /* @__PURE__ */ new Map();
-  start() {
-    const { Worker } = require("worker_threads");
-    const worker = new Worker(__filename, { workerData: { mode: "atris-plugin" } });
-    const stop = () => {
-      if (this.worker !== worker) return;
-      this.worker = void 0;
-      for (const job of this.pending.values()) {
-        clearTimeout(job.timer);
-        job.reject(new Error("PLUGIN_WORKER_STOPPED"));
+// service-src/animeMatch.ts
+var SEASON_PATTERNS = [
+  { re: /\b(\d+)(?:st|nd|rd|th)\s+season\b/i, key: (m) => `season:${m[1]}` },
+  { re: /\bseason\s+(\d+)\b/i, key: (m) => `season:${m[1]}` },
+  { re: /\bs(\d+)\b/i, key: (m) => `season:${m[1]}` },
+  { re: /\bpart\s+(\d+)\b/i, key: (m) => `part:${m[1]}` },
+  { re: /\bcour\s+(\d+)\b/i, key: (m) => `cour:${m[1]}` },
+  { re: /\bfinal\s+season\b/i, key: () => "season:final" },
+  { re: /\b(ii|iii|iv|v|vi)\b$/i, key: (m) => `roman:${m[1].toLowerCase()}` },
+  { re: /(?:\s|:)([2-9])$/, key: (m) => `season:${m[1]}` }
+];
+var ROMAN_TO_NUM = {
+  ii: "2",
+  iii: "3",
+  iv: "4",
+  v: "5",
+  vi: "6"
+};
+function normalizeAnimeTitle(raw) {
+  return raw.toLowerCase().replace(/['’`":;,.!?()[\]{}\-–—/\\+~*]+/g, " ").replace(/\s+/g, " ").trim();
+}
+function extractSeasonMarker(raw) {
+  let working = raw.trim();
+  let seasonKey = null;
+  for (let i = 0; i < SEASON_PATTERNS.length; i += 1) {
+    const { re, key } = SEASON_PATTERNS[i];
+    const match = working.match(re);
+    if (match) {
+      let resolved = key(match);
+      if (resolved.startsWith("roman:")) {
+        const roman = resolved.slice("roman:".length);
+        resolved = `season:${ROMAN_TO_NUM[roman] || roman}`;
       }
-      this.pending.clear();
+      seasonKey = resolved;
+      working = working.replace(re, " ").trim();
+      break;
+    }
+  }
+  return {
+    baseTitle: normalizeAnimeTitle(working),
+    seasonKey
+  };
+}
+function getCandidateTitles(candidate) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  const push = (val) => {
+    if (!val) return;
+    const trimmed = val.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+  push(candidate.title);
+  push(candidate.englishTitle);
+  push(candidate.romajiTitle);
+  push(candidate.nativeTitle);
+  if (Array.isArray(candidate.altTitles)) {
+    for (let i = 0; i < candidate.altTitles.length; i += 1) {
+      push(candidate.altTitles[i]);
+    }
+  }
+  return out;
+}
+function hasExplicitIdConflict(ext, candidate) {
+  if (!ext) return false;
+  if (typeof ext.anilistId === "number" && ext.anilistId > 0 && ext.anilistId !== candidate.anilistId) {
+    return true;
+  }
+  if (typeof ext.malId === "number" && ext.malId > 0 && typeof candidate.malId === "number" && candidate.malId > 0 && ext.malId !== candidate.malId) {
+    return true;
+  }
+  return false;
+}
+function isExactAnimeIdMatch(watchlistItem, candidate) {
+  if (watchlistItem.sourceId === "anilist" && watchlistItem.mediaId === `anilist:${candidate.anilistId}`) {
+    return true;
+  }
+  const ext = watchlistItem.externalIds;
+  if (!ext) return false;
+  if (typeof ext.anilistId === "number" && ext.anilistId === candidate.anilistId) {
+    return true;
+  }
+  if (typeof ext.malId === "number" && typeof candidate.malId === "number" && candidate.malId > 0 && ext.malId === candidate.malId) {
+    return true;
+  }
+  return false;
+}
+function isConservativeAnimeMatch(watchlistItem, candidate) {
+  if (watchlistItem.type !== "ANIME") return false;
+  if (isExactAnimeIdMatch(watchlistItem, candidate)) return true;
+  if (hasExplicitIdConflict(watchlistItem.externalIds, candidate)) return false;
+  if (candidate.format === "MUSIC" || candidate.format === "PV") return false;
+  if (typeof watchlistItem.year === "number" && watchlistItem.year > 0 && typeof candidate.seasonYear === "number" && candidate.seasonYear > 0 && Math.abs(watchlistItem.year - candidate.seasonYear) > 1) {
+    return false;
+  }
+  const wlParsed = extractSeasonMarker(watchlistItem.title);
+  if (!wlParsed.baseTitle) return false;
+  const titles = getCandidateTitles(candidate);
+  for (let i = 0; i < titles.length; i += 1) {
+    const candParsed = extractSeasonMarker(titles[i]);
+    if (!candParsed.baseTitle) continue;
+    if (wlParsed.baseTitle !== candParsed.baseTitle) continue;
+    if (wlParsed.seasonKey !== candParsed.seasonKey) continue;
+    return true;
+  }
+  return false;
+}
+function findWatchlistMatchForScheduleItem(watchlist, candidate) {
+  let exactVirtual;
+  for (let i = 0; i < watchlist.length; i += 1) {
+    const w = watchlist[i];
+    if (w.type !== "ANIME") continue;
+    if (isExactAnimeIdMatch(w, candidate)) {
+      if (w.sourceId !== "anilist") return w;
+      if (!exactVirtual) exactVirtual = w;
+    }
+  }
+  const providerMatches = [];
+  const virtualMatches = [];
+  for (let i = 0; i < watchlist.length; i += 1) {
+    const w = watchlist[i];
+    if (isConservativeAnimeMatch(w, candidate)) {
+      if (w.sourceId !== "anilist") {
+        providerMatches.push(w);
+      } else {
+        virtualMatches.push(w);
+      }
+    }
+  }
+  if (providerMatches.length === 1) return providerMatches[0];
+  if (exactVirtual) return exactVirtual;
+  if (virtualMatches.length === 1) return virtualMatches[0];
+  return void 0;
+}
+function findScheduleMatchForWatchlistItem(watchlistItem, scheduleItems) {
+  if (watchlistItem.type !== "ANIME") return void 0;
+  const toCandidate = (item) => {
+    var _a, _b, _c, _d, _e;
+    return {
+      id: item.id,
+      anilistId: (_b = (_a = item.externalIds.anilistId) != null ? _a : Number(item.id.replace(/^anilist:/, ""))) != null ? _b : 0,
+      malId: (_c = item.externalIds.malId) != null ? _c : null,
+      title: item.title,
+      englishTitle: item.englishTitle,
+      romajiTitle: item.romajiTitle,
+      nativeTitle: item.nativeTitle,
+      altTitles: item.altTitles,
+      seasonYear: (_d = item.seasonYear) != null ? _d : null,
+      format: (_e = item.format) != null ? _e : null
     };
-    worker.on("error", stop);
-    worker.on("exit", stop);
-    worker.on("message", ({ id, value, error }) => {
-      const job = this.pending.get(id);
-      if (!job) return;
-      clearTimeout(job.timer);
-      this.pending.delete(id);
-      if (error) job.reject(new Error(error));
-      else job.resolve(value);
-    });
-    worker.unref();
-    this.worker = worker;
-    return worker;
-  }
-  run(job, fallback) {
-    let worker;
-    try {
-      worker = this.worker || this.start();
-    } catch {
-      return Promise.resolve(fallback());
+  };
+  for (let i = 0; i < scheduleItems.length; i += 1) {
+    const item = scheduleItems[i];
+    if (isExactAnimeIdMatch(watchlistItem, toCandidate(item))) {
+      return item;
     }
-    if (this.pending.size >= 24) return Promise.reject(new Error("PLUGIN_QUEUE_FULL"));
-    return new Promise((resolve, reject) => {
-      const id = ++this.sequence;
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error("PLUGIN_TIMEOUT"));
-        if (this.worker === worker) void worker.terminate();
-      }, 55e3);
-      this.pending.set(id, { resolve, reject, timer });
-      try {
-        worker.postMessage({ id, job });
-      } catch (err) {
-        clearTimeout(timer);
-        this.pending.delete(id);
-        reject(err);
+  }
+  const matched = [];
+  const seenIds = /* @__PURE__ */ new Set();
+  for (let i = 0; i < scheduleItems.length; i += 1) {
+    const item = scheduleItems[i];
+    if (isConservativeAnimeMatch(watchlistItem, toCandidate(item))) {
+      if (!seenIds.has(item.id)) {
+        seenIds.add(item.id);
+        matched.push(item);
       }
-    });
-  }
-  close() {
-    var _a;
-    return (_a = this.worker) == null ? void 0 : _a.terminate();
-  }
-};
-var PluginPool = class {
-  lanes = [new Lane(), new Lane()];
-  owners = /* @__PURE__ */ new Map();
-  run(job, fallback) {
-    let lane = this.owners.get(job.source.id);
-    if (!lane) {
-      lane = this.lanes[this.owners.size % this.lanes.length];
-      this.owners.set(job.source.id, lane);
     }
-    return lane.run(job, fallback);
   }
-  async close() {
-    await Promise.all(this.lanes.map((lane) => lane.close()));
-  }
-};
+  return matched.length === 1 ? matched[0] : void 0;
+}
 
 // service-src/httpClient.ts
 var fs = __toESM(require("fs"), 1);
@@ -615,6 +710,235 @@ async function executeHttpWorkerFromStdin() {
     process.stdout.write(JSON.stringify({ ok: false, error: message }));
   }
 }
+
+// service-src/animeSchedule.ts
+var ANILIST_GRAPHQL_URL = "https://graphql.anilist.co";
+function stripHtmlTags(raw) {
+  if (!raw) return null;
+  return raw.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() || null;
+}
+function mapMediaNode(node, storage, overrideAiringAt, overrideAiringEp) {
+  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q;
+  const english = ((_a = node.title) == null ? void 0 : _a.english) || null;
+  const romaji = ((_b = node.title) == null ? void 0 : _b.romaji) || null;
+  const native = ((_c = node.title) == null ? void 0 : _c.native) || null;
+  const title = english || romaji || ((_d = node.title) == null ? void 0 : _d.userPreferred) || native || `AniList #${node.id}`;
+  const altSet = /* @__PURE__ */ new Set();
+  if (english) altSet.add(english);
+  if (romaji) altSet.add(romaji);
+  if (native) altSet.add(native);
+  (node.synonyms || []).forEach((s) => {
+    if (s && s.trim()) altSet.add(s.trim());
+  });
+  const watchlist = storage.getWatchlist();
+  const linked = findWatchlistMatchForScheduleItem(watchlist, {
+    id: `anilist:${node.id}`,
+    anilistId: node.id,
+    malId: (_e = node.idMal) != null ? _e : null,
+    title,
+    englishTitle: english,
+    romajiTitle: romaji,
+    nativeTitle: native,
+    altTitles: Array.from(altSet),
+    seasonYear: (_f = node.seasonYear) != null ? _f : null,
+    format: node.format || null
+  });
+  const nextAiringEpisode = (_h = overrideAiringEp != null ? overrideAiringEp : (_g = node.nextAiringEpisode) == null ? void 0 : _g.episode) != null ? _h : null;
+  const nextAiringAt = overrideAiringAt != null ? overrideAiringAt * 1e3 : ((_i = node.nextAiringEpisode) == null ? void 0 : _i.airingAt) != null ? node.nextAiringEpisode.airingAt * 1e3 : null;
+  if (linked && nextAiringEpisode != null && nextAiringAt != null && nextAiringAt > Date.now() && (!linked.nextAiringAt || linked.nextAiringAt <= Date.now() || nextAiringAt <= linked.nextAiringAt) && (linked.nextAiringEpisode !== nextAiringEpisode || linked.nextAiringAt !== nextAiringAt)) {
+    storage.upsertWatchlistItem({
+      ...linked,
+      nextAiringEpisode,
+      nextAiringAt,
+      externalIds: linked.externalIds || {
+        anilistId: node.id,
+        malId: (_j = node.idMal) != null ? _j : null
+      }
+    });
+  }
+  return {
+    id: `anilist:${node.id}`,
+    title,
+    englishTitle: english,
+    romajiTitle: romaji,
+    nativeTitle: native,
+    altTitles: Array.from(altSet),
+    posterUrl: ((_k = node.coverImage) == null ? void 0 : _k.extraLarge) || ((_l = node.coverImage) == null ? void 0 : _l.large) || null,
+    bannerUrl: node.bannerImage || null,
+    format: node.format || null,
+    season: node.season || null,
+    seasonYear: (_m = node.seasonYear) != null ? _m : null,
+    episodes: (_n = node.episodes) != null ? _n : null,
+    nextAiringEpisode,
+    nextAiringAt,
+    rating: node.averageScore != null ? Math.round(node.averageScore / 10 * 10) / 10 : null,
+    popularity: (_o = node.popularity) != null ? _o : null,
+    studios: (((_p = node.studios) == null ? void 0 : _p.nodes) || []).map((s) => (s.name || "").trim()).filter(Boolean),
+    genres: Array.isArray(node.genres) ? node.genres : [],
+    description: stripHtmlTags(node.description),
+    externalIds: {
+      anilistId: node.id,
+      malId: (_q = node.idMal) != null ? _q : null
+    },
+    providerSource: "anilist",
+    isInWatchlist: Boolean(linked),
+    linkedSourceId: (linked == null ? void 0 : linked.sourceId) || null,
+    linkedMediaId: (linked == null ? void 0 : linked.mediaId) || null
+  };
+}
+async function fetchSeasonalAnime(storage, season, year) {
+  var _a, _b;
+  const query = `
+    query ($season: MediaSeason, $seasonYear: Int) {
+      Page(page: 1, perPage: 40) {
+        media(season: $season, seasonYear: $seasonYear, type: ANIME, sort: POPULARITY_DESC, isAdult: false) {
+          id idMal format season seasonYear episodes averageScore popularity description genres synonyms
+          title { romaji english native userPreferred }
+          coverImage { large extraLarge }
+          bannerImage
+          studios(isMain: true) { nodes { name } }
+          nextAiringEpisode { episode airingAt }
+        }
+      }
+    }
+  `;
+  const raw = await httpPostText(
+    ANILIST_GRAPHQL_URL,
+    JSON.stringify({ query, variables: { season, seasonYear: year } }),
+    "application/json",
+    { Accept: "application/json" }
+  );
+  const parsed = JSON.parse(raw);
+  const nodes = ((_b = (_a = parsed.data) == null ? void 0 : _a.Page) == null ? void 0 : _b.media) || [];
+  return {
+    items: nodes.map((n) => mapMediaNode(n, storage)),
+    season,
+    seasonYear: year,
+    providerUsed: "anilist",
+    cachedAt: Date.now()
+  };
+}
+async function fetchWeeklyAnimeSchedule(storage) {
+  var _a, _b;
+  const nowSec = Math.floor(Date.now() / 1e3);
+  const startSec = nowSec - 12 * 3600;
+  const endSec = nowSec + 7 * 24 * 3600;
+  const query = `
+    query ($start: Int, $end: Int) {
+      Page(page: 1, perPage: 50) {
+        airingSchedules(airingAt_greater: $start, airingAt_lesser: $end, sort: TIME) {
+          airingAt
+          episode
+          media {
+            id idMal format season seasonYear episodes averageScore popularity description genres synonyms isAdult
+            title { romaji english native userPreferred }
+            coverImage { large extraLarge }
+            bannerImage
+            studios(isMain: true) { nodes { name } }
+          }
+        }
+      }
+    }
+  `;
+  const raw = await httpPostText(
+    ANILIST_GRAPHQL_URL,
+    JSON.stringify({ query, variables: { start: startSec, end: endSec } }),
+    "application/json",
+    { Accept: "application/json" }
+  );
+  const parsed = JSON.parse(raw);
+  const schedules = ((_b = (_a = parsed.data) == null ? void 0 : _a.Page) == null ? void 0 : _b.airingSchedules) || [];
+  const items = [];
+  for (let i = 0; i < schedules.length; i += 1) {
+    const s = schedules[i];
+    if (!s.media || s.media.isAdult) continue;
+    items.push(mapMediaNode(s.media, storage, s.airingAt, s.episode));
+  }
+  return {
+    items,
+    season: null,
+    seasonYear: null,
+    providerUsed: "anilist",
+    cachedAt: Date.now()
+  };
+}
+
+// service-src/pluginPool.ts
+var Lane = class {
+  worker;
+  sequence = 0;
+  pending = /* @__PURE__ */ new Map();
+  start() {
+    const { Worker } = require("worker_threads");
+    const worker = new Worker(__filename, { workerData: { mode: "atris-plugin" } });
+    const stop = () => {
+      if (this.worker !== worker) return;
+      this.worker = void 0;
+      for (const job of this.pending.values()) {
+        clearTimeout(job.timer);
+        job.reject(new Error("PLUGIN_WORKER_STOPPED"));
+      }
+      this.pending.clear();
+    };
+    worker.on("error", stop);
+    worker.on("exit", stop);
+    worker.on("message", ({ id, value, error }) => {
+      const job = this.pending.get(id);
+      if (!job) return;
+      clearTimeout(job.timer);
+      this.pending.delete(id);
+      if (error) job.reject(new Error(error));
+      else job.resolve(value);
+    });
+    worker.unref();
+    this.worker = worker;
+    return worker;
+  }
+  run(job, fallback) {
+    let worker;
+    try {
+      worker = this.worker || this.start();
+    } catch {
+      return Promise.resolve(fallback());
+    }
+    if (this.pending.size >= 24) return Promise.reject(new Error("PLUGIN_QUEUE_FULL"));
+    return new Promise((resolve, reject) => {
+      const id = ++this.sequence;
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error("PLUGIN_TIMEOUT"));
+        if (this.worker === worker) void worker.terminate();
+      }, 55e3);
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        worker.postMessage({ id, job });
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err);
+      }
+    });
+  }
+  close() {
+    var _a;
+    return (_a = this.worker) == null ? void 0 : _a.terminate();
+  }
+};
+var PluginPool = class {
+  lanes = [new Lane(), new Lane()];
+  owners = /* @__PURE__ */ new Map();
+  run(job, fallback) {
+    let lane = this.owners.get(job.source.id);
+    if (!lane) {
+      lane = this.lanes[this.owners.size % this.lanes.length];
+      this.owners.set(job.source.id, lane);
+    }
+    return lane.run(job, fallback);
+  }
+  async close() {
+    await Promise.all(this.lanes.map((lane) => lane.close()));
+  }
+};
 
 // service-src/semver.ts
 function compareSemver(aRaw, bRaw) {
@@ -1795,12 +2119,40 @@ var SourceEngine = class {
     return candidates;
   }
   async refreshWatchlistEpisodes() {
+    var _a, _b, _c, _d;
     const prefs = this.storage.getPreferences();
     const list = this.storage.getWatchlist();
     if (!prefs.trackSeriesNewEpisodes) return list;
+    let scheduleItems = [];
+    if (list.some((item) => item.type === "ANIME")) {
+      try {
+        const schedule = await fetchWeeklyAnimeSchedule(this.storage);
+        scheduleItems = schedule.items.filter((entry) => {
+          var _a2;
+          return ((_a2 = entry.nextAiringAt) != null ? _a2 : 0) > Date.now();
+        });
+      } catch {
+        scheduleItems = [];
+      }
+    }
     for (let i = 0; i < list.length; i += 1) {
       const item = list[i];
       if (item.type !== "TV" && item.type !== "ANIME") continue;
+      if (item.type === "ANIME" && scheduleItems.length > 0) {
+        const matched = findScheduleMatchForWatchlistItem(item, scheduleItems);
+        if (matched) {
+          item.nextAiringEpisode = (_b = (_a = matched.nextAiringEpisode) != null ? _a : item.nextAiringEpisode) != null ? _b : null;
+          item.nextAiringAt = (_d = (_c = matched.nextAiringAt) != null ? _c : item.nextAiringAt) != null ? _d : null;
+          if (!item.externalIds) {
+            item.externalIds = matched.externalIds;
+          }
+        }
+      }
+      if (item.sourceId === "anilist") {
+        item.lastCheckedAt = Date.now();
+        this.storage.upsertWatchlistItem(item);
+        continue;
+      }
       try {
         const details = await this.getDetails(item.sourceId, item.mediaId, item.type);
         let maxEp = 0;
@@ -1873,139 +2225,6 @@ function sessionActivity(manager) {
 
 // service-src/index.ts
 var http4 = __toESM(require("http"), 1);
-
-// service-src/animeSchedule.ts
-var ANILIST_GRAPHQL_URL = "https://graphql.anilist.co";
-function stripHtmlTags(raw) {
-  if (!raw) return null;
-  return raw.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() || null;
-}
-function mapMediaNode(node, storage, overrideAiringAt, overrideAiringEp) {
-  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n;
-  const english = ((_a = node.title) == null ? void 0 : _a.english) || null;
-  const romaji = ((_b = node.title) == null ? void 0 : _b.romaji) || null;
-  const native = ((_c = node.title) == null ? void 0 : _c.native) || null;
-  const title = english || romaji || ((_d = node.title) == null ? void 0 : _d.userPreferred) || native || `AniList #${node.id}`;
-  const altSet = /* @__PURE__ */ new Set();
-  if (english) altSet.add(english);
-  if (romaji) altSet.add(romaji);
-  if (native) altSet.add(native);
-  (node.synonyms || []).forEach((s) => {
-    if (s && s.trim()) altSet.add(s.trim());
-  });
-  const watchlist = storage.getWatchlist();
-  const linked = watchlist.find(
-    (w) => {
-      var _a2, _b2;
-      return ((_a2 = w.externalIds) == null ? void 0 : _a2.anilistId) === node.id || node.idMal && ((_b2 = w.externalIds) == null ? void 0 : _b2.malId) === node.idMal || w.title.toLowerCase() === title.toLowerCase();
-    }
-  );
-  return {
-    id: `anilist:${node.id}`,
-    title,
-    englishTitle: english,
-    romajiTitle: romaji,
-    nativeTitle: native,
-    altTitles: Array.from(altSet),
-    posterUrl: ((_e = node.coverImage) == null ? void 0 : _e.extraLarge) || ((_f = node.coverImage) == null ? void 0 : _f.large) || null,
-    bannerUrl: node.bannerImage || null,
-    format: node.format || null,
-    season: node.season || null,
-    seasonYear: (_g = node.seasonYear) != null ? _g : null,
-    episodes: (_h = node.episodes) != null ? _h : null,
-    nextAiringEpisode: (_j = overrideAiringEp != null ? overrideAiringEp : (_i = node.nextAiringEpisode) == null ? void 0 : _i.episode) != null ? _j : null,
-    nextAiringAt: overrideAiringAt != null ? overrideAiringAt * 1e3 : ((_k = node.nextAiringEpisode) == null ? void 0 : _k.airingAt) != null ? node.nextAiringEpisode.airingAt * 1e3 : null,
-    rating: node.averageScore != null ? Math.round(node.averageScore / 10 * 10) / 10 : null,
-    popularity: (_l = node.popularity) != null ? _l : null,
-    studios: (((_m = node.studios) == null ? void 0 : _m.nodes) || []).map((s) => (s.name || "").trim()).filter(Boolean),
-    genres: Array.isArray(node.genres) ? node.genres : [],
-    description: stripHtmlTags(node.description),
-    externalIds: {
-      anilistId: node.id,
-      malId: (_n = node.idMal) != null ? _n : null
-    },
-    providerSource: "anilist",
-    isInWatchlist: Boolean(linked),
-    linkedSourceId: (linked == null ? void 0 : linked.sourceId) || null,
-    linkedMediaId: (linked == null ? void 0 : linked.mediaId) || null
-  };
-}
-async function fetchSeasonalAnime(storage, season, year) {
-  var _a, _b;
-  const query = `
-    query ($season: MediaSeason, $seasonYear: Int) {
-      Page(page: 1, perPage: 40) {
-        media(season: $season, seasonYear: $seasonYear, type: ANIME, sort: POPULARITY_DESC, isAdult: false) {
-          id idMal format season seasonYear episodes averageScore popularity description genres synonyms
-          title { romaji english native userPreferred }
-          coverImage { large extraLarge }
-          bannerImage
-          studios(isMain: true) { nodes { name } }
-          nextAiringEpisode { episode airingAt }
-        }
-      }
-    }
-  `;
-  const raw = await httpPostText(
-    ANILIST_GRAPHQL_URL,
-    JSON.stringify({ query, variables: { season, seasonYear: year } }),
-    "application/json",
-    { Accept: "application/json" }
-  );
-  const parsed = JSON.parse(raw);
-  const nodes = ((_b = (_a = parsed.data) == null ? void 0 : _a.Page) == null ? void 0 : _b.media) || [];
-  return {
-    items: nodes.map((n) => mapMediaNode(n, storage)),
-    season,
-    seasonYear: year,
-    providerUsed: "anilist",
-    cachedAt: Date.now()
-  };
-}
-async function fetchWeeklyAnimeSchedule(storage) {
-  var _a, _b;
-  const nowSec = Math.floor(Date.now() / 1e3);
-  const startSec = nowSec - 12 * 3600;
-  const endSec = nowSec + 7 * 24 * 3600;
-  const query = `
-    query ($start: Int, $end: Int) {
-      Page(page: 1, perPage: 50) {
-        airingSchedules(airingAt_greater: $start, airingAt_lesser: $end, sort: TIME) {
-          airingAt
-          episode
-          media {
-            id idMal format season seasonYear episodes averageScore popularity description genres synonyms isAdult
-            title { romaji english native userPreferred }
-            coverImage { large extraLarge }
-            bannerImage
-            studios(isMain: true) { nodes { name } }
-          }
-        }
-      }
-    }
-  `;
-  const raw = await httpPostText(
-    ANILIST_GRAPHQL_URL,
-    JSON.stringify({ query, variables: { start: startSec, end: endSec } }),
-    "application/json",
-    { Accept: "application/json" }
-  );
-  const parsed = JSON.parse(raw);
-  const schedules = ((_b = (_a = parsed.data) == null ? void 0 : _a.Page) == null ? void 0 : _b.airingSchedules) || [];
-  const items = [];
-  for (let i = 0; i < schedules.length; i += 1) {
-    const s = schedules[i];
-    if (!s.media || s.media.isAdult) continue;
-    items.push(mapMediaNode(s.media, storage, s.airingAt, s.episode));
-  }
-  return {
-    items,
-    season: null,
-    seasonYear: null,
-    providerUsed: "anilist",
-    cachedAt: Date.now()
-  };
-}
 
 // service-src/lanSync.ts
 var http2 = __toESM(require("http"), 1);
@@ -2682,9 +2901,18 @@ var ServiceStorage = class {
     );
   }
   toggleWatchlist(item) {
-    const idx = this.state.watchlist.findIndex(
+    var _a;
+    let idx = this.state.watchlist.findIndex(
       (w) => w.sourceId === item.sourceId && w.mediaId === item.mediaId
     );
+    if (idx < 0 && item.sourceId === "anilist" && ((_a = item.externalIds) == null ? void 0 : _a.anilistId)) {
+      idx = this.state.watchlist.findIndex(
+        (w) => {
+          var _a2, _b;
+          return w.type === "ANIME" && ((_a2 = w.externalIds) == null ? void 0 : _a2.anilistId) === ((_b = item.externalIds) == null ? void 0 : _b.anilistId);
+        }
+      );
+    }
     if (idx >= 0) {
       this.state.watchlist.splice(idx, 1);
       this.flush();

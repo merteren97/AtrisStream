@@ -1,3 +1,4 @@
+import { findWatchlistMatchForScheduleItem } from "./animeMatch";
 import { httpPostText } from "./httpClient";
 import { ServiceStorage } from "./storage";
 import {
@@ -59,12 +60,44 @@ function mapMediaNode(
   });
 
   const watchlist = storage.getWatchlist();
-  const linked = watchlist.find(
-    (w) =>
-      w.externalIds?.anilistId === node.id ||
-      (node.idMal && w.externalIds?.malId === node.idMal) ||
-      w.title.toLowerCase() === title.toLowerCase()
-  );
+  const linked = findWatchlistMatchForScheduleItem(watchlist, {
+    id: `anilist:${node.id}`,
+    anilistId: node.id,
+    malId: node.idMal ?? null,
+    title,
+    englishTitle: english,
+    romajiTitle: romaji,
+    nativeTitle: native,
+    altTitles: Array.from(altSet),
+    seasonYear: node.seasonYear ?? null,
+    format: node.format || null,
+  });
+
+  const nextAiringEpisode = overrideAiringEp ?? node.nextAiringEpisode?.episode ?? null;
+  const nextAiringAt =
+    overrideAiringAt != null
+      ? overrideAiringAt * 1000
+      : node.nextAiringEpisode?.airingAt != null
+      ? node.nextAiringEpisode.airingAt * 1000
+      : null;
+
+  if (
+    linked &&
+    nextAiringEpisode != null &&
+    nextAiringAt != null && nextAiringAt > Date.now() &&
+    (!linked.nextAiringAt || linked.nextAiringAt <= Date.now() || nextAiringAt <= linked.nextAiringAt) &&
+    (linked.nextAiringEpisode !== nextAiringEpisode || linked.nextAiringAt !== nextAiringAt)
+  ) {
+    storage.upsertWatchlistItem({
+      ...linked,
+      nextAiringEpisode,
+      nextAiringAt,
+      externalIds: linked.externalIds || {
+        anilistId: node.id,
+        malId: node.idMal ?? null,
+      },
+    });
+  }
 
   return {
     id: `anilist:${node.id}`,
@@ -79,13 +112,8 @@ function mapMediaNode(
     season: node.season || null,
     seasonYear: node.seasonYear ?? null,
     episodes: node.episodes ?? null,
-    nextAiringEpisode: overrideAiringEp ?? node.nextAiringEpisode?.episode ?? null,
-    nextAiringAt:
-      overrideAiringAt != null
-        ? overrideAiringAt * 1000
-        : node.nextAiringEpisode?.airingAt != null
-        ? node.nextAiringEpisode.airingAt * 1000
-        : null,
+    nextAiringEpisode,
+    nextAiringAt,
     rating: node.averageScore != null ? Math.round((node.averageScore / 10) * 10) / 10 : null,
     popularity: node.popularity ?? null,
     studios: (node.studios?.nodes || [])

@@ -70,8 +70,12 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (playerSession) return;
       const activeDrawer = document.querySelector<HTMLElement>(".tv-drawer");
+      const activeModal =
+        !exitConfirmOpen && !categoryHintOpen
+          ? document.querySelector<HTMLElement>(".tv-modal[data-tv-modal='true']")
+          : null;
       const scope =
-        exitConfirmOpen || categoryHintOpen
+        exitConfirmOpen || categoryHintOpen || activeModal
           ? ".tv-modal"
           : activeDrawer
           ? ".tv-drawer"
@@ -81,6 +85,10 @@ export default function App() {
         e.preventDefault();
         if (categoryHintOpen) {
           void updatePreferences({ hasSeenCategoryOrderHint: true });
+          return;
+        }
+        if (activeModal) {
+          activeModal.querySelector<HTMLElement>("[data-tv-modal-close='true']")?.click();
           return;
         }
         if (activeDrawer) {
@@ -97,6 +105,10 @@ export default function App() {
         e.preventDefault();
         if (categoryHintOpen) {
           void updatePreferences({ hasSeenCategoryOrderHint: true });
+          return;
+        }
+        if (activeModal) {
+          activeModal.querySelector<HTMLElement>("[data-tv-modal-close='true']")?.click();
           return;
         }
         if (activeDrawer) {

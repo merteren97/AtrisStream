@@ -1,3 +1,5 @@
+import { findScheduleMatchForWatchlistItem } from "./animeMatch";
+import { fetchWeeklyAnimeSchedule } from "./animeSchedule";
 import { PluginPool, PluginJob } from "./pluginPool";
 import { download, repositoryUrl } from "./repositoryHttp";
 import { APP_VERSION } from "./version";
@@ -1336,9 +1338,37 @@ export class SourceEngine {
     const list = this.storage.getWatchlist();
     if (!prefs.trackSeriesNewEpisodes) return list;
 
+    let scheduleItems: import("./types").AnimeScheduleItem[] = [];
+    if (list.some((item) => item.type === "ANIME")) {
+      try {
+        const schedule = await fetchWeeklyAnimeSchedule(this.storage);
+        scheduleItems = schedule.items.filter(entry => (entry.nextAiringAt ?? 0) > Date.now());
+      } catch {
+        scheduleItems = [];
+      }
+    }
+
     for (let i = 0; i < list.length; i += 1) {
       const item = list[i];
       if (item.type !== "TV" && item.type !== "ANIME") continue;
+
+      if (item.type === "ANIME" && scheduleItems.length > 0) {
+        const matched = findScheduleMatchForWatchlistItem(item, scheduleItems);
+        if (matched) {
+          item.nextAiringEpisode = matched.nextAiringEpisode ?? item.nextAiringEpisode ?? null;
+          item.nextAiringAt = matched.nextAiringAt ?? item.nextAiringAt ?? null;
+          if (!item.externalIds) {
+            item.externalIds = matched.externalIds;
+          }
+        }
+      }
+
+      if (item.sourceId === "anilist") {
+        item.lastCheckedAt = Date.now();
+        this.storage.upsertWatchlistItem(item);
+        continue;
+      }
+
       try {
         const details = await this.getDetails(item.sourceId, item.mediaId, item.type);
         let maxEp = 0;
