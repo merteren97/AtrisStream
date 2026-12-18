@@ -1,4 +1,4 @@
-﻿import type { StreamSource } from "../../types/models";
+﻿import type { PlayerSession, StreamSource } from "../../types/models";
 
 export function isHlsStream(stream: StreamSource) {
   return stream.format === "HLS" || /\.m3u8(?:[?#]|$)/i.test(stream.url);
@@ -47,4 +47,22 @@ export function createProgressWriter() {
     last = { pos, dur, ended, done };
     return done;
   };
+}
+
+/** Providers may return duplicate episodes or newest-first results. */
+export function nextReleasedEpisode(session: PlayerSession) {
+  const { seasonNumber, episodeNumber, episodes } = session;
+  if (episodeNumber == null || !episodes?.length) return null;
+  const season = seasonNumber ?? episodes.find(e => e.episodeNumber === episodeNumber)?.seasonNumber;
+  if (season == null) return null;
+  let next: (typeof episodes)[number] | null = null;
+  for (const episode of episodes) {
+    if (episode.isReleased === false || episode.seasonNumber < season ||
+        (episode.seasonNumber === season && episode.episodeNumber <= episodeNumber)) continue;
+    if (!next || episode.seasonNumber < next.seasonNumber ||
+        (episode.seasonNumber === next.seasonNumber && episode.episodeNumber < next.episodeNumber)) {
+      next = episode;
+    }
+  }
+  return next;
 }

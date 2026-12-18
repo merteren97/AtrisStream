@@ -1,6 +1,6 @@
 ﻿import test from "node:test";
 import assert from "node:assert/strict";
-import { createPositionStore, createProgressWriter, orderStreams } from "./playbackPolicy.ts";
+import { nextReleasedEpisode, createPositionStore, createProgressWriter, orderStreams } from "./playbackPolicy.ts";
 
 test("native HLS preference preserves quality, language and fallback options", () => {
   const first = { url: "video.mp4", quality: "1080p", audioLang: "tr" };
@@ -42,4 +42,16 @@ test("failed saves may be retried", async () => {
   let retried = false;
   await write(12000, 0, false, async () => { retried = true; });
   assert.ok(retried);
+});
+
+test("autoplay only moves forward to a released episode", () => {
+  const episodes = [4, 3, 2, 2, 1].map(episodeNumber => ({
+    seasonNumber: 1, episodeNumber, isReleased: episodeNumber !== 4,
+  }));
+  const session = { episodes, seasonNumber: 1, episodeNumber: 2 };
+  assert.equal(nextReleasedEpisode(session).episodeNumber, 3);
+  assert.equal(nextReleasedEpisode({ ...session, episodeNumber: 3 }), null);
+  assert.equal(nextReleasedEpisode({ ...session, episodeNumber: null }), null);
+  episodes.push({ seasonNumber: 2, episodeNumber: 1 });
+  assert.equal(nextReleasedEpisode({ ...session, episodeNumber: 3 }).seasonNumber, 2);
 });

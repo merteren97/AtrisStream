@@ -91,6 +91,10 @@ let mockPrefs: AppPreferences = {
   hardwareDecoding: true,
   preferredQuality: "1080p",
   preferredSubtitleLang: "tr",
+  preferredAudioLang: "",
+  autoPlayNext: true,
+  ambientVideo: false,
+  playerLayout: "center",
   rememberLastSubtitleLang: true,
   language: "tr",
   subtitleAppearance: {

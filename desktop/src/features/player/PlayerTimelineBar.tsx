@@ -24,14 +24,12 @@ export function PlayerTimelineBar({
   compact = false,
 }: PlayerTimelineBarProps) {
   const trackRef = useRef<HTMLDivElement>(null);
-  const hudVisibleRef = useRef(hudVisible);
   const isScrubbingRef = useRef(false);
 
   const [positionMs, setPositionMs] = useState(0);
   const [scrubMs, setScrubMs] = useState<number | null>(null);
   const [isScrubbing, setIsScrubbing] = useState(false);
 
-  hudVisibleRef.current = hudVisible;
   isScrubbingRef.current = isScrubbing;
 
   const hasValidDuration = Number.isFinite(durationMs) && durationMs > 0;
@@ -46,18 +44,16 @@ export function PlayerTimelineBar({
 
   // Attach timeupdate/seeked/metadata listeners when driven by HTMLVideoElement
   useEffect(() => {
-    if (useExternalPosition) return;
+    if (useExternalPosition || !hudVisible) return;
     const video = videoRef.current;
     if (!video) return;
 
     const handleTimeSync = () => {
-      if (!hudVisibleRef.current && !isScrubbingRef.current) return;
+      if (isScrubbingRef.current) return;
       setPositionMs(readVideoPositionMs(video));
     };
 
-    if (hudVisibleRef.current) {
-      handleTimeSync();
-    }
+    handleTimeSync();
 
     video.addEventListener("timeupdate", handleTimeSync);
     video.addEventListener("seeked", handleTimeSync);
@@ -70,7 +66,7 @@ export function PlayerTimelineBar({
       video.removeEventListener("loadedmetadata", handleTimeSync);
       video.removeEventListener("durationchange", handleTimeSync);
     };
-  }, [readVideoPositionMs, useExternalPosition, videoRef]);
+  }, [hudVisible, readVideoPositionMs, useExternalPosition, videoRef]);
 
   // Cancel active scrub if HUD hides or duration becomes invalid
   useEffect(() => {

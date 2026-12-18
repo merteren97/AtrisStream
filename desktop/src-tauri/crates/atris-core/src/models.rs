@@ -675,6 +675,15 @@ impl Default for SubtitleAppearance {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PlayerLayout {
+    #[default]
+    Center,
+    Dock,
+    Rail,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppPreferences {
@@ -694,6 +703,14 @@ pub struct AppPreferences {
     pub track_series_new_episodes: bool,
     #[serde(default = "default_remember_last_subtitle_lang")]
     pub remember_last_subtitle_lang: bool,
+    #[serde(default)]
+    pub preferred_audio_lang: String,
+    #[serde(default = "default_true")]
+    pub auto_play_next: bool,
+    #[serde(default)]
+    pub ambient_video: bool,
+    #[serde(default)]
+    pub player_layout: PlayerLayout,
     #[serde(default = "default_accent_theme")]
     pub accent_theme: String,
     #[serde(default)]
@@ -715,6 +732,10 @@ impl Default for AppPreferences {
             hardware_decoding: true,
             preferred_quality: "Auto".to_string(),
             preferred_subtitle_lang: "tr".to_string(),
+            preferred_audio_lang: String::new(),
+            auto_play_next: true,
+            ambient_video: false,
+            player_layout: PlayerLayout::default(),
             language: "tr".to_string(),
             subtitle_appearance: SubtitleAppearance::default(),
             primary_movie_source_id: None,
@@ -880,6 +901,10 @@ mod tests {
         let decoded_legacy: AppPreferences = serde_json::from_str(legacy_prefs_json).unwrap();
         assert!(decoded_legacy.track_series_new_episodes);
         assert!(decoded_legacy.remember_last_subtitle_lang);
+        assert!(decoded_legacy.auto_play_next);
+        assert!(!decoded_legacy.ambient_video);
+        assert_eq!(decoded_legacy.player_layout, PlayerLayout::Center);
+        assert!(decoded_legacy.preferred_audio_lang.is_empty());
         assert_eq!(decoded_legacy.subtitle_appearance.vertical_offset_pct, 8.0);
     }
 

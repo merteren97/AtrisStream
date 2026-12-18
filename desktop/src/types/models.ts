@@ -322,6 +322,10 @@ export interface AppPreferences {
   hardwareDecoding: boolean;
   preferredQuality: string;
   preferredSubtitleLang: string;
+  preferredAudioLang: string;
+  autoPlayNext: boolean;
+  playerLayout: "center" | "dock" | "rail";
+  ambientVideo: boolean;
   rememberLastSubtitleLang?: boolean;
   accentTheme?: string;
   language: "tr" | "en";
@@ -351,6 +355,7 @@ export interface ProxyStatus {
 }
 
 export interface MpvAudioTrack {
+  original?: boolean;
   id: number;
   title?: string | null;
   lang?: string | null;
