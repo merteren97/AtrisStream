@@ -168,3 +168,8 @@ html.player-active [data-app-shell-content] {
   visibility: hidden;
   pointer-events: none;
 }
+
+/* Hidden shell animations must not keep compositing behind full-screen video. */
+html.player-active [data-app-shell-content] * {
+  animation-play-state: paused !important;
+}

@@ -1,4 +1,8 @@
 /// <reference types="vite/client" />
+import { PlayerControls, type Panel } from "./PlayerControls";
+import { AmbientBars } from "./AmbientBars";
+import { PlaybackSettings } from "./PlaybackSettings";
+import { audioChoice, preferAudio, preferredTrack, streamAudio } from "./audioPreference";
 import { createVideoSeek } from "../../../../shared/videoSeek";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -6,30 +10,18 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Hls from "hls.js";
 import {
   Check,
-  ChevronLeft,
-  Gauge,
-  Headphones,
   Loader2,
-  Lock,
   LockOpen,
-  Maximize,
-  Maximize2,
-  Minimize,
-  Minimize2,
-  Pause,
-  Play,
   Plus,
   RefreshCw,
   RotateCcw,
   RotateCw,
   Search,
   Server,
-  SkipForward,
   Subtitles,
   Sun,
   Upload,
   Volume2,
-  VolumeX,
   X,
 } from "lucide-react";
 import { usePreferences } from "../../hooks/usePreferences";
@@ -54,7 +46,7 @@ import type {
   SubtitleFormat,
   SubtitleTrack,
 } from "../../types/models";
-import { createPositionStore, createProgressWriter, isHlsStream, orderStreams } from "./playbackPolicy";
+import { nextReleasedEpisode, createPositionStore, createProgressWriter, isHlsStream, orderStreams } from "./playbackPolicy";
 import { PlayerTimelineBar, type PlayerTimelineBarProps } from "./PlayerTimelineBar";
 import { SubtitleOverlay } from "./SubtitleOverlay";
 
@@ -72,6 +64,7 @@ interface PlayerSubtitleTrack extends SubtitleTrack {
 }
 
 interface PlayerAudioTrack {
+  original?: boolean;
   id: string;
   label: string;
   lang: string;
@@ -225,9 +218,18 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   );
 
   const [hudVisible, setHudVisible] = useState(true);
-  const [drawer, setDrawer] = useState<"servers" | "subtitles" | "audio" | null>(
-    null
-  );
+  const [drawer, setDrawer] = useState<Panel | null>(null);
+  const [ambientUnavailable, setAmbientUnavailable] = useState(false);
+  const layout = prefs.playerLayout ?? "center";
+  const panelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!drawer) return;
+    const panel = panelRef.current;
+    panel?.querySelector("button")?.focus({ preventScroll: true });
+    return () => {
+      playerContainerRef.current?.querySelector<HTMLButtonElement>('[data-panel-trigger="' + drawer + '"]')?.focus({ preventScroll: true });
+    };
+  }, [drawer]);
   const [fallbackDismissed, setFallbackDismissed] = useState(false);
   const [libmpvRuntimeFailed, setLibmpvRuntimeFailed] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -501,11 +503,14 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       ),
   });
 
-  const streams = useMemo(() => orderStreams(
+  // Keep the current stream stable when remembering a manual track change.
+  const initialAudio = useMemo(() => prefs.preferredAudioLang, [session]);
+  const anime = session.mediaType === "ANIME";
+  const streams = useMemo(() => preferAudio(orderStreams(
     streamResult?.streams ?? [], prefs.preferredQuality,
     iosRuntime && session.sourceId === "builtin_movy_sx" &&
       Boolean(document.createElement("video").canPlayType("application/vnd.apple.mpegurl"))
-  ), [streamResult?.streams, prefs.preferredQuality, iosRuntime, session.sourceId]);
+  ), initialAudio, anime), [streamResult?.streams, prefs.preferredQuality, iosRuntime, session.sourceId, initialAudio, anime]);
   const allSubtitles = useMemo<PlayerSubtitleTrack[]>(
     () => [
       ...(streamResult?.subtitles ?? []),
@@ -739,21 +744,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   ]);
 
   // Next episode resolution (supports cross-season rollover)
-  const nextInSession = useMemo(() => {
-    if (!session.episodes?.length || session.episodeNumber == null) return null;
-    const idx = session.episodes.findIndex(
-      (e) =>
-        e.seasonNumber === session.seasonNumber &&
-        e.episodeNumber === session.episodeNumber
-    );
-    if (idx >= 0) {
-      return (
-        session.episodes.slice(idx + 1).find((e) => e.isReleased !== false) ??
-        null
-      );
-    }
-    return null;
-  }, [session.episodes, session.seasonNumber, session.episodeNumber]);
+  const nextInSession = useMemo(() => nextReleasedEpisode(session), [session]);
 
   const nextSeasonNumber = useMemo(() => {
     if (!session.seasons?.length || session.seasonNumber == null) return null;
@@ -772,7 +763,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     [session.seasons, nextSeasonNumber]
   );
 
-  const { data: fetchedNextSeasonEpisodes = [] } = useQuery({
+  const { data: fetchedNextSeasonEpisodes = [], isFetching: fetchingNextSeason } = useQuery({
     queryKey: ["episodes", session.sourceId, session.mediaId, nextSeasonNumber],
     queryFn: () =>
       api.getEpisodes(session.sourceId, session.mediaId, nextSeasonNumber!),
@@ -791,8 +782,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
   const nextEpisode = useMemo(() => {
     if (nextInSession) return nextInSession;
-    return nextSeasonEpisodes.find((e) => e.isReleased !== false) ?? null;
-  }, [nextInSession, nextSeasonEpisodes]);
+    return nextReleasedEpisode({ ...session, episodes: nextSeasonEpisodes });
+  }, [session, nextInSession, nextSeasonEpisodes]);
 
   const mergedEpisodes = useMemo(() => {
     const base = session.episodes ?? [];
@@ -804,31 +795,35 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     return additions.length > 0 ? [...base, ...additions] : base;
   }, [session.episodes, nextSeasonEpisodes]);
 
-  const handleNextEpisode = useCallback(async () => {
-    if (!nextEpisode) return;
-    await api
-      .markWatchProgressCompleted(
-        session.sourceId,
-        session.mediaId,
-        session.seasonNumber,
-        session.episodeNumber
-      )
-      .catch(() => {});
-    queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
-    queryClient.invalidateQueries({ queryKey: ["watchlist"] });
-    queryClient.invalidateQueries({
-      queryKey: ["allProgress", session.sourceId, session.mediaId],
-    });
-    queryClient.invalidateQueries({
-      queryKey: ["latestProgress", session.sourceId, session.mediaId],
-    });
-    if (useLibmpv) {
-      await api.mpvStop().catch(() => {});
+  const transition = useRef<PlayerSession | null>(null);
+  const finished = useRef<PlayerSession | null>(null);
+  const [pendingNext, setPendingNext] = useState<PlayerSession | null>(null);
+  const handleNextEpisode = useCallback(async (automatic = false) => {
+    const isCurrent = () => !exitingRef.current && useAppStore.getState().playerSession === session;
+    if (!nextEpisode || !isCurrent() || transition.current === session) return;
+    transition.current = session;
+    if (!automatic) {
+      await api
+        .markWatchProgressCompleted(
+          session.sourceId,
+          session.mediaId,
+          session.seasonNumber,
+          session.episodeNumber
+        )
+        .catch(() => {});
+      queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
+      queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+      queryClient.invalidateQueries({
+        queryKey: ["allProgress", session.sourceId, session.mediaId],
+      });
+      queryClient.invalidateQueries({
+        queryKey: ["latestProgress", session.sourceId, session.mediaId],
+      });
     }
-    if (hlsRef.current) {
-      hlsRef.current.destroy();
-      hlsRef.current = null;
-    }
+    if (!isCurrent()) return;
+    if (useLibmpv) await api.mpvStop().catch(() => {});
+    if (!isCurrent()) return;
+    setDrawer(null);
     openPlayer({
       ...session,
       seasonNumber: nextEpisode.seasonNumber,
@@ -838,6 +833,28 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       episodes: mergedEpisodes,
     });
   }, [mergedEpisodes, nextEpisode, openPlayer, queryClient, session, useLibmpv]);
+
+  const autoNext = useRef(prefs.autoPlayNext);
+  autoNext.current = prefs.autoPlayNext;
+  const finishEpisode = useCallback(async () => {
+    if (exitingRef.current || finished.current === session ||
+        useAppStore.getState().playerSession !== session) return;
+    finished.current = session;
+    setPaused(true);
+    setHudVisible(true);
+    const advance = autoNext.current && session.episodeNumber != null &&
+      (session.mediaType === "TV" || session.mediaType === "ANIME");
+    await persistProgress(true);
+    if (advance && finished.current === session && !exitingRef.current &&
+        useAppStore.getState().playerSession === session) setPendingNext(session);
+  }, [session, persistProgress]);
+
+  useEffect(() => {
+    if (pendingNext !== session) return;
+    if (prefs.autoPlayNext && !nextEpisode && fetchingNextSeason) return;
+    setPendingNext(null);
+    if (prefs.autoPlayNext && nextEpisode) void handleNextEpisode(true);
+  }, [pendingNext, session, prefs.autoPlayNext, nextEpisode, fetchingNextSeason, handleNextEpisode]);
 
   const allSubtitlesRef = useRef(allSubtitles);
   allSubtitlesRef.current = allSubtitles;
@@ -1061,7 +1078,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         const unlistenFn = await api.onMpvState((st) => {
           if (cancelled || (st.active === false && !st.eofReached && !st.error)) return;
           latestPosRef.current = st.positionMs;
-          setPaused(st.paused);
+          setPaused(st.eofReached || st.paused);
           position.update(st.positionMs);
           latestDurRef.current = st.durationMs;
           setDurationMs(st.durationMs);
@@ -1072,7 +1089,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               st.audioTracks.some((track, i) => {
                 const prev = lastAudio?.[i];
                 return !prev || prev.id !== track.id || prev.title !== track.title ||
-                  prev.lang !== track.lang || prev.selected !== track.selected;
+                  prev.lang !== track.lang || prev.original !== track.original || prev.selected !== track.selected;
               }))) {
             lastAudio = st.audioTracks;
             const tracks: PlayerAudioTrack[] = st.audioTracks.map((tr) => ({
@@ -1080,6 +1097,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               label: tr.title || tr.lang || `Audio ${tr.id}`,
               lang: tr.lang || "und",
               source: "libmpv",
+              original: tr.original,
               index: tr.id,
             }));
             setAudioTracks(tracks);
@@ -1090,7 +1108,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           }
           if (st.error) setErrorMsg(st.error);
           if (st.eofReached) {
-            void persistProgress(true);
+            void finishEpisode();
           }
         });
         if (cancelled) {
@@ -1145,7 +1163,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     useLibmpv,
     activeStream,
     session.resumePositionMs,
-    persistProgress,
+    finishEpisode,
     proxyEpoch,
   ]);
 
@@ -1310,6 +1328,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               textTracks.removeEventListener("addtrack", onDiscoverNativeTracks);
             }
             if (hasAudioAddTrack && nativeAudioTracks?.removeEventListener) {
+              nativeAudioTracks.removeEventListener("change", onDiscoverNativeTracks);
               nativeAudioTracks.removeEventListener(
                 "addtrack",
                 onDiscoverNativeTracks
@@ -1373,6 +1392,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
           hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, syncHlsTracks);
           hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, syncHlsTracks);
+          hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, syncHlsTracks);
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
             syncHlsTracks();
             if (targetResumeMs > 0) {
@@ -1476,6 +1496,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           }
           if (hasAudioAddTrack && nativeAudioTracks?.addEventListener) {
             nativeAudioTracks.addEventListener("addtrack", discoverNativeTracks);
+            nativeAudioTracks.addEventListener("change", discoverNativeTracks);
           }
 
           const applySeekAndPlay = () => {
@@ -1582,7 +1603,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     for (let i = 0; i < video.textTracks.length; i++) {
       const tr = video.textTracks[i];
       if (fallbackTrack && tr === fallbackTrack) {
-        tr.mode = "hidden";
+        if (tr.mode !== "disabled") tr.mode = "disabled";
         continue;
       }
       if (
@@ -1602,7 +1623,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     activeProxySubUrl,
   ]);
 
-  // iOS native fullscreen fallback: show external <track> during webkitbeginfullscreen, hide on webkitendfullscreen
+  // iOS native fullscreen fallback: show external <track> during webkitbeginfullscreen, disable on webkitendfullscreen
   useEffect(() => {
     if (!iosRuntime || useLibmpv) return;
     const video = videoRef.current;
@@ -1617,7 +1638,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     };
     const onEndFullscreen = () => {
       if (fallbackTrackRef.current?.track) {
-        fallbackTrackRef.current.track.mode = "hidden";
+        fallbackTrackRef.current.track.mode = "disabled";
       }
     };
 
@@ -1754,6 +1775,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     [useLibmpv]
   );
 
+  const manualAudio = useRef<StreamSource | null>(null);
   const selectAudioTrack = useCallback((track: PlayerAudioTrack) => {
     setSelectedAudioIdx(track.index);
     if (track.source === "libmpv") {
@@ -1767,12 +1789,39 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     const video = videoRef.current as
       | (HTMLVideoElement & { audioTracks?: NativeAudioTrackList })
       | null;
-    if (video?.audioTracks) {
+    if (video?.audioTracks?.[track.index]) {
       for (let i = 0; i < video.audioTracks.length; i++) {
         video.audioTracks[i].enabled = i === track.index;
       }
     }
   }, []);
+
+  useEffect(() => {
+    manualAudio.current = null;
+  }, [activeStream, useLibmpv, forceHlsJs, proxyEpoch]);
+
+  useEffect(() => {
+    if (!activeStream || manualAudio.current === activeStream || audioTracks.length < 2) return;
+    const track = preferredTrack(audioTracks, prefs.preferredAudioLang, anime);
+    if (track && track.index !== selectedAudioIdx) selectAudioTrack(track);
+  }, [audioTracks, selectedAudioIdx, prefs.preferredAudioLang, anime, activeStream, selectAudioTrack]);
+
+  function changePlaybackOptions(patch: Partial<AppPreferences>) {
+    if (patch.autoPlayNext !== undefined) autoNext.current = patch.autoPlayNext;
+    if (patch.preferredAudioLang !== undefined) {
+      manualAudio.current = null;
+      const choice = patch.preferredAudioLang;
+      const match = preferredTrack(audioTracks, choice, anime);
+      if (!match) {
+        const options = streams.map((s, index) => ({ ...streamAudio(s), index }));
+        const source = preferredTrack(options, choice, anime);
+        if (source) setSelectedStreamIdx(source.index);
+      } else if (match.index !== selectedAudioIdx) {
+        selectAudioTrack(match);
+      }
+    }
+    updatePreferences(patch);
+  }
 
   // 22-second buffering timeout watchdog
   useEffect(() => {
@@ -1960,6 +2009,12 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (drawerRef.current && e.key === "Escape") {
+        e.preventDefault();
+        setDrawer(null);
+        return;
+      }
+      if (drawerRef.current || (e.key === " " && e.target instanceof HTMLButtonElement)) return;
       if (
         e.defaultPrevented ||
         (e.target instanceof HTMLElement &&
@@ -2012,16 +2067,28 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // Auto-hide HUD on idle
+  // Arm on autoplay and after closing a drawer, even without mouse/touch input.
+  const scheduleHide = useCallback(() => {
+    if (hideHudTimerRef.current !== null) window.clearTimeout(hideHudTimerRef.current);
+    hideHudTimerRef.current = null;
+    if (paused || drawer || isLocked || buffering || loadingStreams || errorMsg) return;
+    hideHudTimerRef.current = window.setTimeout(() => {
+      hideHudTimerRef.current = null;
+      setHudVisible(false);
+    }, 3000);
+  }, [paused, drawer, isLocked, buffering, loadingStreams, errorMsg]);
+
+  useEffect(() => {
+    if (hudVisible) scheduleHide();
+    return () => {
+      if (hideHudTimerRef.current !== null) window.clearTimeout(hideHudTimerRef.current);
+    };
+  }, [hudVisible, scheduleHide]);
+
   const bumpHud = useCallback(() => {
     setHudVisible(true);
-    if (hideHudTimerRef.current) {
-      window.clearTimeout(hideHudTimerRef.current);
-    }
-    hideHudTimerRef.current = window.setTimeout(() => {
-      if (!paused && !drawer) setHudVisible(false);
-    }, 3000);
-  }, [drawer, paused]);
+    scheduleHide();
+  }, [scheduleHide]);
 
   const showUnlockHint = useCallback(() => {
     setUnlockHintVisible(true);
@@ -2160,21 +2227,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         window.clearTimeout(tapTimerRef.current);
       }
       tapTimerRef.current = window.setTimeout(() => {
-        setHudVisible((prevVisible) => {
-          const next = !prevVisible;
-          if (next) {
-            if (hideHudTimerRef.current) {
-              window.clearTimeout(hideHudTimerRef.current);
-            }
-            hideHudTimerRef.current = window.setTimeout(() => {
-              if (!paused && !drawer) setHudVisible(false);
-            }, 3000);
-          }
-          return next;
-        });
+        setHudVisible(visible => !visible);
       }, 220);
     },
-    [drawer, isLocked, paused, seekTo, showUnlockHint, triggerSeekFeedback]
+    [drawer, isLocked, seekTo, showUnlockHint, triggerSeekFeedback]
   );
 
   const activeVttUrl =
@@ -2335,7 +2391,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       onMouseMove={isMobileLayout ? undefined : bumpHud}
       className={`fixed inset-x-0 bottom-0 z-50 flex flex-col justify-between ${
         isFullscreen || mobileOS ? "top-0" : "top-9"
-      } ${useLibmpv && !loadingStreams && !errorMsg && mpvReadyEpoch > 0 ? "bg-transparent" : "bg-[#08090C]"}`}
+      } ${useLibmpv && !loadingStreams && !errorMsg && mpvReadyEpoch > 0 ? "bg-transparent" : "bg-black"}`}
     >
       {/* Interactive transparent stage for embedded libmpv */}
       {useLibmpv && (
@@ -2352,6 +2408,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       {!useLibmpv && (
         <video
           ref={videoRef}
+          crossOrigin="anonymous"
           playsInline
           {...({
             "webkit-playsinline": "true",
@@ -2361,7 +2418,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           onDoubleClick={
             isMobileLayout ? undefined : () => void toggleFullscreen()
           }
-          onPlay={() => setPaused(false)}
+          onPlay={() => {
+            finished.current = null;
+            setPendingNext(null);
+            setPaused(false);
+          }}
           onPause={() => {
             if (videoSeek.current?.holding || !videoRef.current?.paused) return;
             setPaused(true);
@@ -2384,9 +2445,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           }}
           onLoadedMetadata={syncDuration}
           onDurationChange={syncDuration}
-          onEnded={() => {
-            void persistProgress(true);
-          }}
+          onEnded={() => void finishEpisode()}
           onError={() => {
             const mediaErr = videoRef.current?.error;
             if (!mediaErr) {
@@ -2425,7 +2484,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                   : t.common.error
             );
           }}
-          className={`absolute inset-0 h-full w-full ${
+          className={`absolute inset-0 h-full w-full bg-black ${
             videoFit === "cover" ? "object-cover" : "object-contain"
           }`}
         >
@@ -2461,6 +2520,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           preserveFallbackTrackRef={fallbackTrackRef}
           onFetchError={handleSubtitleFetchError}
         />
+      )}
+
+      {prefs.ambientVideo && activeStream && (useLibmpv || videoFit === "contain") && (
+        <AmbientBars key={activeStream.url} native={useLibmpv} videoRef={videoRef}
+          onUnavailable={setAmbientUnavailable} />
       )}
 
       {/* Mobile Brightness Dimming Overlay */}
@@ -2571,82 +2635,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         </div>
       )}
 
-      {/* Top HUD */}
-      <div
-        className={`relative z-10 items-center justify-between bg-gradient-to-b from-black/85 via-black/40 to-transparent pb-4 pl-[max(env(safe-area-inset-left),1rem)] pr-[max(env(safe-area-inset-right),1rem)] pt-[max(env(safe-area-inset-top),0.75rem)] md:px-6 md:py-4 ${
-          hudVisible && !isLocked ? "flex" : "hidden"
-        }`}
-      >
-        <div className="flex min-w-0 items-center gap-3 md:gap-4">
-          <button
-            type="button"
-            onClick={() => void handleExit()}
-            aria-label={t.player.back}
-            title={t.player.back}
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/15 text-white transition-all hover:border-[var(--accent-ice)]/45 hover:bg-white/20 active:scale-95 ${
-              isMobileLayout ? "bg-black/75" : "bg-white/10 backdrop-blur-sm"
-            }`}
-          >
-            <ChevronLeft className="h-5 w-5" strokeWidth={2.25} />
-          </button>
-          <div className="min-w-0">
-            <h2 className="truncate text-sm font-semibold text-white md:text-base">
-              {session.title}
-              {session.seasonNumber != null && session.episodeNumber != null
-                ? ` · S${session.seasonNumber} E${session.episodeNumber}`
-                : ""}
-            </h2>
-            {session.episodeTitle && (
-              <p className="truncate text-xs text-slate-300">
-                {session.episodeTitle}
-              </p>
-            )}
-          </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          {isMobileLayout && !useLibmpv && (
-            <button
-              type="button"
-              onClick={() => {
-                setVideoFit((f) => (f === "contain" ? "cover" : "contain"));
-                bumpHud();
-              }}
-              aria-label={videoFit === "cover" ? "Fit" : "Fill"}
-              title={videoFit === "cover" ? "Contain" : "Cover"}
-              className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-black/75 px-3 py-2 text-xs font-medium text-white hover:bg-white/20"
-            >
-              {videoFit === "cover" ? (
-                <Minimize className="h-4 w-4 text-[var(--accent-ice)]" />
-              ) : (
-                <Maximize className="h-4 w-4" />
-              )}
-            </button>
-          )}
-          {isMobileLayout && (
-            <button
-              type="button"
-              onClick={() => {
-                setDrawer(null);
-                setIsLocked(true);
-                setHudVisible(false);
-                showUnlockHint();
-              }}
-              title={t.player.lockScreen}
-              className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-black/75 px-3 py-2 text-xs font-medium text-white hover:bg-white/20"
-            >
-              <Lock className="h-4 w-4" />
-            </button>
-          )}
-          <span className="hidden rounded-full border border-[var(--accent-ice)]/40 bg-[var(--accent-ice)]/15 px-3 py-1 text-xs font-semibold text-[var(--accent-ice)] sm:inline-flex">
-            {useLibmpv
-              ? t.player.engineBadgeLibmpv
-              : t.player.engineBadgeWebview}
-          </span>
-        </div>
-      </div>
-
-      {/* Center Loading / Error / Mobile Transport Cluster */}
+      {/* Loading and error feedback */}
       {(() => {
         const hasError =
           !isFetchingStreams &&
@@ -2659,13 +2648,6 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             buffering ||
             reconnectingProxy) &&
           !hasError;
-        const showMobileCluster =
-          isMobileLayout &&
-          hudVisible &&
-          !isLocked &&
-          !hasError &&
-          !loadingStreams;
-
         return (
           <div className="pointer-events-none relative z-10 flex flex-1 items-center justify-center px-4">
             {showSpinner && (
@@ -2734,101 +2716,58 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               </div>
             )}
 
-            {showMobileCluster && !showSpinner && (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="pointer-events-auto flex items-center gap-7"
-              >
-                <button
-                  type="button"
-                  aria-label={t.player.seekBackward10}
-                  onClick={() => {
-                    seekTo(-10_000, true);
-                    triggerSeekFeedback("back");
-                    bumpHud();
-                  }}
-                  className="flex h-12 w-12 items-center justify-center rounded-full border border-white/15 bg-black/75 text-white transition active:scale-95"
-                >
-                  <RotateCcw className="h-5 w-5" />
-                </button>
-
-                <button
-                  type="button"
-                  aria-label={paused ? t.details.play : "Pause"}
-                  onClick={() => {
-                    togglePlay();
-                    bumpHud();
-                  }}
-                  className="flex h-[60px] w-[60px] items-center justify-center rounded-full border border-[var(--accent-ice)]/50 bg-[var(--accent-ice)] text-[#0B0E14] shadow-[0_0_24px_rgba(56,189,248,0.45)] transition active:scale-95"
-                >
-                  {paused ? (
-                    <Play className="ml-0.5 h-7 w-7 fill-current" />
-                  ) : (
-                    <Pause className="h-7 w-7 fill-current" />
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  aria-label={t.player.seekForward10}
-                  onClick={() => {
-                    seekTo(10_000, true);
-                    triggerSeekFeedback("forward");
-                    bumpHud();
-                  }}
-                  className="flex h-12 w-12 items-center justify-center rounded-full border border-white/15 bg-black/75 text-white transition active:scale-95"
-                >
-                  <RotateCw className="h-5 w-5" />
-                </button>
-              </div>
-            )}
           </div>
         );
       })()}
 
-      {/* Drawers (Servers / Subtitles): Mobile Bottom Sheet vs Desktop Side Drawer */}
       {drawer && (
         <>
-          {isMobileLayout && (
-            <div
-              onClick={() => setDrawer(null)}
-              className="fixed inset-0 z-20 bg-black/70"
-            />
-          )}
-          <div
-            className={
-              isMobileLayout
-                ? "fixed inset-x-0 bottom-0 z-30 max-h-[70vh] overflow-y-auto rounded-t-3xl border-t border-white/15 bg-[#141923]/95 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pl-[max(env(safe-area-inset-left),1rem)] pr-[max(env(safe-area-inset-right),1rem)] shadow-2xl"
-                : "relative z-20 mx-6 mb-2 ml-auto w-80 rounded-2xl border border-[#283347] bg-[#141923]/95 p-4 shadow-2xl backdrop-blur-md"
-            }
-          >
-          {isMobileLayout && (
-            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/20" />
-          )}
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-[#F8FAFC]">
-              {drawer === "servers"
+          <div className="pc-shade" onClick={() => setDrawer(null)} />
+          <div role="dialog" aria-modal="true" aria-labelledby="player-panel-heading"
+            className="pc-sheet" ref={panelRef} data-layout={layout} data-panel={drawer}
+            onKeyDown={e => {
+              if (e.key !== "Tab") return;
+              const elements = e.currentTarget.querySelectorAll<HTMLElement>(
+                "button:enabled,select:enabled,input:enabled:not([type=hidden]),[tabindex='0']"
+              );
+              const list = Array.from(elements).filter(node => node.getClientRects().length);
+              const first = list[0], last = list[list.length - 1];
+              if (e.target === (e.shiftKey ? first : last)) {
+                e.preventDefault();
+                (e.shiftKey ? last : first)?.focus();
+              }
+            }}>
+          <div className="pc-sheet-head">
+            <h3 id="player-panel-heading" className="font-semibold">
+              {drawer === "playback" ? t.settings.playbackOptions : drawer === "servers"
                 ? t.player.servers
                 : drawer === "audio"
-                  ? "Audio"
+                  ? (prefs.language === "tr" ? "Ses" : "Audio")
                   : t.player.subtitles}
             </h3>
             <button
               onClick={() => setDrawer(null)}
+              aria-label={t.settings.closePanel}
               className="rounded-lg p-1.5 text-[#94A3B8] hover:bg-white/10 hover:text-white"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
 
-          {drawer === "audio" ? (
+          {drawer === "playback" ? (
+            <PlaybackSettings unavailable={ambientUnavailable} prefs={prefs} onChange={changePlaybackOptions}
+              video={iosRuntime ? videoRef.current : null} hlsJs={Boolean(hlsRef.current)} />
+          ) : drawer === "audio" ? (
             <div className="max-h-64 space-y-2 overflow-y-auto">
               {audioTracks.map((tr) => (
                 <button
                   key={tr.id}
                   type="button"
                   onClick={() => {
+                    manualAudio.current = activeStream ?? null;
                     selectAudioTrack(tr);
+                    const choice = audioChoice(tr);
+                    if (choice) updatePreferences({ preferredAudioLang: choice });
                     setDrawer(null);
                   }}
                   className={`flex min-h-[48px] w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs transition ${
@@ -2855,6 +2794,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                 <button
                   key={`${s.serverName}_${idx}`}
                   onClick={() => {
+                    const choice = audioChoice(streamAudio(s));
+                    if (choice) updatePreferences({ preferredAudioLang: choice });
                     setSelectedStreamIdx(idx);
                     setErrorMsg(null);
                     setDrawer(null);
@@ -3210,252 +3151,41 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         </>
       )}
 
-      {/* Bottom HUD Controls */}
-      <div
-        className={`relative z-10 space-y-3 bg-gradient-to-t from-black/95 via-black/60 to-transparent pb-[calc(1rem+env(safe-area-inset-bottom))] pl-[max(env(safe-area-inset-left),1rem)] pr-[max(env(safe-area-inset-right),1rem)] pt-8 md:px-6 md:pb-5 ${
-          hudVisible && !isLocked ? "block" : "hidden"
-        }`}
-      >
-        {/* Sleek Custom Scrubber */}
-        <Timeline
-          videoRef={videoRef}
-          durationMs={durationMs}
-          store={position}
-          useExternalPosition={useLibmpv}
-          hudVisible={hudVisible && !isLocked}
-          onSeek={seekTo}
-          onInteract={bumpHud}
-          formatTime={formatTime}
-          compact={isMobileLayout}
-        />
-
-        {/* Control Buttons */}
-        {isMobileLayout ? (
-          <div className="flex w-full items-center justify-between gap-1">
-            <div className="flex min-h-[40px] shrink-0 items-center gap-1 rounded-full border border-white/10 bg-black/75 px-2 text-[11px] text-white">
-              <Gauge className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
-              <select
-                value={speed}
-                onChange={(e) => changeSpeed(Number(e.target.value))}
-                className="bg-transparent text-[11px] font-medium outline-none"
-              >
-                {[0.75, 1, 1.25, 1.5, 2].map((sp) => (
-                  <option key={sp} value={sp} className="bg-[#141923]">
-                    {sp}x
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <button
-              type="button"
-              onClick={() =>
-                setDrawer((d) => (d === "subtitles" ? null : "subtitles"))
-              }
-              className={`flex min-h-[40px] min-w-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition ${
-                drawer === "subtitles"
-                  ? "border-[var(--accent-ice)] bg-[var(--accent-ice)] text-[#0B0E14]"
-                  : "border-white/10 bg-black/75 text-white"
-              }`}
-            >
-              <Subtitles className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{t.player.subtitles}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                setDrawer((d) => (d === "servers" ? null : "servers"))
-              }
-              className={`flex min-h-[40px] min-w-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition ${
-                drawer === "servers"
-                  ? "border-[var(--accent-ice)] bg-[var(--accent-ice)] text-[#0B0E14]"
-                  : "border-white/10 bg-black/75 text-white"
-              }`}
-            >
-              <Server className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{t.player.servers}</span>
-            </button>
-
-            {audioTracks.length > 1 && (
-              <button
-                type="button"
-                onClick={() =>
-                  setDrawer((d) => (d === "audio" ? null : "audio"))
-                }
-                aria-label="Audio"
-                className={`flex min-h-[40px] min-w-[38px] shrink-0 items-center justify-center gap-1 rounded-full border px-2 text-[11px] font-medium transition ${
-                  drawer === "audio"
-                    ? "border-[var(--accent-ice)] bg-[var(--accent-ice)] text-[#0B0E14]"
-                    : "border-white/10 bg-black/75 text-white"
-                }`}
-              >
-                <Headphones className="h-3.5 w-3.5 shrink-0" />
-              </button>
-            )}
-
-            {nextEpisode && (
-              <button
-                type="button"
-                onClick={() => void handleNextEpisode()}
-                title={t.player.nextEpisode}
-                className="flex min-h-[40px] min-w-[38px] shrink-0 items-center justify-center gap-1 rounded-full border border-white/10 bg-black/75 px-2 text-[11px] font-semibold text-white transition active:bg-[var(--accent-ice)] active:text-[#0B0E14]"
-              >
-                <SkipForward className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
-                <span className="hidden sm:inline">{t.player.nextEpisode}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={toggleMute}
-              aria-label="Mute"
-              className="flex min-h-[40px] min-w-[38px] shrink-0 items-center justify-center rounded-full border border-white/10 bg-black/75 text-white"
-            >
-              {muted || volume === 0 ? (
-                <VolumeX className="h-4 w-4 text-rose-300" />
-              ) : (
-                <Volume2 className="h-4 w-4" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={toggleFullscreen}
-              aria-label={isFullscreen ? t.player.exitFullscreen : t.player.fullscreen}
-              className="flex min-h-[40px] min-w-[38px] shrink-0 items-center justify-center rounded-full border border-white/10 bg-black/75 text-white"
-            >
-              {isFullscreen ? (
-                <Minimize2 className="h-4 w-4" />
-              ) : (
-                <Maximize2 className="h-4 w-4" />
-              )}
-            </button>
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <button
-                onClick={togglePlay}
-                className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--accent-ice)] text-[#0B0E14] transition-transform hover:scale-105"
-              >
-                {paused ? (
-                  <Play className="ml-0.5 h-5 w-5 fill-current" />
-                ) : (
-                  <Pause className="h-5 w-5 fill-current" />
-                )}
-              </button>
-
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={toggleMute}
-                  className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg p-2 text-white hover:bg-white/10"
-                >
-                  {muted || volume === 0 ? (
-                    <VolumeX className="h-5 w-5" />
-                  ) : (
-                    <Volume2 className="h-5 w-5" />
-                  )}
-                </button>
-                {!iosRuntime && (
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={muted ? 0 : volume}
-                    onChange={(e) => changeVolume(Number(e.target.value))}
-                    className="w-24 accent-[var(--accent-ice)]"
-                  />
-                )}
-              </div>
-
-              {nextEpisode && (
-                <button
-                  onClick={() => void handleNextEpisode()}
-                  className="flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-ice)] hover:text-[#0B0E14]"
-                >
-                  <SkipForward className="h-4 w-4" />
-                  <span>{t.player.nextEpisode}</span>
-                </button>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2">
-              {/* Speed */}
-              <div className="flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-1.5 text-xs text-white">
-                <Gauge className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
-                <select
-                  value={speed}
-                  onChange={(e) => changeSpeed(Number(e.target.value))}
-                  className="bg-transparent text-xs font-medium outline-none"
-                >
-                  {[0.75, 1, 1.25, 1.5, 2].map((sp) => (
-                    <option key={sp} value={sp} className="bg-[#141923]">
-                      {sp}x
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <button
-                onClick={() =>
-                  setDrawer((d) => (d === "subtitles" ? null : "subtitles"))
-                }
-                className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium ${
-                  drawer === "subtitles"
-                    ? "bg-[var(--accent-ice)] text-[#0B0E14]"
-                    : "bg-white/10 text-white hover:bg-white/20"
-                }`}
-              >
-                <Subtitles className="h-4 w-4" />
-                <span>{t.player.subtitles}</span>
-              </button>
-
-              {audioTracks.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setDrawer((d) => (d === "audio" ? null : "audio"))
-                  }
-                  className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium ${
-                    drawer === "audio"
-                      ? "bg-[var(--accent-ice)] text-[#0B0E14]"
-                      : "bg-white/10 text-white hover:bg-white/20"
-                  }`}
-                >
-                  <Headphones className="h-4 w-4" />
-                  <span>Audio</span>
-                </button>
-              )}
-
-              <button
-                onClick={() =>
-                  setDrawer((d) => (d === "servers" ? null : "servers"))
-                }
-                className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium ${
-                  drawer === "servers"
-                    ? "bg-[var(--accent-ice)] text-[#0B0E14]"
-                    : "bg-white/10 text-white hover:bg-white/20"
-                }`}
-              >
-                <Server className="h-4 w-4" />
-                <span>{t.player.servers}</span>
-              </button>
-
-              <button
-                onClick={toggleFullscreen}
-                className="rounded-xl bg-white/10 p-2 text-white hover:bg-white/20"
-              >
-                {isFullscreen ? (
-                  <Minimize2 className="h-4 w-4" />
-                ) : (
-                  <Maximize2 className="h-4 w-4" />
-                )}
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
+      <PlayerControls
+        session={session} layout={layout} t={t} tr={prefs.language === "tr"} panel={drawer}
+        mobile={isMobileLayout} show={hudVisible && !isLocked}
+        canTransport={!loadingStreams && !buffering && !errorMsg && !streamError && !!activeStream}
+        paused={paused} muted={muted} fullscreen={isFullscreen} cover={videoFit === "cover"}
+        volume={volume} speed={speed} audio={audioTracks.length > 1}
+        onPanel={setDrawer} onExit={handleExit}
+        onFit={isMobileLayout && !useLibmpv ? () => {
+          setVideoFit(f => f === "contain" ? "cover" : "contain");
+          bumpHud();
+        } : undefined}
+        onLock={() => { setIsLocked(true); setHudVisible(false); showUnlockHint(); }}
+        onSeek={seconds => {
+          seekTo(seconds * 1000, true);
+          triggerSeekFeedback(seconds < 0 ? "back" : "forward");
+          bumpHud();
+        }}
+        onNext={nextEpisode ? () => void handleNextEpisode() : undefined}
+        onToggle={() => { togglePlay(); bumpHud(); }}
+        onMute={toggleMute} onFullscreen={toggleFullscreen}
+        onVolume={changeVolume} onSpeed={changeSpeed}
+        timeline={
+          <Timeline
+            videoRef={videoRef}
+            durationMs={durationMs}
+            store={position}
+            useExternalPosition={useLibmpv}
+            hudVisible={hudVisible && !isLocked}
+            onSeek={seekTo}
+            onInteract={bumpHud}
+            formatTime={formatTime}
+            compact={isMobileLayout}
+          />
+        }
+      />
     </div>
   );
 }

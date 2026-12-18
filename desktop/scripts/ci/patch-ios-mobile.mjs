@@ -227,7 +227,15 @@ const ORIENTATION_BRIDGE_MM = `#import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #include <stdint.h>
 
+// Report only the system's coarse thermal state to the local player, without polling.
+static NSString *atris_thermal_script(void) {
+    return [NSString stringWithFormat:
+        @"if (location.protocol === 'tauri:' || location.hostname === 'tauri.localhost' || location.hostname === 'localhost') { window.__atrisThermal = %ld; window.dispatchEvent(new Event('atris-thermal')); }",
+        (long)[NSProcessInfo processInfo].thermalState];
+}
+
 @interface WKWebView (AtrisAutoplay)
+- (void)atrisThermalChanged:(NSNotification *)notification;
 - (instancetype)initAtrisWithFrame:(CGRect)frame
                      configuration:(WKWebViewConfiguration *)configuration;
 @end
@@ -240,7 +248,23 @@ const ORIENTATION_BRIDGE_MM = `#import <UIKit/UIKit.h>
         configuration.allowsInlineMediaPlayback = YES;
         configuration.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     }
-    return [self initAtrisWithFrame:frame configuration:configuration];
+    WKUserScript *thermal = [[WKUserScript alloc] initWithSource:atris_thermal_script()
+        injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES];
+    [configuration.userContentController addUserScript:thermal];
+    WKWebView *view = [self initAtrisWithFrame:frame configuration:configuration];
+    if (view) {
+        [[NSNotificationCenter defaultCenter] addObserver:view selector:@selector(atrisThermalChanged:)
+            name:NSProcessInfoThermalStateDidChangeNotification object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:view selector:@selector(atrisThermalChanged:)
+            name:UIApplicationDidBecomeActiveNotification object:nil];
+    }
+    return view;
+}
+
+- (void)atrisThermalChanged:(NSNotification *)notification {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self evaluateJavaScript:atris_thermal_script() completionHandler:nil];
+    });
 }
 
 @end

@@ -4,7 +4,7 @@
 
 # AtrisStream
 
-**Açık Kaynaklı Çok Platformlu Medya Oynatıcı & Hibrit Dinamik Kaynak Motoru (`v0.2.28`)**
+**Açık Kaynaklı Çok Platformlu Medya Oynatıcı & Hibrit Dinamik Kaynak Motoru (`v0.2.29`)**
 
 [![Android TV CI](https://github.com/merteren97/AtrisStream/actions/workflows/android-ci.yml/badge.svg)](https://github.com/merteren97/AtrisStream/actions/workflows/android-ci.yml)
 [![Desktop CI](https://github.com/merteren97/AtrisStream/actions/workflows/desktop-ci.yml/badge.svg)](https://github.com/merteren97/AtrisStream/actions/workflows/desktop-ci.yml)
@@ -44,7 +44,7 @@ Tüm 5 platform için derlenmiş kurulum paketleri GitHub Actions üzerinden oto
 
 ---
 
-## Öne Çıkan Özellikler (`v0.2.28`)
+## Öne Çıkan Özellikler (`v0.2.29`)
 
 ### V4 Prism Tasarımı ve 6 Dinamik Vurgu Teması
 - **Android TV**, **LG webOS TV**, **Masaüstü** ve **Mobil** genelinde birleşik **V4 Prism** görsel dili.
@@ -154,7 +154,7 @@ AtrisStream/
 │           ├── atris-proxy/     # Yerel axum HTTP/HLS proxy, iOS AVPlayer köprüsü, XOR & SRT/ASS -> VTT
 │           └── atris-sync/      # mDNS (_atrisstream._tcp) keşfi, 6 haneli PIN & LAN APK gönderimi
 ├── webos/                       # LG webOS TV uygulaması (com.atrishub.atrisstream.webos, 1920x1080)
-│   ├── appinfo.json             # webOS uygulama manifesti (v0.2.28)
+│   ├── appinfo.json             # webOS uygulama manifesti (v0.2.29)
 │   ├── src/                     # React 19 + Vite 6 + Zustand + hls.js + D-pad spatialNav.ts
 │   ├── service-src/             # TypeScript Node 12 Luna Bus / HTTP RPC servisi (51 metot)
 │   ├── service-tests/           # Node servis birim testleri (node --test service-tests/*.test.mjs)

@@ -370,8 +370,8 @@ export function SubtitleOverlay({
           continue;
         }
         if (fallbackTrack && tracks[i] === fallbackTrack) {
-          if (tracks[i].mode !== "hidden") {
-            tracks[i].mode = "hidden";
+          if (tracks[i].mode !== "disabled") {
+            tracks[i].mode = "disabled";
           }
           continue;
         }
@@ -382,6 +382,7 @@ export function SubtitleOverlay({
     };
 
     const syncCues = () => {
+      if ((video as HTMLVideoElement & { webkitDisplayingFullscreen?: boolean }).webkitDisplayingFullscreen) return;
       const currentCues = cuesRef.current;
       if (currentCues.length === 0) {
         if (lastJoinedRef.current !== "") {
@@ -406,7 +407,8 @@ export function SubtitleOverlay({
     video.addEventListener("loadeddata", syncCues);
     video.addEventListener("durationchange", syncCues);
     video.addEventListener("playing", syncCues);
-    video.addEventListener("timeupdate", syncCues);
+    if (vttText || vttUrl) video.addEventListener("timeupdate", syncCues);
+    video.addEventListener("webkitendfullscreen", syncCues);
     video.addEventListener("seeked", syncCues);
 
     const textTracks = video.textTracks;
@@ -422,6 +424,7 @@ export function SubtitleOverlay({
       video.removeEventListener("durationchange", syncCues);
       video.removeEventListener("playing", syncCues);
       video.removeEventListener("timeupdate", syncCues);
+      video.removeEventListener("webkitendfullscreen", syncCues);
       video.removeEventListener("seeked", syncCues);
       if (hasAddTrack) {
         textTracks.removeEventListener("addtrack", disableNativeTracks);
@@ -486,8 +489,6 @@ export function SubtitleOverlay({
       className="absolute inset-x-0 pointer-events-none z-20 flex justify-center px-4"
       style={{
         bottom: `calc(${clampedOffsetPct}% + env(safe-area-inset-bottom, 0px))`,
-        transform: "translateZ(0)",
-        WebkitTransform: "translateZ(0)",
       }}
     >
       <div

@@ -853,7 +853,9 @@ pub async fn save_preferences(
     state
         .storage
         .save_preferences(&prefs)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    state.mpv.set_ambient(prefs.ambient_video);
+    Ok(())
 }
 
 #[tauri::command]
@@ -966,6 +968,7 @@ pub async fn mpv_load(
     top_inset_logical: Option<f64>,
 ) -> Result<(), String> {
     let prefs = state.storage.get_preferences().unwrap_or_default();
+    state.mpv.set_ambient(prefs.ambient_video);
     let appearance = subtitle_appearance.unwrap_or(prefs.subtitle_appearance);
     let mpv = Arc::clone(&state.mpv);
     let headers = headers.unwrap_or_default();

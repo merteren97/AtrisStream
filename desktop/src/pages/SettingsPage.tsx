@@ -1,3 +1,4 @@
+import { PlaybackSettings } from "../features/player/PlaybackSettings";
 import { useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { useQuery } from "@tanstack/react-query";
@@ -379,6 +380,7 @@ export function SettingsPage() {
             <option value="480p">480p</option>
           </select>
         </div>
+        <PlaybackSettings prefs={prefs} onChange={updatePrefs} />
       </section>
 
       {/* Subtitles */}

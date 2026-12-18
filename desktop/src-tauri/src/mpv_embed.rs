@@ -104,8 +104,7 @@ mod platform {
     fn ensure_class_registered() {
         REGISTER_CLASS.call_once(|| unsafe {
             let hinstance = GetModuleHandleW(std::ptr::null());
-            // COLORREF 0x00BBGGRR for #0B0E14
-            let bg_brush = CreateSolidBrush(0x0014_0E0B);
+            let bg_brush = CreateSolidBrush(0);
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 style: CS_OWNDC | CS_HREDRAW | CS_VREDRAW,

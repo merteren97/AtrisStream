@@ -35,6 +35,78 @@ const MPV_EVENT_PROPERTY_CHANGE: c_int = 22;
 const MPV_END_FILE_REASON_EOF: c_int = 0;
 const MPV_END_FILE_REASON_ERROR: c_int = 4;
 
+const AMBIENT_REPLY: u64 = 2;
+const MPV_FORMAT_BYTE_ARRAY: c_int = 9;
+
+#[repr(C)]
+struct MpvByteArray {
+    data: *const u8,
+    size: usize,
+}
+
+#[derive(Clone, Serialize)]
+struct EdgeSample {
+    aspect: f64,
+    colors: Vec<u8>,
+}
+
+// The command reply owns the node and all its children until the next wait_event.
+// Extract a small palette here. No frame crosses IPC or gets written to disk.
+unsafe fn ambient_sample(event: &MpvEvent) -> Option<EdgeSample> {
+    if event.error < 0 || event.event_id != MPV_EVENT_COMMAND_REPLY
+        || event.reply_userdata != AMBIENT_REPLY {
+        return None;
+    }
+    // mpv_event_command's first field is its mpv_node result.
+    let result = event.data.cast::<MpvNode>().as_ref()?;
+    if result.format != MPV_FORMAT_NODE_MAP { return None; }
+    let map = result.u.list.as_ref()?;
+    if !(1..=32).contains(&map.num) || map.keys.is_null() || map.values.is_null() {
+        return None;
+    }
+    let (mut w, mut h, mut stride) = (0, 0, 0);
+    let mut bytes = None;
+    let mut bgr = false;
+    for i in 0..map.num as usize {
+        let key = *map.keys.add(i);
+        if key.is_null() { return None; }
+        let value = &*map.values.add(i);
+        match (CStr::from_ptr(key).to_bytes(), value.format) {
+            (b"w", MPV_FORMAT_INT64) => w = usize::try_from(value.u.int64).ok()?,
+            (b"h", MPV_FORMAT_INT64) => h = usize::try_from(value.u.int64).ok()?,
+            (b"stride", MPV_FORMAT_INT64) => stride = usize::try_from(value.u.int64).ok()?,
+            (b"format", MPV_FORMAT_STRING) if !value.u.string.is_null() => {
+                bgr = CStr::from_ptr(value.u.string).to_bytes() == b"bgr0";
+            }
+            (b"data", MPV_FORMAT_BYTE_ARRAY) => bytes = value.u.bytes.as_ref(),
+            _ => {}
+        }
+    }
+    let bytes = bytes?;
+    if !bgr || bytes.data.is_null() || !(1..=32768).contains(&w) || !(1..=32768).contains(&h)
+        || stride < w * 4 || stride.checked_mul(h)? > bytes.size || bytes.size > isize::MAX as usize {
+        return None;
+    }
+    let pixels = std::slice::from_raw_parts(bytes.data, bytes.size);
+    let mut colors = Vec::with_capacity(36);
+    for edge in 0..4 {
+        for band in 0..3 {
+            let mut sum = [0u32; 3];
+            for j in 0..12 {
+                let along = band * 4 + j % 4;
+                let across = if edge % 2 == 0 { j / 4 } else { 11 - j / 4 };
+                let (x, y) = if edge < 2 { (across, along) } else { (along, across) };
+                let index = ((2*y + 1)*h/24)*stride + ((2*x + 1)*w/24)*4;
+                for channel in 0..3 {
+                    sum[channel] += pixels[index + 2 - channel] as u32;
+                }
+            }
+            colors.extend(sum.map(|v| (v / 12) as u8));
+        }
+    }
+    Some(EdgeSample { aspect: w as f64 / h as f64, colors })
+}
+
 #[repr(C)]
 struct MpvHandle {
     _private: [u8; 0],
@@ -63,6 +135,7 @@ struct MpvEventEndFile {
 
 #[repr(C)]
 union MpvNodeValue {
+    bytes: *mut MpvByteArray,
     string: *mut c_char,
     flag: c_int,
     int64: i64,
@@ -336,6 +409,8 @@ pub struct MpvAudioTrack {
     pub title: Option<String>,
     pub lang: Option<String>,
     pub selected: bool,
+    #[serde(default)]
+    pub original: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -380,6 +455,7 @@ struct ActiveSession {
 }
 
 pub struct MpvController {
+    ambient: Arc<AtomicBool>,
     session: Mutex<Option<ActiveSession>>,
     state: Arc<Mutex<MpvPlaybackState>>,
 }
@@ -393,9 +469,14 @@ impl Default for MpvController {
 impl MpvController {
     pub fn new() -> Self {
         Self {
+            ambient: Arc::new(AtomicBool::new(false)),
             session: Mutex::new(None),
             state: Arc::new(Mutex::new(MpvPlaybackState::default())),
         }
+    }
+
+    pub fn set_ambient(&self, enabled: bool) {
+        self.ambient.store(enabled, Ordering::Relaxed);
     }
 
     pub fn probe(webview_proxy_port: u16) -> PlayerCapabilities {
@@ -504,6 +585,7 @@ impl MpvController {
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let thread_stop = stop_flag.clone();
+        let ambient = self.ambient.clone();
         let thread_api = api.clone();
         let thread_state = self.state.clone();
         let handle_ptr = MpvHandlePtr(ctx);
@@ -516,6 +598,10 @@ impl MpvController {
             let handle_ptr = handle_ptr;
             let ctx_ptr = handle_ptr.0;
             let mut file_loaded = false;
+            let mut ambient_pending = false;
+            let mut last_sample = None;
+            let mut failures = 0;
+            let mut last_check = Instant::now();
             let mut seen_time_pos = false;
             let mut seen_duration = false;
             let mut recovery_attempts: u8 = 0;
@@ -572,6 +658,15 @@ impl MpvController {
                         if file_loaded && ev.reply_userdata == SUBTITLE_REPLY =>
                     {
                         add_next_subtitle();
+                    }
+                    MPV_EVENT_COMMAND_REPLY if ev.reply_userdata == AMBIENT_REPLY => {
+                        ambient_pending = false;
+                        if file_loaded && ambient.load(Ordering::Relaxed) {
+                            let sample = unsafe { ambient_sample(ev) };
+                            if sample.is_none() { last_sample = None; }
+                            failures = if sample.is_some() { 0 } else { failures + 1 };
+                            let _ = app_handle.emit("mpv-ambient", sample);
+                        }
                     }
                     MPV_EVENT_END_FILE => {
                         file_loaded = false;
@@ -664,6 +759,33 @@ impl MpvController {
                         }
                     }
                     _ => {}
+                }
+
+                // At most one async frame read in flight. Skip full-frame, paused
+                // and unchanged pictures; retry transient decoder startup failures.
+                if !ambient.load(Ordering::Relaxed) {
+                    failures = 0;
+                    last_sample = None;
+                } else if file_loaded && !ambient_pending && failures < 3 &&
+                    last_check.elapsed() >= Duration::from_millis(1500) {
+                    last_check = Instant::now();
+                    let position = thread_state.lock().ok().map(|s| s.position_ms);
+                    let aspect = thread_api.get_property_f64(ctx_ptr, "video-params/aspect");
+                    let width = thread_api.get_property_f64(ctx_ptr, "osd-width");
+                    let height = thread_api.get_property_f64(ctx_ptr, "osd-height");
+                    let fills = matches!((width,height,aspect), (Some(w),Some(h),Some(a))
+                        if h > 0.0 && (w-h*a).abs() < 2.0);
+                    let key = (position, width, height);
+                    if !fills && last_sample != Some(key) {
+                        ambient_pending = thread_api.dispatch(ctx_ptr,
+                            &["screenshot-raw", "video"], Some(AMBIENT_REPLY)).is_ok();
+                        if ambient_pending {
+                            last_sample = Some(key);
+                        } else {
+                            failures += 1;
+                            let _ = app_handle.emit("mpv-ambient", Option::<EdgeSample>::None);
+                        }
+                    }
                 }
 
                 if file_loaded
@@ -957,7 +1079,7 @@ fn build_embed_options(hardware_decoding: bool) -> Vec<(&'static str, &'static s
         ("input-vo-keyboard", "no"),
         ("cursor-autohide", "no"),
         ("force-window", "no"),
-        ("background-color", "#0B0E14"),
+        ("background-color", "#000000"),
     ];
     #[cfg(target_os = "windows")]
     opts.push(("vo", "gpu"));
@@ -1044,6 +1166,7 @@ unsafe fn parse_audio_tracks_from_node(node: &MpvNode) -> Vec<MpvAudioTrack> {
         let mut title: Option<String> = None;
         let mut lang: Option<String> = None;
         let mut selected = false;
+        let mut original = false;
 
         let map_count = map.num as usize;
         for j in 0..map_count {
@@ -1072,6 +1195,9 @@ unsafe fn parse_audio_tracks_from_node(node: &MpvNode) -> Vec<MpvAudioTrack> {
                         lang = Some(s);
                     }
                 }
+                "original" if val.format == MPV_FORMAT_FLAG => {
+                    original = val.u.flag != 0;
+                }
                 "selected" if val.format == MPV_FORMAT_FLAG => {
                     selected = val.u.flag != 0;
                 }
@@ -1086,6 +1212,7 @@ unsafe fn parse_audio_tracks_from_node(node: &MpvNode) -> Vec<MpvAudioTrack> {
                     title,
                     lang,
                     selected,
+                    original,
                 });
             }
         }
@@ -1137,6 +1264,35 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires local libmpv and an ATRIS_TEST_MEDIA video"]
+    fn native_ambient_palette() {
+        let path = std::env::var("ATRIS_TEST_MEDIA").unwrap();
+        let (_, api) = find_and_load_libmpv().expect("libmpv");
+        let ctx = unsafe { (api.mpv_create)() };
+        assert!(!ctx.is_null());
+        for (name, value) in [("vo", "null"), ("ao", "null"), ("pause", "yes")] {
+            api.set_option_str(ctx, name, value).unwrap();
+        }
+        assert_eq!(unsafe { (api.mpv_initialize)(ctx) }, 0);
+        api.command(ctx, &["loadfile", &path]).unwrap();
+        let start = Instant::now();
+        let mut palette = None;
+        while start.elapsed() < Duration::from_secs(6) {
+            let ev = unsafe { &*(api.mpv_wait_event)(ctx, 0.1) };
+            if ev.event_id == 21 { // MPV_EVENT_PLAYBACK_RESTART
+                api.dispatch(ctx, &["screenshot-raw", "video"], Some(AMBIENT_REPLY)).unwrap();
+            } else if ev.event_id == MPV_EVENT_COMMAND_REPLY && ev.reply_userdata == AMBIENT_REPLY {
+                palette = unsafe { ambient_sample(ev) };
+                break;
+            }
+        }
+        unsafe { (api.mpv_terminate_destroy)(ctx) };
+        let palette = palette.expect("expected edge colors from video");
+        assert_eq!(palette.colors.len(), 36);
+        assert!(palette.aspect.is_finite() && palette.aspect > 0.0);
+    }
+
+    #[test]
     fn seconds_to_ms_clamps_negative_and_rounds() {
         assert_eq!(seconds_to_ms(0.0), 0);
         assert_eq!(seconds_to_ms(-5.0), 0);
@@ -1155,7 +1311,7 @@ mod tests {
         assert!(opts.contains(&("input-vo-keyboard", "no")));
         assert!(opts.contains(&("cursor-autohide", "no")));
         assert!(opts.contains(&("force-window", "no")));
-        assert!(opts.contains(&("background-color", "#0B0E14")));
+        assert!(opts.contains(&("background-color", "#000000")));
 
         let sw_opts = build_embed_options(false);
         assert!(sw_opts.contains(&("hwdec", "no")));
@@ -1326,6 +1482,7 @@ mod tests {
                 title: Some("Japanese 2.0".to_string()),
                 lang: Some("jpn".to_string()),
                 selected: true,
+                original: false,
             }]
         );
 
