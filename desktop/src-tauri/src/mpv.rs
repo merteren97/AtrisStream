@@ -12,6 +12,7 @@ use std::{
         Arc, Mutex,
     },
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 use tauri::{Emitter, Manager, WebviewWindow};
 
@@ -26,6 +27,8 @@ const MPV_FORMAT_NODE_MAP: c_int = 8;
 const MPV_EVENT_NONE: c_int = 0;
 const MPV_EVENT_SHUTDOWN: c_int = 1;
 const MPV_EVENT_END_FILE: c_int = 7;
+const MPV_EVENT_COMMAND_REPLY: c_int = 5;
+const SUBTITLE_REPLY: u64 = 1;
 const MPV_EVENT_FILE_LOADED: c_int = 8;
 const MPV_EVENT_PROPERTY_CHANGE: c_int = 22;
 
@@ -91,6 +94,7 @@ type FnMpvSetOptionString =
 type FnMpvSetOption =
     unsafe extern "C" fn(*mut MpvHandle, *const c_char, c_int, *mut c_void) -> c_int;
 type FnMpvInitialize = unsafe extern "C" fn(*mut MpvHandle) -> c_int;
+type FnMpvCommandAsync = unsafe extern "C" fn(*mut MpvHandle, u64, *const *const c_char) -> c_int;
 type FnMpvCommand = unsafe extern "C" fn(*mut MpvHandle, *const *const c_char) -> c_int;
 type FnMpvSetPropertyString =
     unsafe extern "C" fn(*mut MpvHandle, *const c_char, *const c_char) -> c_int;
@@ -108,8 +112,8 @@ struct MpvApi {
     mpv_set_option: FnMpvSetOption,
     mpv_initialize: FnMpvInitialize,
     mpv_command: FnMpvCommand,
+    mpv_command_async: FnMpvCommandAsync,
     mpv_set_property_string: FnMpvSetPropertyString,
-    #[allow(dead_code)]
     mpv_get_property: FnMpvGetProperty,
     mpv_observe_property: FnMpvObserveProperty,
     mpv_wait_event: FnMpvWaitEvent,
@@ -137,6 +141,9 @@ impl MpvApi {
             let mpv_initialize = *lib
                 .get::<FnMpvInitialize>(b"mpv_initialize\0")
                 .map_err(|e| format!("Missing mpv_initialize: {e}"))?;
+            let mpv_command_async = *lib
+                .get::<FnMpvCommandAsync>(b"mpv_command_async\0")
+                .map_err(|e| format!("Missing mpv_command_async: {e}"))?;
             let mpv_command = *lib
                 .get::<FnMpvCommand>(b"mpv_command\0")
                 .map_err(|e| format!("Missing mpv_command: {e}"))?;
@@ -163,6 +170,7 @@ impl MpvApi {
                 mpv_set_option,
                 mpv_initialize,
                 mpv_command,
+                mpv_command_async,
                 mpv_set_property_string,
                 mpv_get_property,
                 mpv_observe_property,
@@ -251,22 +259,60 @@ impl MpvApi {
         Ok(())
     }
 
-    fn observe_property(&self, ctx: *mut MpvHandle, name: &str, format: c_int) {
-        if let Ok(c_name) = CString::new(name) {
-            unsafe {
-                (self.mpv_observe_property)(ctx, 0, c_name.as_ptr(), format);
-            }
+    fn get_property_f64(&self, ctx: *mut MpvHandle, name: &str) -> Option<f64> {
+        let c_name = CString::new(name).ok()?;
+        let mut val: c_double = 0.0;
+        let rc = unsafe {
+            (self.mpv_get_property)(
+                ctx,
+                c_name.as_ptr(),
+                MPV_FORMAT_DOUBLE,
+                (&mut val as *mut c_double).cast::<c_void>(),
+            )
+        };
+        if rc >= 0 && val.is_finite() {
+            Some(val)
+        } else {
+            None
         }
     }
 
+    fn observe_property(
+        &self,
+        ctx: *mut MpvHandle,
+        name: &str,
+        format: c_int,
+    ) -> Result<(), String> {
+        let c_name = CString::new(name).map_err(|e| e.to_string())?;
+        let rc = unsafe { (self.mpv_observe_property)(ctx, 0, c_name.as_ptr(), format) };
+        if rc < 0 {
+            return Err(format!("mpv_observe_property({name}) failed with {rc}"));
+        }
+        Ok(())
+    }
+
     fn command(&self, ctx: *mut MpvHandle, args: &[&str]) -> Result<(), String> {
+        self.dispatch(ctx, args, None)
+    }
+
+    fn dispatch(
+        &self,
+        ctx: *mut MpvHandle,
+        args: &[&str],
+        reply: Option<u64>,
+    ) -> Result<(), String> {
         let c_strings: Vec<CString> = args
             .iter()
             .map(|a| CString::new(*a).map_err(|e| e.to_string()))
             .collect::<Result<Vec<_>, _>>()?;
         let mut ptrs: Vec<*const c_char> = c_strings.iter().map(|s| s.as_ptr()).collect();
         ptrs.push(ptr::null());
-        let rc = unsafe { (self.mpv_command)(ctx, ptrs.as_ptr()) };
+        let rc = unsafe {
+            match reply {
+                Some(id) => (self.mpv_command_async)(ctx, id, ptrs.as_ptr()),
+                None => (self.mpv_command)(ctx, ptrs.as_ptr()),
+            }
+        };
         if rc < 0 {
             return Err(format!("mpv_command({args:?}) failed with {rc}"));
         }
@@ -384,12 +430,8 @@ impl MpvController {
     ) -> Result<(), String> {
         let _ = self.stop();
 
-        let (_path, api) = find_and_load_libmpv().ok_or_else(|| {
-            format!(
-                "libmpv is not installed. {}",
-                platform_install_hint()
-            )
-        })?;
+        let (_path, api) = find_and_load_libmpv()
+            .ok_or_else(|| format!("libmpv is not installed. {}", platform_install_hint()))?;
         let api = Arc::new(api);
 
         let embed_host = MpvEmbedHost::attach(&window, top_inset_logical)?;
@@ -427,13 +469,13 @@ impl MpvController {
                 return Err(format!("mpv_initialize() failed with {rc}"));
             }
 
-            api.observe_property(ctx, "time-pos", MPV_FORMAT_DOUBLE);
-            api.observe_property(ctx, "duration", MPV_FORMAT_DOUBLE);
-            api.observe_property(ctx, "pause", MPV_FORMAT_FLAG);
-            api.observe_property(ctx, "paused-for-cache", MPV_FORMAT_FLAG);
-            api.observe_property(ctx, "volume", MPV_FORMAT_DOUBLE);
-            api.observe_property(ctx, "speed", MPV_FORMAT_DOUBLE);
-            api.observe_property(ctx, "track-list", MPV_FORMAT_NODE);
+            api.observe_property(ctx, "time-pos", MPV_FORMAT_DOUBLE)?;
+            api.observe_property(ctx, "duration", MPV_FORMAT_DOUBLE)?;
+            api.observe_property(ctx, "pause", MPV_FORMAT_FLAG)?;
+            api.observe_property(ctx, "paused-for-cache", MPV_FORMAT_FLAG)?;
+            api.observe_property(ctx, "volume", MPV_FORMAT_DOUBLE)?;
+            api.observe_property(ctx, "speed", MPV_FORMAT_DOUBLE)?;
+            api.observe_property(ctx, "track-list", MPV_FORMAT_NODE)?;
 
             Ok(())
         })();
@@ -465,11 +507,32 @@ impl MpvController {
         let thread_api = api.clone();
         let thread_state = self.state.clone();
         let handle_ptr = MpvHandlePtr(ctx);
-        let mut pending_subtitles = subtitles;
+        let mut pending_subtitles = subtitles.into_iter();
+
+        const MAX_TIMING_RECOVERY_ATTEMPTS: u8 = 15;
+        const TIMING_RECOVERY_INTERVAL: Duration = Duration::from_millis(200);
 
         let join_handle = thread::spawn(move || {
             let handle_ptr = handle_ptr;
             let ctx_ptr = handle_ptr.0;
+            let mut file_loaded = false;
+            let mut seen_time_pos = false;
+            let mut seen_duration = false;
+            let mut recovery_attempts: u8 = 0;
+            let mut last_recovery_at = Instant::now();
+            // One outstanding command preserves track order without blocking timing events.
+            let mut add_next_subtitle = || {
+                for sub in pending_subtitles.by_ref() {
+                    let args = ["sub-add", &sub.url, "auto", &sub.label, &sub.language];
+                    if thread_api
+                        .dispatch(ctx_ptr, &args, Some(SUBTITLE_REPLY))
+                        .is_ok()
+                    {
+                        break;
+                    }
+                }
+            };
+
             while !thread_stop.load(Ordering::Relaxed) {
                 let event_ptr = unsafe { (thread_api.mpv_wait_event)(ctx_ptr, 0.2) };
                 if event_ptr.is_null() {
@@ -486,19 +549,32 @@ impl MpvController {
                         break;
                     }
                     MPV_EVENT_FILE_LOADED => {
-                        for sub in pending_subtitles.drain(..) {
-                            let _ = thread_api.command(
-                                ctx_ptr,
-                                &["sub-add", &sub.url, "auto", &sub.label, &sub.language],
-                            );
-                        }
+                        file_loaded = true;
+                        recovery_attempts = 0;
+                        last_recovery_at = Instant::now();
+
                         if let Ok(mut st) = thread_state.lock() {
+                            recover_missing_timing(
+                                &thread_api,
+                                ctx_ptr,
+                                &mut st,
+                                &mut seen_time_pos,
+                                &mut seen_duration,
+                            );
                             st.active = true;
                             st.buffering = false;
                             let _ = app_handle.emit("mpv-state", st.clone());
                         }
+
+                        add_next_subtitle();
+                    }
+                    MPV_EVENT_COMMAND_REPLY
+                        if file_loaded && ev.reply_userdata == SUBTITLE_REPLY =>
+                    {
+                        add_next_subtitle();
                     }
                     MPV_EVENT_END_FILE => {
+                        file_loaded = false;
                         let (eof, err_msg) = if !ev.data.is_null() {
                             let end = unsafe { &*ev.data.cast::<MpvEventEndFile>() };
                             let is_eof = end.reason == MPV_END_FILE_REASON_EOF;
@@ -530,16 +606,28 @@ impl MpvController {
                                 match (name.as_ref(), prop.format) {
                                     ("time-pos", MPV_FORMAT_DOUBLE) => {
                                         let val = unsafe { *prop.data.cast::<f64>() };
-                                        let ms = (val * 1000.0).round() as i64;
-                                        if (ms - st.position_ms).abs() >= 250 {
-                                            st.position_ms = ms.max(0);
-                                            changed = true;
+                                        if val.is_finite() {
+                                            let first_time_pos = !seen_time_pos;
+                                            seen_time_pos = true;
+                                            let ms = seconds_to_ms(val);
+                                            if (first_time_pos && ms != st.position_ms)
+                                                || (ms - st.position_ms).abs() >= 250
+                                            {
+                                                st.position_ms = ms;
+                                                changed = true;
+                                            }
                                         }
                                     }
                                     ("duration", MPV_FORMAT_DOUBLE) => {
                                         let val = unsafe { *prop.data.cast::<f64>() };
-                                        st.duration_ms = (val * 1000.0).round().max(0.0) as i64;
-                                        changed = true;
+                                        if val.is_finite() && val > 0.0 {
+                                            seen_duration = true;
+                                            let ms = seconds_to_ms(val);
+                                            if st.duration_ms != ms {
+                                                st.duration_ms = ms;
+                                                changed = true;
+                                            }
+                                        }
                                     }
                                     ("pause", MPV_FORMAT_FLAG) => {
                                         let val = unsafe { *prop.data.cast::<c_int>() };
@@ -576,6 +664,26 @@ impl MpvController {
                         }
                     }
                     _ => {}
+                }
+
+                if file_loaded
+                    && (!seen_time_pos || !seen_duration)
+                    && recovery_attempts < MAX_TIMING_RECOVERY_ATTEMPTS
+                    && last_recovery_at.elapsed() >= TIMING_RECOVERY_INTERVAL
+                {
+                    recovery_attempts += 1;
+                    last_recovery_at = Instant::now();
+                    if let Ok(mut st) = thread_state.lock() {
+                        if recover_missing_timing(
+                            &thread_api,
+                            ctx_ptr,
+                            &mut st,
+                            &mut seen_time_pos,
+                            &mut seen_duration,
+                        ) {
+                            let _ = app_handle.emit("mpv-state", st.clone());
+                        }
+                    }
                 }
             }
         });
@@ -735,6 +843,43 @@ impl Drop for MpvController {
     fn drop(&mut self) {
         let _ = self.stop();
     }
+}
+
+fn seconds_to_ms(val: f64) -> i64 {
+    (val * 1000.0).round().max(0.0) as i64
+}
+
+fn recover_missing_timing(
+    api: &MpvApi,
+    ctx: *mut MpvHandle,
+    st: &mut MpvPlaybackState,
+    seen_time_pos: &mut bool,
+    seen_duration: &mut bool,
+) -> bool {
+    let mut changed = false;
+    if !*seen_time_pos {
+        if let Some(val) = api.get_property_f64(ctx, "time-pos") {
+            *seen_time_pos = true;
+            let ms = seconds_to_ms(val);
+            if st.position_ms != ms {
+                st.position_ms = ms;
+                changed = true;
+            }
+        }
+    }
+    if !*seen_duration {
+        if let Some(val) = api.get_property_f64(ctx, "duration") {
+            if val > 0.0 {
+                *seen_duration = true;
+                let ms = seconds_to_ms(val);
+                if st.duration_ms != ms {
+                    st.duration_ms = ms;
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
 }
 
 fn candidate_lib_paths() -> Vec<String> {
@@ -951,6 +1096,52 @@ unsafe fn parse_audio_tracks_from_node(node: &MpvNode) -> Vec<MpvAudioTrack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires local libmpv and a seekable ATRIS_TEST_MEDIA file longer than 2s"]
+    fn native_timing_after_load() {
+        let path = std::env::var("ATRIS_TEST_MEDIA").unwrap();
+        let (_, api) = find_and_load_libmpv().expect("libmpv");
+        let ctx = unsafe { (api.mpv_create)() };
+        assert!(!ctx.is_null());
+        for (name, value) in [("vo", "null"), ("ao", "null"), ("pause", "yes"), ("start", "+1")] {
+            api.set_option_str(ctx, name, value).unwrap();
+        }
+        assert_eq!(unsafe { (api.mpv_initialize)(ctx) }, 0);
+        api.observe_property(ctx, "duration", MPV_FORMAT_DOUBLE).unwrap();
+        api.observe_property(ctx, "time-pos", MPV_FORMAT_DOUBLE).unwrap();
+        api.command(ctx, &["loadfile", &path]).unwrap();
+        let mut state = MpvPlaybackState::default();
+        let (mut pos, mut dur, mut loaded, mut replied) = (false, false, false, false);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            let ev = unsafe { &*(api.mpv_wait_event)(ctx, 0.1) };
+            if ev.event_id == MPV_EVENT_FILE_LOADED {
+                loaded = true;
+                api.dispatch(ctx, &["sub-add", "memory://WEBVTT\n\n00:00.000 --> 00:02.000\nHi\n", "auto"],
+                    Some(SUBTITLE_REPLY)).unwrap();
+            } else if ev.event_id == MPV_EVENT_COMMAND_REPLY && ev.reply_userdata == SUBTITLE_REPLY {
+                replied = ev.error >= 0;
+            }
+            if loaded {
+                recover_missing_timing(&api, ctx, &mut state, &mut pos, &mut dur);
+            }
+            if pos && dur && replied {
+                break;
+            }
+        }
+        unsafe { (api.mpv_terminate_destroy)(ctx) };
+        assert!(loaded && replied, "file loaded={loaded}, subtitle reply={replied}");
+        assert!(state.duration_ms > 2000);
+        assert!((state.position_ms - 1000).abs() < 250, "position {}", state.position_ms);
+    }
+
+    #[test]
+    fn seconds_to_ms_clamps_negative_and_rounds() {
+        assert_eq!(seconds_to_ms(0.0), 0);
+        assert_eq!(seconds_to_ms(-5.0), 0);
+        assert_eq!(seconds_to_ms(12.3456), 12346);
+    }
 
     #[test]
     fn embed_options_disable_standalone_ui_and_force_window() {
