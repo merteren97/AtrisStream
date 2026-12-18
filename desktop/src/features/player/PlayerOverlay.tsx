@@ -1,5 +1,6 @@
+/// <reference types="vite/client" />
 import { createVideoSeek } from "../../../../shared/videoSeek";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Hls from "hls.js";
@@ -46,13 +47,15 @@ import {
 import { api } from "../../lib/tauri";
 import { useAppStore } from "../../store/appStore";
 import type {
+  MpvAudioTrack,
   AppPreferences,
   PlayerSession,
   StreamSource,
   SubtitleFormat,
   SubtitleTrack,
 } from "../../types/models";
-import { PlayerTimelineBar } from "./PlayerTimelineBar";
+import { createPositionStore, createProgressWriter, isHlsStream, orderStreams } from "./playbackPolicy";
+import { PlayerTimelineBar, type PlayerTimelineBarProps } from "./PlayerTimelineBar";
 import { SubtitleOverlay } from "./SubtitleOverlay";
 
 const isTauriEnv = () =>
@@ -161,6 +164,17 @@ function formatSubDelay(secs: number): string {
   return `${secs > 0 ? "+" : ""}${secs.toFixed(1)}s`;
 }
 
+function Timeline({ store, ...props }: PlayerTimelineBarProps & {
+  store: ReturnType<typeof createPositionStore>;
+}) {
+  const position = useSyncExternalStore(
+    props.hudVisible && props.useExternalPosition ? store.subscribe : skipPositionUpdates,
+    store.read
+  );
+  return <PlayerTimelineBar {...props} externalPositionMs={position} />;
+}
+const skipPositionUpdates = () => () => {};
+
 function formatTime(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(totalSec / 3600);
@@ -235,7 +249,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
   // Playback state (unified for both engines)
   const [paused, setPaused] = useState(false);
-  const [positionMs, setPositionMs] = useState(session.resumePositionMs);
+  const [position] = useState(() => createPositionStore(session.resumePositionMs));
   const [durationMs, setDurationMs] = useState(0);
   const [volume, setVolume] = useState(100);
   const [muted, setMuted] = useState(false);
@@ -264,7 +278,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   >(null);
   const [subRetryEpoch, setSubRetryEpoch] = useState(0);
   const [subFetchError, setSubFetchError] = useState<string | null>(null);
-  const [forceHlsJs, setForceHlsJs] = useState(false);
+  const [fallbackStream, setFallbackStream] = useState<StreamSource | null>(null);
   const [extSubUrl, setExtSubUrl] = useState("");
   const [subDrawerTab, setSubDrawerTab] = useState<"tracks" | "appearance">(
     "tracks"
@@ -311,8 +325,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const videoSeek = useRef<ReturnType<typeof createVideoSeek> | null>(null);
   const latestPosRef = useRef(session.resumePositionMs);
   const latestDurRef = useRef(durationMs);
-  latestDurRef.current = durationMs;
-  const mpvAudioSigRef = useRef("");
+  const writeProgress = useMemo(createProgressWriter, [session]);
 
   useEffect(() => {
     return () => {
@@ -488,7 +501,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       ),
   });
 
-  const streams = streamResult?.streams ?? [];
+  const streams = useMemo(() => orderStreams(
+    streamResult?.streams ?? [], prefs.preferredQuality,
+    iosRuntime && session.sourceId === "builtin_movy_sx" &&
+      Boolean(document.createElement("video").canPlayType("application/vnd.apple.mpegurl"))
+  ), [streamResult?.streams, prefs.preferredQuality, iosRuntime, session.sourceId]);
   const allSubtitles = useMemo<PlayerSubtitleTrack[]>(
     () => [
       ...(streamResult?.subtitles ?? []),
@@ -499,20 +516,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     [streamResult?.subtitles, hlsSubTracks, nativeSubTracks, extraSubtitles]
   );
 
-  // Pick preferred quality on initial load
   useEffect(() => {
-    if (streams.length === 0) return;
-    if (prefs.preferredQuality !== "Auto") {
-      const idx = streams.findIndex((s) =>
-        s.quality.toLowerCase().includes(prefs.preferredQuality.toLowerCase())
-      );
-      if (idx >= 0) {
-        setSelectedStreamIdx(idx);
-        return;
-      }
-    }
     setSelectedStreamIdx(0);
-  }, [streams, prefs.preferredQuality]);
+  }, [streams]);
 
   // Reset episode-scoped subtitle & audio state on episode/session change
   useEffect(() => {
@@ -520,6 +526,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     pendingSelectSubIdxRef.current = null;
     selectedSubUrlRef.current = null;
     latestPosRef.current = session.resumePositionMs;
+    position.update(session.resumePositionMs);
     setExtraSubtitles([]);
     setHlsSubTracks([]);
     setNativeSubTracks([]);
@@ -533,7 +540,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     failedAutoSubUrlsRef.current.clear();
     setSubFetchError(null);
     subRecoveryTriedRef.current = "";
-    setForceHlsJs(false);
+    setFallbackStream(null);
     setSelectedSubIdx(null);
     setSubSearchNotice(null);
     setSubDelaySecs(0);
@@ -582,19 +589,25 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   }, [allSubtitles, selectedSubIdx]);
 
   const activeStream: StreamSource | undefined = streams[selectedStreamIdx];
+  const forceHlsJs = fallbackStream === activeStream;
 
   // Reset subtitle sync offset & iOS HLS.js fallback flag when active stream changes
   useEffect(() => {
     setSubDelaySecs(0);
-    setForceHlsJs(false);
+    setFallbackStream(null);
   }, [activeStream]);
+
+  useEffect(() => {
+    latestDurRef.current = 0;
+    setDurationMs(0);
+  }, [session, activeStream, useLibmpv, forceHlsJs, proxyEpoch]);
 
   const persistProgress = useCallback(
     async (isEnded: boolean) => {
       const pos = latestPosRef.current;
       const dur = latestDurRef.current;
-      if (!isEnded && pos < 10_000) return;
-      try {
+      if (session.mediaType === "LIVE" || (!isEnded && pos < 10_000)) return;
+      return writeProgress(pos, dur, isEnded, async () => {
         await api.saveWatchProgress(
           {
             mediaId: session.mediaId,
@@ -621,11 +634,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             queryKey: ["latestProgress", session.sourceId, session.mediaId],
           });
         }
-      } catch {
-        // Ignore transient save errors
-      }
+      });
     },
-    [queryClient, session]
+    [queryClient, session, writeProgress]
   );
 
   const saveSeekProgress = useRef(persistProgress);
@@ -633,11 +644,12 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
   // Periodic 25s progress save
   useEffect(() => {
+    if (paused || session.mediaType === "LIVE") return;
     const interval = window.setInterval(() => {
       void persistProgress(false);
     }, 25_000);
     return () => window.clearInterval(interval);
-  }, [persistProgress]);
+  }, [paused, persistProgress, session.mediaType]);
 
   // Flush progress when app/tab goes to background
   useEffect(() => {
@@ -1039,7 +1051,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     let unlisten: (() => void) | undefined;
     const initialSubs = [...allSubtitlesRef.current];
     mpvLoadedRef.current = false;
-    mpvAudioSigRef.current = "";
+    let lastAudio: MpvAudioTrack[] | undefined;
     mpvRegisteredSubUrlsRef.current = new Set(initialSubs.map((s) => s.url));
 
     (async () => {
@@ -1047,15 +1059,22 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       setErrorMsg(null);
       try {
         const unlistenFn = await api.onMpvState((st) => {
-          if (cancelled) return;
+          if (cancelled || (st.active === false && !st.eofReached && !st.error)) return;
           latestPosRef.current = st.positionMs;
           setPaused(st.paused);
-          setPositionMs(st.positionMs);
+          position.update(st.positionMs);
+          latestDurRef.current = st.durationMs;
           setDurationMs(st.durationMs);
           setVolume(st.volume);
           setSpeed(st.speed);
           setBuffering(st.buffering);
-          if (st.audioTracks) {
+          if (st.audioTracks && (lastAudio?.length !== st.audioTracks.length ||
+              st.audioTracks.some((track, i) => {
+                const prev = lastAudio?.[i];
+                return !prev || prev.id !== track.id || prev.title !== track.title ||
+                  prev.lang !== track.lang || prev.selected !== track.selected;
+              }))) {
+            lastAudio = st.audioTracks;
             const tracks: PlayerAudioTrack[] = st.audioTracks.map((tr) => ({
               id: String(tr.id),
               label: tr.title || tr.lang || `Audio ${tr.id}`,
@@ -1063,13 +1082,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               source: "libmpv",
               index: tr.id,
             }));
-            const sig = tracks
-              .map((t) => `${t.id}:${t.label}:${t.lang}`)
-              .join("|");
-            if (sig !== mpvAudioSigRef.current) {
-              mpvAudioSigRef.current = sig;
-              setAudioTracks(tracks);
-            }
+            setAudioTracks(tracks);
             const selected = st.audioTracks.find((tr) => tr.selected);
             if (selected) {
               setSelectedAudioIdx(selected.id);
@@ -1101,7 +1114,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         await api.mpvLoad({
           url: mpvStreamUrl,
           headers: needsLocalProxy ? {} : activeStream.headers,
-          resumePositionMs: session.resumePositionMs,
+          resumePositionMs: latestPosRef.current,
           subtitles: initialSubs,
           subtitleAppearance: subtitleAppearanceRef.current,
           topInsetLogical: isFullscreenRef.current ? 0 : 36,
@@ -1201,7 +1214,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     video.muted = mutedRef.current;
     const override = resumeOverrideRef.current;
     resumeOverrideRef.current = null;
-    const targetResumeMs = override ? override.posMs : session.resumePositionMs;
+    const targetResumeMs = override ? override.posMs : latestPosRef.current;
     const shouldAutoPlay = override ? override.autoPlay : true;
 
     setHlsSubTracks([]);
@@ -1226,9 +1239,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           hlsRef.current = null;
         }
 
-        const isHls =
-          activeStream.format === "HLS" ||
-          activeStream.url.toLowerCase().includes(".m3u8");
+        const isHls = isHlsStream(activeStream);
         const canPlayNativeHls =
           iosRuntime &&
           !forceHlsJs &&
@@ -1313,8 +1324,16 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           const hls = new Hls({
             enableWorker: true,
             lowLatencyMode: false,
+            // Bound retained, already-played segments on mobile without capping quality.
+            ...(mobileOS ? { backBufferLength: 60 } : {}),
           });
           hlsRef.current = hls;
+          if (import.meta.env.DEV) {
+            hls.on(Hls.Events.LEVEL_SWITCHED, (_, { level }) => {
+              const current = hls.levels[level];
+              console.debug("HLS.js level", current?.videoCodec, current?.height, current?.bitrate);
+            });
+          }
 
           const syncHlsTracks = () => {
             if (cancelled) return;
@@ -1529,6 +1548,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     session.resumePositionMs,
     proxyEpoch,
     iosRuntime,
+    mobileOS,
     forceHlsJs,
     streams.length,
     selectedStreamIdx,
@@ -1623,6 +1643,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   // Mobile foreground resume: ensure local proxy is alive and re-register stream if restarted
   useEffect(() => {
     if (!mobileOS || useLibmpv || !activeStream) return;
+    let disposed = false;
     const onVisibilityChange = async () => {
       if (document.visibilityState !== "visible") return;
       const video = videoRef.current;
@@ -1632,7 +1653,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       const wasPaused = video ? video.paused : paused;
       try {
         const status = await api.proxyEnsureAlive();
-        if (status.restarted) {
+        if (!disposed && status.restarted) {
           setReconnectingProxy(true);
           resumeOverrideRef.current = {
             posMs: savedPosMs,
@@ -1645,8 +1666,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       }
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
-    return () =>
+    return () => {
+      disposed = true;
       document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [mobileOS, useLibmpv, activeStream, paused]);
 
   // Unified control actions
@@ -1670,6 +1693,14 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     }
   }, [paused, persistProgress, useLibmpv]);
 
+  const syncDuration = useCallback(() => {
+    const seconds = videoRef.current?.duration;
+    if (seconds && Number.isFinite(seconds) && seconds > 0) {
+      latestDurRef.current = Math.floor(seconds * 1000);
+      setDurationMs(latestDurRef.current);
+    }
+  }, []);
+
   const seekTo = useCallback(
     (ms: number, relative = false) => {
       if (!useLibmpv) {
@@ -1679,7 +1710,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       const target = relative ? latestPosRef.current + ms : ms;
       const clamped = Math.max(0, Math.min(durationMs || target, target));
       latestPosRef.current = clamped;
-      setPositionMs(clamped);
+      position.update(clamped);
       api.mpvSeek(clamped).catch(() => {});
       void persistProgress(false);
     },
@@ -1930,8 +1961,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement
+        e.defaultPrevented ||
+        (e.target instanceof HTMLElement &&
+          (e.target.isContentEditable || e.target.closest("input, textarea, select, .xterm, [role=slider]")))
       ) {
         return;
       }
@@ -2336,33 +2368,34 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             void persistProgress(false);
           }}
           onWaiting={() => setBuffering(true)}
-          onPlaying={() => setBuffering(false)}
+          onPlaying={({ currentTarget: video }) => {
+            setBuffering(false);
+            if (import.meta.env.DEV) console.debug("Playback",
+              hlsRef.current ? "HLS.js" : "native", video.videoWidth, video.videoHeight);
+          }}
           onCanPlay={() => setBuffering(false)}
           onTimeUpdate={() => {
-            if (videoRef.current && !videoSeek.current?.pending && !videoRef.current.seeking) {
+            if (videoRef.current && videoRef.current.readyState >= 1 &&
+                !videoSeek.current?.pending && !videoRef.current.seeking) {
               latestPosRef.current = Math.floor(
                 videoRef.current.currentTime * 1000
               );
             }
           }}
-          onLoadedMetadata={() => {
-            if (videoRef.current && Number.isFinite(videoRef.current.duration)) {
-              setDurationMs(Math.floor(videoRef.current.duration * 1000));
-            }
-          }}
+          onLoadedMetadata={syncDuration}
+          onDurationChange={syncDuration}
           onEnded={() => {
             void persistProgress(true);
           }}
           onError={() => {
             const mediaErr = videoRef.current?.error;
-            if (hlsRef.current && !mediaErr) {
+            if (!mediaErr) {
               return;
             }
-            const isActiveHls =
-              activeStream?.format === "HLS" ||
-              activeStream?.url.toLowerCase().includes(".m3u8");
-            if (iosRuntime && !forceHlsJs && isActiveHls && Hls.isSupported()) {
-              setForceHlsJs(true);
+            if (iosRuntime && !forceHlsJs && !hlsRef.current && activeStream &&
+                isHlsStream(activeStream) && Hls.isSupported()) {
+              if (import.meta.env.DEV) console.debug("Native HLS fallback", mediaErr?.code);
+              setFallbackStream(activeStream);
               setErrorMsg(null);
               setBuffering(true);
               return;
@@ -2667,7 +2700,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                     type="button"
                     onClick={() => {
                       setErrorMsg(null);
-                      setForceHlsJs(false);
+                      setFallbackStream(null);
                       setBuffering(true);
                       if (streamError || streams.length === 0) {
                         void refetchStreams();
@@ -3184,10 +3217,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         }`}
       >
         {/* Sleek Custom Scrubber */}
-        <PlayerTimelineBar
+        <Timeline
           videoRef={videoRef}
           durationMs={durationMs}
-          externalPositionMs={positionMs}
+          store={position}
           useExternalPosition={useLibmpv}
           hudVisible={hudVisible && !isLocked}
           onSeek={seekTo}

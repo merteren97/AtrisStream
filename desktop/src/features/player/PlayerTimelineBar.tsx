@@ -34,7 +34,17 @@ export function PlayerTimelineBar({
   hudVisibleRef.current = hudVisible;
   isScrubbingRef.current = isScrubbing;
 
-  // Attach timeupdate/seeked listeners when driven by HTMLVideoElement
+  const hasValidDuration = Number.isFinite(durationMs) && durationMs > 0;
+  const safeExternalPositionMs = Number.isFinite(externalPositionMs)
+    ? Math.max(0, externalPositionMs)
+    : 0;
+
+  const readVideoPositionMs = useCallback((video: HTMLVideoElement): number => {
+    const rawTime = video.currentTime;
+    return Number.isFinite(rawTime) ? Math.max(0, Math.round(rawTime * 1000)) : 0;
+  }, []);
+
+  // Attach timeupdate/seeked/metadata listeners when driven by HTMLVideoElement
   useEffect(() => {
     if (useExternalPosition) return;
     const video = videoRef.current;
@@ -42,8 +52,7 @@ export function PlayerTimelineBar({
 
     const handleTimeSync = () => {
       if (!hudVisibleRef.current && !isScrubbingRef.current) return;
-      const ms = Math.max(0, Math.round(video.currentTime * 1000));
-      setPositionMs(ms);
+      setPositionMs(readVideoPositionMs(video));
     };
 
     if (hudVisibleRef.current) {
@@ -52,37 +61,50 @@ export function PlayerTimelineBar({
 
     video.addEventListener("timeupdate", handleTimeSync);
     video.addEventListener("seeked", handleTimeSync);
+    video.addEventListener("loadedmetadata", handleTimeSync);
+    video.addEventListener("durationchange", handleTimeSync);
 
     return () => {
       video.removeEventListener("timeupdate", handleTimeSync);
       video.removeEventListener("seeked", handleTimeSync);
+      video.removeEventListener("loadedmetadata", handleTimeSync);
+      video.removeEventListener("durationchange", handleTimeSync);
     };
-  }, [useExternalPosition, videoRef]);
+  }, [readVideoPositionMs, useExternalPosition, videoRef]);
 
-  // Immediately sync video position when HUD becomes visible
+  // Cancel active scrub if HUD hides or duration becomes invalid
   useEffect(() => {
-    if (!hudVisible || useExternalPosition) return;
+    if ((!hudVisible || !hasValidDuration) && (isScrubbingRef.current || scrubMs !== null)) {
+      isScrubbingRef.current = false;
+      setIsScrubbing(false);
+      setScrubMs(null);
+    }
+  }, [hasValidDuration, hudVisible, scrubMs]);
+
+  // Immediately sync video position when HUD becomes visible or duration arrives late
+  useEffect(() => {
+    if (!hudVisible || useExternalPosition || isScrubbingRef.current) return;
     const video = videoRef.current;
     if (!video) return;
-    setPositionMs(Math.max(0, Math.round(video.currentTime * 1000)));
-  }, [hudVisible, useExternalPosition, videoRef]);
-
-  const maxMs = Math.max(durationMs, 1);
+    setPositionMs(readVideoPositionMs(video));
+  }, [durationMs, hasValidDuration, hudVisible, readVideoPositionMs, useExternalPosition, videoRef]);
 
   const computeTargetMs = useCallback(
     (clientX: number): number => {
+      if (!hasValidDuration) return 0;
       const track = trackRef.current;
       if (!track) return 0;
       const rect = track.getBoundingClientRect();
       if (rect.width <= 0) return 0;
       const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-      return Math.round(ratio * maxMs);
+      return Math.round(ratio * durationMs);
     },
-    [maxMs]
+    [durationMs, hasValidDuration]
   );
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!hasValidDuration) return;
       if (e.button !== 0 && e.pointerType === "mouse") return;
       e.preventDefault();
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -92,17 +114,17 @@ export function PlayerTimelineBar({
       setScrubMs(targetMs);
       onInteract?.();
     },
-    [computeTargetMs, onInteract]
+    [computeTargetMs, hasValidDuration, onInteract]
   );
 
   const handlePointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!isScrubbingRef.current) return;
+      if (!hasValidDuration || !isScrubbingRef.current) return;
       const targetMs = computeTargetMs(e.clientX);
       setScrubMs(targetMs);
       onInteract?.();
     },
-    [computeTargetMs, onInteract]
+    [computeTargetMs, hasValidDuration, onInteract]
   );
 
   const commitScrub = useCallback(
@@ -115,26 +137,29 @@ export function PlayerTimelineBar({
       isScrubbingRef.current = false;
       setIsScrubbing(false);
       setScrubMs(null);
-      if (shouldSeek) {
+      if (shouldSeek && hasValidDuration) {
         setPositionMs(targetMs);
         onSeek(targetMs);
       }
     },
-    [computeTargetMs, onSeek]
+    [computeTargetMs, hasValidDuration, onSeek]
   );
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (!hasValidDuration) return;
       const stepMs = 5000;
-      const currentMs = useExternalPosition ? externalPositionMs : positionMs;
+      const currentMs = useExternalPosition ? safeExternalPositionMs : positionMs;
       if (e.key === "ArrowRight") {
         e.preventDefault();
-        const next = Math.min(maxMs, currentMs + stepMs);
+        e.stopPropagation();
+        const next = Math.min(durationMs, currentMs + stepMs);
         setPositionMs(next);
         onSeek(next);
         onInteract?.();
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
+        e.stopPropagation();
         const next = Math.max(0, currentMs - stepMs);
         setPositionMs(next);
         onSeek(next);
@@ -142,27 +167,29 @@ export function PlayerTimelineBar({
       }
     },
     [
-      externalPositionMs,
-      maxMs,
+      durationMs,
+      hasValidDuration,
       onInteract,
       onSeek,
       positionMs,
+      safeExternalPositionMs,
       useExternalPosition,
     ]
   );
 
-  const basePositionMs = useExternalPosition ? externalPositionMs : positionMs;
-  const displayMs = Math.min(
-    maxMs,
-    Math.max(0, scrubMs !== null ? scrubMs : basePositionMs)
-  );
-  const pct = Math.min(100, Math.max(0, (displayMs / maxMs) * 100));
+  const basePositionMs = useExternalPosition ? safeExternalPositionMs : positionMs;
+  const displayMs = hasValidDuration
+    ? Math.min(durationMs, Math.max(0, scrubMs !== null ? scrubMs : basePositionMs))
+    : basePositionMs;
+  const pct = hasValidDuration
+    ? Math.min(100, Math.max(0, (displayMs / durationMs) * 100))
+    : 0;
 
   return (
     <div className={`flex items-center ${compact ? "gap-2" : "gap-3"}`}>
       <span
         className={`text-right font-mono text-xs tabular-nums text-slate-200 ${
-          compact ? "w-10" : "w-12"
+          compact ? "min-w-10" : "min-w-12"
         }`}
       >
         {formatTime(displayMs)}
@@ -171,19 +198,21 @@ export function PlayerTimelineBar({
       <div
         ref={trackRef}
         role="slider"
-        tabIndex={0}
+        tabIndex={hasValidDuration ? 0 : undefined}
         aria-label="Playback position"
+        aria-disabled={!hasValidDuration}
         aria-valuemin={0}
-        aria-valuemax={maxMs}
-        aria-valuenow={displayMs}
+        aria-valuemax={hasValidDuration ? durationMs : 0}
+        aria-valuenow={hasValidDuration ? displayMs : 0}
+        aria-valuetext={formatTime(displayMs)}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={(e) => commitScrub(e, true)}
         onPointerCancel={(e) => commitScrub(e, false)}
         onKeyDown={handleKeyDown}
-        className={`group relative flex flex-1 cursor-pointer touch-none items-center select-none focus:outline-none ${
-          compact ? "h-5" : "h-6"
-        }`}
+        className={`group relative mx-1 flex flex-1 touch-none items-center select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-ice)] ${
+          hasValidDuration ? "cursor-pointer" : "cursor-default"
+        } ${compact ? "h-5" : "h-6"}`}
       >
         <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/20">
           <div
@@ -193,9 +222,11 @@ export function PlayerTimelineBar({
         </div>
         <div
           className={`pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--accent-ice)] shadow-[0_0_10px_rgba(56,189,248,0.85)] ring-2 ring-white transition-transform ${
-            isScrubbing
-              ? "h-4 w-4 scale-110"
-              : "h-3.5 w-3.5 group-hover:scale-110"
+            !hasValidDuration
+              ? "hidden"
+              : isScrubbing
+                ? "h-4 w-4 scale-110"
+                : "h-3.5 w-3.5 group-hover:scale-110"
           }`}
           style={{ left: `${pct}%` }}
         />
@@ -203,10 +234,10 @@ export function PlayerTimelineBar({
 
       <span
         className={`font-mono text-xs tabular-nums text-slate-200 ${
-          compact ? "w-10" : "w-12"
+          compact ? "min-w-10" : "min-w-12"
         }`}
       >
-        {formatTime(durationMs)}
+        {hasValidDuration ? formatTime(durationMs) : "--:--"}
       </span>
     </div>
   );
