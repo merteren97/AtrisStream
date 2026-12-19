@@ -159,6 +159,9 @@
     <string name="resources_lan_stop">Stop Server</string>
     <string name="resources_lan_running">Running at %1$s</string>
     <string name="resources_lan_stopped">Server stopped</string>
+    <string name="resources_lan_starting">Starting server…</string>
+    <string name="resources_lan_stopping">Stopping server…</string>
+    <string name="resources_lan_error">Server error</string>
     <string name="resources_lan_pin">Pairing PIN: %1$s</string>
     <string name="resources_lan_pin_hint">Enter this PIN in AtrisStream Desktop to pair &amp; sync over Wi-Fi.</string>
     <string name="resources_lan_new_pin">New PIN</string>

@@ -9,10 +9,13 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.IntentCompat
 import com.atrishub.atrisstream.BuildConfig
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -36,8 +39,13 @@ class AppUpdateManager(
     val expectedReleaseCertSha256: String = BuildConfig.EXPECTED_RELEASE_CERT_SHA256
 ) {
     private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    val updatesDir: File = File(appContext.cacheDir, UPDATES_DIR_NAME).apply { mkdirs() }
+    private val prefs by lazy { appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+    val updatesDir: File by lazy { File(appContext.cacheDir, UPDATES_DIR_NAME) }
+
+    private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var autoCheckOverridden = false
 
     private var pendingInstallFile: File? = null
     private var pendingInstallRelease: UpdateReleaseInfo? = null
@@ -47,14 +55,24 @@ class AppUpdateManager(
     private val _state = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val state: StateFlow<UpdateUiState> = _state.asStateFlow()
 
-    private val _autoCheckUpdates = MutableStateFlow(
-        prefs.getBoolean(KEY_AUTO_CHECK, true)
-    )
+    private val _autoCheckUpdates = MutableStateFlow(true)
     val autoCheckUpdates: StateFlow<Boolean> = _autoCheckUpdates.asStateFlow()
 
+    init {
+        initScope.launch {
+            val saved = prefs.getBoolean(KEY_AUTO_CHECK, true)
+            if (!autoCheckOverridden) {
+                _autoCheckUpdates.value = saved
+            }
+        }
+    }
+
     fun setAutoCheckUpdates(enabled: Boolean) {
+        autoCheckOverridden = true
         _autoCheckUpdates.value = enabled
-        prefs.edit().putBoolean(KEY_AUTO_CHECK, enabled).apply()
+        initScope.launch {
+            prefs.edit().putBoolean(KEY_AUTO_CHECK, enabled).apply()
+        }
     }
 
     fun getSkippedVersion(): String? = prefs.getString(KEY_SKIPPED_VERSION, null)

@@ -57,6 +57,18 @@ class PlayerViewModel(
     val preferredSubtitleLang: StateFlow<String> = preferencesRepository.preferredSubtitleLang
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "tr")
 
+    val playerLayout: StateFlow<String> = preferencesRepository.playerLayout
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "center")
+
+    val ambientVideo: StateFlow<Boolean> = preferencesRepository.ambientVideo
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    val autoPlayNext: StateFlow<Boolean> = preferencesRepository.autoPlayNext
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    val preferredAudioLang: StateFlow<String> = preferencesRepository.preferredAudioLang
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
+
     private var seasonEpisodes: List<Episode> = emptyList()
 
     init {
@@ -78,6 +90,30 @@ class PlayerViewModel(
         if (clean.isEmpty() || clean == "und") return
         viewModelScope.launch {
             preferencesRepository.setPreferredSubtitleLang(clean)
+        }
+    }
+
+    fun updatePlayerLayout(layoutKey: String) {
+        viewModelScope.launch {
+            preferencesRepository.setPlayerLayout(layoutKey)
+        }
+    }
+
+    fun updateAmbientVideo(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setAmbientVideo(enabled)
+        }
+    }
+
+    fun updateAutoPlayNext(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setAutoPlayNext(enabled)
+        }
+    }
+
+    fun updatePreferredAudioLang(lang: String) {
+        viewModelScope.launch {
+            preferencesRepository.setPreferredAudioLang(lang.trim().lowercase())
         }
     }
 

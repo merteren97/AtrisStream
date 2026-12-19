@@ -9,6 +9,7 @@ import com.atrishub.atrisstream.core.model.SourceRepositoryView
 import com.atrishub.atrisstream.core.sourceengine.SourceHealthResult
 import com.atrishub.atrisstream.core.sourceengine.SourceManager
 import com.atrishub.atrisstream.server.LanPasteServer
+import com.atrishub.atrisstream.server.LanServerState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -53,6 +54,8 @@ class ResourcesViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
 
     val isLanServerRunning: StateFlow<Boolean> = lanPasteServer.isRunning
+    val isLanServerEnabled: StateFlow<Boolean> = lanPasteServer.isEnabled
+    val lanServerState: StateFlow<LanServerState> = lanPasteServer.serverState
     val lanServerUrl: StateFlow<String?> = lanPasteServer.serverUrl
     val lanLastStatus: StateFlow<String?> = lanPasteServer.lastStatusMessage
     val lanPairingPin: StateFlow<String?> = lanPasteServer.pairingPin
@@ -61,7 +64,7 @@ class ResourcesViewModel(
     val uiState: StateFlow<ResourcesUiState> = _uiState.asStateFlow()
 
     fun toggleLanServer() {
-        lanPasteServer.setEnabled(!lanPasteServer.isRunning.value)
+        lanPasteServer.setEnabled(!lanPasteServer.isEnabled.value)
     }
 
     fun setLanSetupVisible(visible: Boolean) {

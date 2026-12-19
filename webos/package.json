@@ -1,7 +1,7 @@
 {
   "name": "atris-stream-webos",
   "private": true,
-  "version": "0.2.29",
+  "version": "0.2.30",
   "type": "module",
   "scripts": {
     "build:service": "esbuild service-src/index.ts --bundle --platform=node --target=node12 --format=cjs --outfile=services/com.atrishub.atrisstream.webos.service/index.js --external:webos-service",

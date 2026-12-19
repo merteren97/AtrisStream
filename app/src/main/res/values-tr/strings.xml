@@ -159,6 +159,9 @@
     <string name="resources_lan_stop">Sunucuyu Durdur</string>
     <string name="resources_lan_running">Çalışıyor: %1$s</string>
     <string name="resources_lan_stopped">Sunucu durduruldu</string>
+    <string name="resources_lan_starting">Sunucu başlatılıyor…</string>
+    <string name="resources_lan_stopping">Sunucu durduruluyor…</string>
+    <string name="resources_lan_error">Sunucu hatası</string>
     <string name="resources_lan_pin">Eşleştirme PIN: %1$s</string>
     <string name="resources_lan_pin_hint">Wi-Fi üzerinden eşleştirmek ve senkronize etmek için bu PIN\'i AtrisStream Desktop\'a girin.</string>
     <string name="resources_lan_new_pin">Yeni PIN</string>

@@ -1,7 +1,14 @@
 package com.atrishub.atrisstream.server
 
 import android.content.Context
+import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.os.Build
+import android.os.StatFs
+import android.os.SystemClock
+import android.util.Log
 import com.atrishub.atrisstream.BuildConfig
 import com.atrishub.atrisstream.core.database.AtrisDatabase
 import com.atrishub.atrisstream.core.database.preferences.UserPreferencesRepository
@@ -21,15 +28,19 @@ import com.atrishub.atrisstream.update.ApkPackageInspector
 import com.atrishub.atrisstream.update.AppUpdateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -42,6 +53,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.BindException
 import java.net.Inet4Address
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
@@ -51,6 +63,8 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 // Desktop treats type/title as aliases, even when null. Omit unused aliases.
 @OptIn(ExperimentalSerializationApi::class)
@@ -529,6 +543,14 @@ object LanSyncMerger {
     }
 }
 
+enum class LanServerState {
+    STOPPED,
+    STARTING,
+    RUNNING,
+    STOPPING,
+    ERROR
+}
+
 /**
  * Lightweight HTTP server on port 8787 allowing users on the same LAN to:
  * 1. Paste source or repository URLs from a phone/PC browser (`GET /`, `POST /add`).
@@ -542,19 +564,45 @@ class LanPasteServer(
     context: Context? = null,
     private val port: Int = DEFAULT_PORT,
     private val appUpdateManager: AppUpdateManager? = null,
-    private val preferencesRepository: UserPreferencesRepository? = null
+    private val preferencesRepository: UserPreferencesRepository? = null,
+    private val isLowRamDevice: Boolean = false
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lifecycleMutex = Mutex()
+    private val syncMutex = Mutex()
+    private val clientSemaphore = Semaphore(if (isLowRamDevice) 2 else 4)
+
+    @Volatile
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
+    @Volatile
+    private var stopDebounceJob: Job? = null
+
+    @Volatile
+    private var desiredRunning = false
+
+    @Volatile
+    private var enabledOverridden = false
+
+    @Volatile
+    private var currentIp: String? = null
+
+    @Volatile
+    private var initialized = false
 
     private val appContext = context?.applicationContext
-    private val nsdAdvertiser = appContext?.let { LanNsdAdvertiser(it) }
-    private val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val authorizedTokens: MutableSet<String> = ConcurrentHashMap.newKeySet<String>().apply {
-        prefs?.getStringSet(KEY_AUTHORIZED_TOKENS, emptySet())?.let { addAll(it) }
-    }
-    private val secureRandom = SecureRandom()
+    private var nsdAdvertiser: LanNsdAdvertiser? = null
+    private var prefs: SharedPreferences? = null
+    private var secureRandom: SecureRandom? = null
+    private var cachedSigningCertSha256: String? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private val authorizedTokens: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    // Pair rate-limiting state (matches Desktop: 5 failures / 60s).
+    private val pairFailedAttempts = AtomicInteger(0)
+    private val pairWindowStartMs = AtomicLong(0L)
+
     internal val json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
@@ -562,8 +610,14 @@ class LanPasteServer(
         encodeDefaults = true
     }
 
+    private val _serverState = MutableStateFlow(LanServerState.STOPPED)
+    val serverState: StateFlow<LanServerState> = _serverState.asStateFlow()
+
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+    private val _isEnabled = MutableStateFlow(true)
+    val isEnabled: StateFlow<Boolean> = _isEnabled.asStateFlow()
 
     private val _serverUrl = MutableStateFlow<String?>(null)
     val serverUrl: StateFlow<String?> = _serverUrl.asStateFlow()
@@ -571,95 +625,322 @@ class LanPasteServer(
     private val _lastStatusMessage = MutableStateFlow<String?>(null)
     val lastStatusMessage: StateFlow<String?> = _lastStatusMessage.asStateFlow()
 
+    private val _lastErrorCode = MutableStateFlow<String?>(null)
+    val lastErrorCode: StateFlow<String?> = _lastErrorCode.asStateFlow()
+
     private val _pairingPin = MutableStateFlow<String?>(null)
     val pairingPin: StateFlow<String?> = _pairingPin.asStateFlow()
 
     @Volatile
     var setupVisible = false
 
+    private fun ensureInitialized() {
+        if (initialized) return
+        val ctx = appContext
+        if (ctx != null) {
+            val loadedPrefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs = loadedPrefs
+            loadedPrefs.getStringSet(KEY_AUTHORIZED_TOKENS, emptySet())?.let {
+                authorizedTokens.addAll(it)
+            }
+            if (!enabledOverridden) {
+                _isEnabled.value = loadedPrefs.getBoolean(KEY_ENABLED, true)
+            }
+            nsdAdvertiser = LanNsdAdvertiser(ctx) { registered, errorCode ->
+                if (!registered && errorCode != null) {
+                    _lastErrorCode.value = "NSD_$errorCode"
+                    logW("NSD advert status errorCode=$errorCode")
+                } else if (registered && _lastErrorCode.value?.startsWith("NSD_") == true) {
+                    _lastErrorCode.value = null
+                }
+            }
+            cachedSigningCertSha256 = runCatching {
+                ApkPackageInspector.getInstalledSigningCertSha256(ctx)
+            }.getOrNull()
+        }
+        if (secureRandom == null) {
+            secureRandom = SecureRandom()
+        }
+        initialized = true
+    }
+
     fun startIfEnabled() {
-        if (prefs?.getBoolean(KEY_ENABLED, true) != false) start()
+        stopDebounceJob?.cancel()
+        stopDebounceJob = null
+        scope.launch {
+            lifecycleMutex.withLock {
+                ensureInitialized()
+                if (!_isEnabled.value) return@withLock
+                desiredRunning = true
+                startLocked()
+            }
+        }
     }
 
     fun setEnabled(enabled: Boolean) {
-        prefs?.edit()?.putBoolean(KEY_ENABLED, enabled)?.apply()
-        if (enabled) start() else stop()
-    }
-
-    private fun bindListener(): ServerSocket {
-        if (port != DEFAULT_PORT) return ServerSocket(port)
-        // Desktop stores the paired endpoint. Reuse a fallback port across app launches.
-        val preferred = prefs?.getInt(KEY_PORT, DEFAULT_PORT) ?: DEFAULT_PORT
-        for (candidate in listOf(preferred, DEFAULT_PORT).distinct()) {
-            try {
-                val socket = ServerSocket(candidate)
-                if (candidate != preferred) prefs?.edit()?.putInt(KEY_PORT, candidate)?.apply()
-                return socket
-            } catch (_: BindException) {
-                // Another app may already own this port.
+        enabledOverridden = true
+        _isEnabled.value = enabled
+        stopDebounceJob?.cancel()
+        stopDebounceJob = null
+        scope.launch {
+            lifecycleMutex.withLock {
+                ensureInitialized()
+                prefs?.edit()?.putBoolean(KEY_ENABLED, enabled)?.apply()
+                desiredRunning = enabled
+                if (enabled) startLocked() else stopLocked()
             }
         }
-        return ServerSocket(0).also { prefs?.edit()?.putInt(KEY_PORT, it.localPort)?.apply() }
     }
 
-    @Synchronized
     fun start() {
-        if (acceptJob != null) return
+        stopDebounceJob?.cancel()
+        stopDebounceJob = null
+        desiredRunning = true
+        scope.launch {
+            lifecycleMutex.withLock {
+                ensureInitialized()
+                if (!desiredRunning) return@withLock
+                startLocked()
+            }
+        }
+    }
+
+    fun stop() {
+        stopDebounceJob?.cancel()
+        stopDebounceJob = null
+        desiredRunning = false
+        scope.launch {
+            lifecycleMutex.withLock {
+                stopLocked()
+            }
+        }
+    }
+
+    fun requestStop(debounceMs: Long = 1_500L) {
+        if (debounceMs <= 0L) {
+            stop()
+            return
+        }
+        stopDebounceJob?.cancel()
+        stopDebounceJob = scope.launch {
+            logI("Scheduling stop in ${debounceMs}ms")
+            delay(debounceMs)
+            lifecycleMutex.withLock {
+                if (stopDebounceJob?.isActive == true) {
+                    desiredRunning = false
+                    stopLocked()
+                }
+            }
+        }
+    }
+
+    private suspend fun bindListener(): Pair<ServerSocket, Boolean> {
+        if (port != DEFAULT_PORT) {
+            val socket = ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(port), LISTEN_BACKLOG)
+            }
+            return socket to false
+        }
+
+        // Desktop stores the paired endpoint. Prefer the last saved port, then DEFAULT_PORT.
+        val preferred = prefs?.getInt(KEY_PORT, DEFAULT_PORT) ?: DEFAULT_PORT
+        val candidates = listOf(preferred, DEFAULT_PORT).distinct()
+        var lastError: BindException? = null
+
+        for (candidate in candidates) {
+            for (attempt in BIND_RETRY_DELAYS_MS.indices) {
+                try {
+                    val socket = ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress(candidate), LISTEN_BACKLOG)
+                    }
+                    return socket to false
+                } catch (e: BindException) {
+                    lastError = e
+                    logW("Bind failed on port $candidate (attempt ${attempt + 1}): ${e.message}")
+                    if (attempt < BIND_RETRY_DELAYS_MS.lastIndex) {
+                        delay(BIND_RETRY_DELAYS_MS[attempt])
+                    }
+                }
+            }
+        }
+
+        // Transient TIME_WAIT should not overwrite KEY_PORT.
+        logW("Falling back to ephemeral port (lastError=${lastError?.message})")
+        val fallback = ServerSocket().apply {
+            reuseAddress = true
+            bind(InetSocketAddress(0), LISTEN_BACKLOG)
+        }
+        return fallback to true
+    }
+
+    private suspend fun startLocked() {
+        if (acceptJob?.isActive == true && serverSocket?.isClosed == false) {
+            return
+        }
+        val startMs = runCatching { SystemClock.elapsedRealtime() }.getOrElse { System.currentTimeMillis() }
+        _serverState.value = LanServerState.STARTING
+        _lastErrorCode.value = null
         _pairingPin.value = generatePin()
-        val job = scope.launch(start = CoroutineStart.LAZY) {
+
+        val (bound, usedFallback) = try {
+            bindListener()
+        } catch (e: Exception) {
+            logE("Failed to bind listener: ${e.message}")
+            _lastErrorCode.value = "BIND_FAILED"
+            _lastStatusMessage.value = "Server error: ${e.message}"
+            _serverState.value = LanServerState.ERROR
+            _isRunning.value = false
+            _serverUrl.value = null
+            _pairingPin.value = null
+            return
+        }
+
+        if (!desiredRunning) {
+            runCatching { bound.close() }
+            _serverState.value = LanServerState.STOPPED
+            _pairingPin.value = null
+            return
+        }
+
+        val ip = getLocalIpAddress() ?: "127.0.0.1"
+        currentIp = ip
+        serverSocket = bound
+        val boundPort = bound.localPort
+        _serverUrl.value = "http://$ip:$boundPort"
+        _isRunning.value = true
+        _serverState.value = LanServerState.RUNNING
+        _lastStatusMessage.value = if (usedFallback) {
+            "Fallback port $boundPort (default port busy)"
+        } else {
+            null
+        }
+        nsdAdvertiser?.register(boundPort)
+        registerNetworkCallback(boundPort)
+
+        val elapsedMs = (runCatching { SystemClock.elapsedRealtime() }.getOrElse { System.currentTimeMillis() }) - startMs
+        logI("LAN server running on $ip:$boundPort (startup=${elapsedMs}ms, fallback=$usedFallback)")
+
+        val job = scope.launch {
             val owner = coroutineContext[Job]
             try {
-                val ip = getLocalIpAddress() ?: "127.0.0.1"
-                val socket = synchronized(this@LanPasteServer) {
-                    if (acceptJob !== owner) return@launch
-                    val bound = bindListener()
-                    serverSocket = bound
-                    _serverUrl.value = "http://$ip:${bound.localPort}"
-                    _isRunning.value = true
-                    _lastStatusMessage.value = null
-                    nsdAdvertiser?.register(bound.localPort)
-                    bound
-                }
-
-                while (isActive && !socket.isClosed) {
-                    val client = runCatching { socket.accept() }.getOrNull() ?: break
-                    runCatching { client.soTimeout = 30_000 }
+                while (isActive && !bound.isClosed) {
+                    val client = try {
+                        bound.accept()
+                    } catch (_: java.io.IOException) {
+                        if (bound.isClosed || !isActive) break
+                        continue
+                    }
+                    runCatching { client.soTimeout = CLIENT_SO_TIMEOUT_MS }
                     launch {
-                        try {
-                            handleClient(client)
-                        } catch (_: java.io.IOException) {
-                            // A disconnected peer must not stop the listener.
+                        clientSemaphore.withPermit {
+                            try {
+                                handleClient(client)
+                            } catch (_: java.io.IOException) {
+                                // A disconnected peer must not stop the listener.
+                            } catch (oom: OutOfMemoryError) {
+                                logE("OOM handling LAN client: ${oom.message}")
+                                _lastErrorCode.value = "OOM"
+                                _lastStatusMessage.value = "Out of memory handling request"
+                            } catch (t: Throwable) {
+                                logW("Unexpected error handling LAN client: ${t.message}")
+                            } finally {
+                                runCatching { client.close() }
+                            }
                         }
-                    }.invokeOnCompletion { runCatching { client.close() } }
+                    }
                 }
-            } catch (e: Exception) {
-                synchronized(this@LanPasteServer) {
-                    if (acceptJob === owner) _lastStatusMessage.value = "Server error: ${e.message}"
+            } catch (oom: OutOfMemoryError) {
+                logE("OOM in accept loop: ${oom.message}")
+                _lastErrorCode.value = "OOM"
+                _lastStatusMessage.value = "Server out of memory"
+                _serverState.value = LanServerState.ERROR
+            } catch (t: Throwable) {
+                if (isActive && !bound.isClosed) {
+                    logE("Accept loop failed: ${t.message}")
+                    _lastErrorCode.value = "ACCEPT_FAILED"
+                    _lastStatusMessage.value = "Server error: ${t.message}"
+                    _serverState.value = LanServerState.ERROR
                 }
             } finally {
-                synchronized(this@LanPasteServer) {
-                    if (acceptJob === owner) clearListener()
+                lifecycleMutex.withLock {
+                    if (acceptJob === owner) {
+                        clearListenerLocked()
+                    }
                 }
             }
         }
         acceptJob = job
-        job.start()
     }
 
-    @Synchronized
-    fun stop() {
-        acceptJob?.cancel()
-        clearListener()
+    private fun stopLocked() {
+        val hadActive = acceptJob != null || serverSocket != null || _isRunning.value
+        if (hadActive) {
+            _serverState.value = LanServerState.STOPPING
+        }
+        clearListenerLocked()
     }
 
-    private fun clearListener() {
+    private fun clearListenerLocked() {
+        val job = acceptJob
         acceptJob = null
+        job?.cancel()
+        unregisterNetworkCallback()
         nsdAdvertiser?.unregister()
         runCatching { serverSocket?.close() }
         serverSocket = null
+        currentIp = null
         _isRunning.value = false
         _serverUrl.value = null
         _pairingPin.value = null
+        if (_serverState.value != LanServerState.ERROR) {
+            _serverState.value = LanServerState.STOPPED
+        }
+    }
+
+    private fun registerNetworkCallback(boundPort: Int) {
+        val ctx = appContext ?: return
+        if (networkCallback != null) return
+        runCatching {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    refreshNetworkAddress(boundPort)
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    refreshNetworkAddress(boundPort)
+                }
+            }
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        }.onFailure { err ->
+            logW("registerDefaultNetworkCallback failed: ${err.message}")
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val callback = networkCallback ?: return
+        networkCallback = null
+        val ctx = appContext ?: return
+        runCatching {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(callback)
+        }
+    }
+
+    private fun refreshNetworkAddress(boundPort: Int) {
+        scope.launch {
+            if (!_isRunning.value) return@launch
+            val newIp = getLocalIpAddress() ?: return@launch
+            if (newIp != currentIp) {
+                logI("Network IP updated: ${currentIp ?: "none"} -> $newIp")
+                currentIp = newIp
+                _serverUrl.value = "http://$newIp:$boundPort"
+                nsdAdvertiser?.reregister(boundPort)
+            }
+        }
     }
 
     fun regeneratePin() {
@@ -668,8 +949,10 @@ class LanPasteServer(
         }
     }
 
-    private fun generatePin(): String =
-        secureRandom.nextInt(1_000_000).toString().padStart(6, '0')
+    private fun generatePin(): String {
+        val rng = secureRandom ?: SecureRandom().also { secureRandom = it }
+        return rng.nextInt(1_000_000).toString().padStart(6, '0')
+    }
 
     private suspend fun handleClient(socket: Socket) {
         withContext(Dispatchers.IO) {
@@ -749,9 +1032,7 @@ class LanPasteServer(
                             protocol = SYNC_PROTOCOL_VERSION,
                             versionCode = BuildConfig.VERSION_CODE,
                             packageId = appContext?.packageName ?: "com.atrishub.atrisstream",
-                            signingCertSha256 = appContext?.let {
-                                ApkPackageInspector.getInstalledSigningCertSha256(it)
-                            },
+                            signingCertSha256 = cachedSigningCertSha256,
                             platform = "android_tv"
                         )
                         writeJsonResponse(client, 200, "OK", json.encodeToString(info))
@@ -805,10 +1086,12 @@ class LanPasteServer(
             onFailure = { err ->
                 val msg = "Failed: ${err.message ?: "Unknown error"}"
                 _lastStatusMessage.value = msg
+                val statusCode = if (err is IllegalArgumentException) 400 else 500
+                val reason = if (statusCode == 400) "Bad Request" else "Internal Server Error"
                 writeHttpResponse(
                     client,
-                    200,
-                    "OK",
+                    statusCode,
+                    reason,
                     "text/html; charset=utf-8",
                     renderHtmlPage(error = msg)
                 )
@@ -817,9 +1100,26 @@ class LanPasteServer(
     }
 
     private fun handlePair(client: Socket, body: String) {
+        val now = System.currentTimeMillis()
+        val windowStart = pairWindowStartMs.get()
+        if (now - windowStart > PAIR_RATE_LIMIT_WINDOW_MS) {
+            pairWindowStartMs.set(now)
+            pairFailedAttempts.set(0)
+        }
+        if (pairFailedAttempts.get() >= PAIR_MAX_FAILED_ATTEMPTS) {
+            writeJsonResponse(
+                client,
+                429,
+                "Too Many Requests",
+                json.encodeToString(LanErrorResponse("Too many pairing attempts. Try again shortly."))
+            )
+            return
+        }
+
         val request = runCatching { json.decodeFromString<PairRequest>(body) }.getOrNull()
         val activePin = _pairingPin.value
         if (request == null || activePin.isNullOrBlank() || request.pin.trim() != activePin) {
+            pairFailedAttempts.incrementAndGet()
             writeJsonResponse(
                 client,
                 403,
@@ -829,6 +1129,7 @@ class LanPasteServer(
             return
         }
 
+        pairFailedAttempts.set(0)
         val token = UUID.randomUUID().toString()
         authorizedTokens.add(token)
         prefs?.edit()?.putStringSet(KEY_AUTHORIZED_TOKENS, authorizedTokens.toSet())?.apply()
@@ -880,58 +1181,85 @@ class LanPasteServer(
             return
         }
 
-        val localSources = repository?.observeAllSources()?.first().orEmpty()
-        val localWatchProgress = readAllWatchProgress()
-        val localWatchlist = repository?.observeWatchlist()?.first().orEmpty()
-        val localRepositories = repository?.getSourceRepositories().orEmpty()
-        val localCanonical = repository?.getAllCanonicalMedia().orEmpty()
-        val localLinks = repository?.getAllMediaSourceLinks().orEmpty()
+        syncMutex.withLock {
+            val localSources = repository?.getAllSources().orEmpty()
+            val localWatchProgress = readAllWatchProgress()
+            val localWatchlist = repository?.getAllWatchlistItems().orEmpty()
+            val localRepositories = repository?.getSourceRepositories().orEmpty()
+            val localCanonical = repository?.getAllCanonicalMedia().orEmpty()
+            val localLinks = repository?.getAllMediaSourceLinks().orEmpty()
 
-        val progressMerge = LanSyncMerger.mergeWatchProgress(localWatchProgress, incoming.watchProgress)
-        val sourceMerge = LanSyncMerger.mergeSources(localSources, incoming.sources)
-        val watchlistMerge = LanSyncMerger.mergeWatchlist(localWatchlist, incoming.watchlist)
-        val repoMerge = LanSyncMerger.mergeRepositories(localRepositories, incoming.repositories)
-        val canonicalMerge = LanSyncMerger.mergeCanonicalMedia(
-            localCanonical,
-            incoming.canonicalMedia
-        )
-        val linkMerge = LanSyncMerger.mergeMediaSourceLinks(
-            localLinks,
-            incoming.mediaSourceLinks
-        )
+            val progressMerge = LanSyncMerger.mergeWatchProgress(localWatchProgress, incoming.watchProgress)
+            val sourceMerge = LanSyncMerger.mergeSources(localSources, incoming.sources)
+            val watchlistMerge = LanSyncMerger.mergeWatchlist(localWatchlist, incoming.watchlist)
+            val repoMerge = LanSyncMerger.mergeRepositories(localRepositories, incoming.repositories)
+            val canonicalMerge = LanSyncMerger.mergeCanonicalMedia(
+                localCanonical,
+                incoming.canonicalMedia
+            )
+            val linkMerge = LanSyncMerger.mergeMediaSourceLinks(
+                localLinks,
+                incoming.mediaSourceLinks
+            )
 
-        if (repository != null) {
-            for (canonical in canonicalMerge.toUpsert) {
-                repository.upsertCanonicalMedia(canonical)
+            val hasWrites = canonicalMerge.toUpsert.isNotEmpty() ||
+                linkMerge.toUpsert.isNotEmpty() ||
+                progressMerge.toUpsert.isNotEmpty() ||
+                sourceMerge.toUpsert.isNotEmpty() ||
+                watchlistMerge.toUpsert.isNotEmpty() ||
+                repoMerge.toUpsert.isNotEmpty()
+
+            if (repository != null && hasWrites) {
+                val applyWrites: suspend () -> Unit = {
+                    for (canonical in canonicalMerge.toUpsert) {
+                        repository.upsertCanonicalMedia(canonical)
+                    }
+                    for (link in linkMerge.toUpsert) {
+                        repository.upsertMediaSourceLink(link)
+                    }
+                    for (progress in progressMerge.toUpsert) {
+                        repository.upsertWatchProgress(progress)
+                    }
+                    for (source in sourceMerge.toUpsert) {
+                        repository.upsertSource(source)
+                    }
+                    for (item in watchlistMerge.toUpsert) {
+                        repository.upsertWatchlistItem(item)
+                    }
+                    for (repo in repoMerge.toUpsert) {
+                        repository.upsertSourceRepository(repo)
+                    }
+                }
+                if (database != null) {
+                    repository.runInTransaction { applyWrites() }
+                } else {
+                    applyWrites()
+                }
             }
-            for (link in linkMerge.toUpsert) {
-                repository.upsertMediaSourceLink(link)
+
+            val responsePayload = if (repository != null && hasWrites) {
+                SyncPayload(
+                    sources = repository.getAllSources(),
+                    watchProgress = repository.getAllWatchProgress(),
+                    watchlist = repository.getAllWatchlistItems(),
+                    repositories = repository.getSourceRepositories(),
+                    canonicalMedia = repository.getAllCanonicalMedia(),
+                    mediaSourceLinks = repository.getAllMediaSourceLinks()
+                )
+            } else {
+                SyncPayload(
+                    sources = sourceMerge.merged,
+                    watchProgress = progressMerge.merged,
+                    watchlist = watchlistMerge.merged,
+                    repositories = repoMerge.merged,
+                    canonicalMedia = canonicalMerge.merged,
+                    mediaSourceLinks = linkMerge.merged
+                )
             }
-            for (progress in progressMerge.toUpsert) {
-                repository.upsertWatchProgress(progress)
-            }
-            for (source in sourceMerge.toUpsert) {
-                repository.upsertSource(source)
-            }
-            for (item in watchlistMerge.toUpsert) {
-                repository.upsertWatchlistItem(item)
-            }
-            for (repo in repoMerge.toUpsert) {
-                repository.upsertSourceRepository(repo)
-            }
+
+            _lastStatusMessage.value = "Synced (${progressMerge.toUpsert.size} progress, ${sourceMerge.toUpsert.size} sources, ${watchlistMerge.toUpsert.size} watchlist, ${repoMerge.toUpsert.size} repos)"
+            writeJsonResponse(client, 200, "OK", json.encodeToString(SyncPayloadWire.fromSyncPayload(responsePayload)))
         }
-
-        val responsePayload = SyncPayload(
-            sources = repository?.observeAllSources()?.first() ?: sourceMerge.merged,
-            watchProgress = repository?.getAllWatchProgress() ?: progressMerge.merged,
-            watchlist = repository?.observeWatchlist()?.first() ?: watchlistMerge.merged,
-            repositories = repository?.getSourceRepositories() ?: repoMerge.merged,
-            canonicalMedia = repository?.getAllCanonicalMedia() ?: canonicalMerge.merged,
-            mediaSourceLinks = repository?.getAllMediaSourceLinks() ?: linkMerge.merged
-        )
-
-        _lastStatusMessage.value = "Synced (${progressMerge.toUpsert.size} progress, ${sourceMerge.toUpsert.size} sources, ${watchlistMerge.toUpsert.size} watchlist, ${repoMerge.toUpsert.size} repos)"
-        writeJsonResponse(client, 200, "OK", json.encodeToString(SyncPayloadWire.fromSyncPayload(responsePayload)))
     }
 
     private suspend fun handleBackup(
@@ -967,9 +1295,9 @@ class LanPasteServer(
             exportedAt = System.currentTimeMillis(),
             appVersion = APP_VERSION,
             packageId = appContext?.packageName ?: "com.atrishub.atrisstream",
-            sources = repository?.observeAllSources()?.first().orEmpty(),
+            sources = repository?.getAllSources().orEmpty(),
             watchProgress = readAllWatchProgress(),
-            watchlist = repository?.observeWatchlist()?.first().orEmpty(),
+            watchlist = repository?.getAllWatchlistItems().orEmpty(),
             repositories = repository?.getSourceRepositories().orEmpty(),
             canonicalMedia = repository?.getAllCanonicalMedia().orEmpty().map(SyncCanonicalMediaWire::fromModel),
             mediaSourceLinks = repository?.getAllMediaSourceLinks().orEmpty().map(SyncMediaSourceLinkWire::fromModel),
@@ -1015,100 +1343,109 @@ class LanPasteServer(
             return
         }
 
-        val localRepositories = repository?.getSourceRepositories().orEmpty()
-        val localSources = repository?.observeAllSources()?.first().orEmpty()
-        val localWatchlist = repository?.observeWatchlist()?.first().orEmpty()
-        val localWatchProgress = readAllWatchProgress()
-        val localCanonical = repository?.getAllCanonicalMedia().orEmpty()
-        val localLinks = repository?.getAllMediaSourceLinks().orEmpty()
+        syncMutex.withLock {
+            val localRepositories = repository?.getSourceRepositories().orEmpty()
+            val localSources = repository?.getAllSources().orEmpty()
+            val localWatchlist = repository?.getAllWatchlistItems().orEmpty()
+            val localWatchProgress = readAllWatchProgress()
+            val localCanonical = repository?.getAllCanonicalMedia().orEmpty()
+            val localLinks = repository?.getAllMediaSourceLinks().orEmpty()
 
-        val repoMerge = LanSyncMerger.mergeRepositories(
-            localRepositories,
-            incoming.repositories.filter { it.url.isNotBlank() }
-        )
-        val sourceMerge = LanSyncMerger.mergeSources(
-            localSources,
-            incoming.sources.filter { !it.isBuiltIn && it.id.isNotBlank() }
-        )
-        val watchlistMerge = LanSyncMerger.mergeWatchlist(
-            localWatchlist,
-            incoming.watchlist.filter { it.sourceId.isNotBlank() && it.mediaId.isNotBlank() }
-        )
-        val progressMerge = LanSyncMerger.mergeWatchProgress(
-            localWatchProgress,
-            incoming.watchProgress.filter { it.sourceId.isNotBlank() && it.mediaId.isNotBlank() }
-        )
-        val canonicalMerge = LanSyncMerger.mergeCanonicalMedia(
-            localCanonical,
-            incoming.canonicalMedia.map { it.toModel() }
-        )
-        val linkMerge = LanSyncMerger.mergeMediaSourceLinks(
-            localLinks,
-            incoming.mediaSourceLinks.map { it.toModel() }
-        )
+            val repoMerge = LanSyncMerger.mergeRepositories(
+                localRepositories,
+                incoming.repositories.filter { it.url.isNotBlank() }
+            )
+            val sourceMerge = LanSyncMerger.mergeSources(
+                localSources,
+                incoming.sources.filter { !it.isBuiltIn && it.id.isNotBlank() }
+            )
+            val watchlistMerge = LanSyncMerger.mergeWatchlist(
+                localWatchlist,
+                incoming.watchlist.filter { it.sourceId.isNotBlank() && it.mediaId.isNotBlank() }
+            )
+            val progressMerge = LanSyncMerger.mergeWatchProgress(
+                localWatchProgress,
+                incoming.watchProgress.filter { it.sourceId.isNotBlank() && it.mediaId.isNotBlank() }
+            )
+            val canonicalMerge = LanSyncMerger.mergeCanonicalMedia(
+                localCanonical,
+                incoming.canonicalMedia.map { it.toModel() }
+            )
+            val linkMerge = LanSyncMerger.mergeMediaSourceLinks(
+                localLinks,
+                incoming.mediaSourceLinks.map { it.toModel() }
+            )
 
-        // Merge repositories, sources, canonical links, watchlist, then watchProgress in order to respect WatchlistTrackingPolicy.
-        if (repository != null) {
-            for (canonical in canonicalMerge.toUpsert) {
-                repository.upsertCanonicalMedia(canonical)
+            // Merge repositories, sources, canonical links, watchlist, then watchProgress in order to respect WatchlistTrackingPolicy.
+            if (repository != null) {
+                val applyWrites: suspend () -> Unit = {
+                    for (canonical in canonicalMerge.toUpsert) {
+                        repository.upsertCanonicalMedia(canonical)
+                    }
+                    for (link in linkMerge.toUpsert) {
+                        repository.upsertMediaSourceLink(link)
+                    }
+                    for (repo in repoMerge.toUpsert) {
+                        repository.upsertSourceRepository(repo)
+                    }
+                    for (source in sourceMerge.toUpsert) {
+                        repository.upsertSource(source)
+                    }
+                    for (item in watchlistMerge.toUpsert) {
+                        repository.upsertWatchlistItem(item)
+                    }
+                    for (progress in progressMerge.toUpsert) {
+                        repository.upsertWatchProgress(progress)
+                    }
+                }
+                if (database != null) {
+                    repository.runInTransaction { applyWrites() }
+                } else {
+                    applyWrites()
+                }
             }
-            for (link in linkMerge.toUpsert) {
-                repository.upsertMediaSourceLink(link)
+
+            var prefsRestored = false
+            val incomingPrefs = incoming.preferences
+            if (preferencesRepository != null && incomingPrefs != null) {
+                incomingPrefs.appLanguage?.takeIf { it.isNotBlank() }?.let {
+                    preferencesRepository.setAppLanguage(it)
+                }
+                incomingPrefs.preferredQuality?.takeIf { it.isNotBlank() }?.let {
+                    preferencesRepository.setPreferredQuality(it)
+                }
+                incomingPrefs.preferredSubtitleLang?.takeIf { it.isNotBlank() }?.let {
+                    preferencesRepository.setPreferredSubtitleLang(it)
+                }
+                incomingPrefs.subtitleAppearance?.let {
+                    preferencesRepository.setSubtitleAppearance(it)
+                }
+                incomingPrefs.primaryMovieSourceId?.takeIf { it.isNotBlank() }?.let {
+                    preferencesRepository.setPrimaryMovieSourceId(it)
+                }
+                incomingPrefs.primaryTvSourceId?.takeIf { it.isNotBlank() }?.let {
+                    preferencesRepository.setPrimaryTvSourceId(it)
+                }
+                incomingPrefs.primaryAnimeSourceId?.takeIf { it.isNotBlank() }?.let {
+                    preferencesRepository.setPrimaryAnimeSourceId(it)
+                }
+                incomingPrefs.trackSeriesNewEpisodes?.let {
+                    preferencesRepository.setTrackSeriesNewEpisodes(it)
+                }
+                prefsRestored = true
             }
-            for (repo in repoMerge.toUpsert) {
-                repository.upsertSourceRepository(repo)
-            }
-            for (source in sourceMerge.toUpsert) {
-                repository.upsertSource(source)
-            }
-            for (item in watchlistMerge.toUpsert) {
-                repository.upsertWatchlistItem(item)
-            }
-            for (progress in progressMerge.toUpsert) {
-                repository.upsertWatchProgress(progress)
-            }
+
+            val summary = LanRestoreResponse(
+                status = "ok",
+                sourcesRestored = sourceMerge.toUpsert.size,
+                repositoriesRestored = repoMerge.toUpsert.size,
+                watchlistRestored = watchlistMerge.toUpsert.size,
+                watchProgressRestored = progressMerge.toUpsert.size,
+                preferencesRestored = prefsRestored
+            )
+            _lastStatusMessage.value = "Restored backup (${summary.sourcesRestored} sources, ${summary.watchProgressRestored} progress, ${summary.watchlistRestored} watchlist)"
+            writeJsonResponse(client, 200, "OK", json.encodeToString(summary))
         }
-
-        var prefsRestored = false
-        val incomingPrefs = incoming.preferences
-        if (preferencesRepository != null && incomingPrefs != null) {
-            incomingPrefs.appLanguage?.takeIf { it.isNotBlank() }?.let {
-                preferencesRepository.setAppLanguage(it)
-            }
-            incomingPrefs.preferredQuality?.takeIf { it.isNotBlank() }?.let {
-                preferencesRepository.setPreferredQuality(it)
-            }
-            incomingPrefs.preferredSubtitleLang?.takeIf { it.isNotBlank() }?.let {
-                preferencesRepository.setPreferredSubtitleLang(it)
-            }
-            incomingPrefs.subtitleAppearance?.let {
-                preferencesRepository.setSubtitleAppearance(it)
-            }
-            incomingPrefs.primaryMovieSourceId?.takeIf { it.isNotBlank() }?.let {
-                preferencesRepository.setPrimaryMovieSourceId(it)
-            }
-            incomingPrefs.primaryTvSourceId?.takeIf { it.isNotBlank() }?.let {
-                preferencesRepository.setPrimaryTvSourceId(it)
-            }
-            incomingPrefs.primaryAnimeSourceId?.takeIf { it.isNotBlank() }?.let {
-                preferencesRepository.setPrimaryAnimeSourceId(it)
-            }
-            incomingPrefs.trackSeriesNewEpisodes?.let {
-                preferencesRepository.setTrackSeriesNewEpisodes(it)
-            }
-            prefsRestored = true
-        }
-
-        val summary = LanRestoreResponse(
-            status = "ok",
-            sourcesRestored = sourceMerge.toUpsert.size,
-            repositoriesRestored = repoMerge.toUpsert.size,
-            watchlistRestored = watchlistMerge.toUpsert.size,
-            watchProgressRestored = progressMerge.toUpsert.size,
-            preferencesRestored = prefsRestored
-        )
-        _lastStatusMessage.value = "Restored backup (${summary.sourcesRestored} sources, ${summary.watchProgressRestored} progress, ${summary.watchlistRestored} watchlist)"
-        writeJsonResponse(client, 200, "OK", json.encodeToString(summary))
     }
 
     private fun handleApkUpload(
@@ -1168,6 +1505,18 @@ class LanPasteServer(
             ?: appContext?.cacheDir?.let { File(it, "updates") }
             ?: File(System.getProperty("java.io.tmpdir"), "atris_updates")
         updatesDir.mkdirs()
+
+        val requiredBytes = contentLength + APK_SPACE_MARGIN_BYTES
+        val availableBytes = runCatching { StatFs(updatesDir.absolutePath).availableBytes }.getOrNull()
+        if (availableBytes != null && availableBytes < requiredBytes) {
+            writeJsonResponse(
+                client,
+                507,
+                "Insufficient Storage",
+                json.encodeToString(LanErrorResponse("Insufficient storage space for APK update"))
+            )
+            return
+        }
 
         val rawVersion = headers["x-atris-version"]?.trim().orEmpty()
         val displayVersion = rawVersion.ifBlank { "lan" }
@@ -1358,27 +1707,53 @@ class LanPasteServer(
         repository?.getAllWatchProgress().orEmpty()
 
     private fun readAsciiLine(input: BufferedInputStream): String? {
-        val out = ByteArrayOutputStream()
+        val out = ByteArrayOutputStream(128)
+        val scratch = ByteArray(256)
         var sawAny = false
         while (true) {
-            val b = input.read()
-            if (b == -1) {
+            input.mark(scratch.size)
+            val n = input.read(scratch, 0, scratch.size)
+            if (n == -1) {
                 return if (sawAny) out.toString(StandardCharsets.UTF_8.name()) else null
             }
             sawAny = true
-            if (b == '\n'.code) {
+            var newlineIdx = -1
+            for (i in 0 until n) {
+                if (scratch[i] == '\n'.code.toByte()) {
+                    newlineIdx = i
+                    break
+                }
+            }
+            if (newlineIdx >= 0) {
+                val len = if (newlineIdx > 0 && scratch[newlineIdx - 1] == '\r'.code.toByte()) {
+                    newlineIdx - 1
+                } else {
+                    newlineIdx
+                }
+                if (out.size() + len > MAX_HEADER_LINE_BYTES) {
+                    return null
+                }
+                out.write(scratch, 0, len)
+                // Rewind stream to byte immediately after '\n'.
+                input.reset()
+                var toSkip = (newlineIdx + 1).toLong()
+                while (toSkip > 0L) {
+                    val skipped = input.skip(toSkip)
+                    if (skipped <= 0L) break
+                    toSkip -= skipped
+                }
                 val bytes = out.toByteArray()
-                val len = if (bytes.isNotEmpty() && bytes[bytes.size - 1] == '\r'.code.toByte()) {
+                val finalLen = if (bytes.isNotEmpty() && bytes[bytes.size - 1] == '\r'.code.toByte()) {
                     bytes.size - 1
                 } else {
                     bytes.size
                 }
-                return String(bytes, 0, len, StandardCharsets.UTF_8)
+                return String(bytes, 0, finalLen, StandardCharsets.UTF_8)
             }
-            if (out.size() >= MAX_HEADER_LINE_BYTES) {
+            if (out.size() + n >= MAX_HEADER_LINE_BYTES) {
                 return null
             }
-            out.write(b)
+            out.write(scratch, 0, n)
         }
     }
 
@@ -1601,9 +1976,28 @@ class LanPasteServer(
             ?.hostAddress
     }.getOrNull()
 
+    private fun logI(msg: String) {
+        runCatching { Log.i(TAG, msg) }
+    }
+
+    private fun logW(msg: String) {
+        runCatching { Log.w(TAG, msg) }
+    }
+
+    private fun logE(msg: String) {
+        runCatching { Log.e(TAG, msg) }
+    }
+
     companion object {
         const val DEFAULT_PORT = 8787
         const val SYNC_PROTOCOL_VERSION = 1
+        const val CLIENT_SO_TIMEOUT_MS = 15_000
+        const val PAIR_MAX_FAILED_ATTEMPTS = 5
+        const val PAIR_RATE_LIMIT_WINDOW_MS = 60_000L
+        private const val LISTEN_BACKLOG = 16
+        private const val APK_SPACE_MARGIN_BYTES = 16L * 1024 * 1024
+        private val BIND_RETRY_DELAYS_MS = longArrayOf(100L, 300L, 800L)
+        private const val TAG = "AtrisLanServer"
         val APP_VERSION: String get() = BuildConfig.VERSION_NAME
         private const val MAX_BODY_BYTES = 4 * 1024 * 1024
         private const val MAX_BACKUP_BYTES = 16 * 1024 * 1024

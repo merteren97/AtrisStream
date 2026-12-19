@@ -90,7 +90,8 @@ class AppContainer(context: Context) {
             database = database,
             context = appContext,
             appUpdateManager = updateManager,
-            preferencesRepository = preferencesRepository
+            preferencesRepository = preferencesRepository,
+            isLowRamDevice = isLowRamDevice
         )
     }
 

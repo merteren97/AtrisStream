@@ -26,6 +26,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +58,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.core.model.PlayerLaunchArgs
 import com.atrishub.atrisstream.core.model.StreamResult
 import com.atrishub.atrisstream.core.model.SubtitleAppearance
@@ -65,9 +67,9 @@ import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 
 /**
- * Full-screen Android TV Media3 video player screen with custom D-pad HUD,
- * dynamic quality/subtitle/audio/server/speed drawers, external subtitle URL addition,
- * live subtitle appearance styling, and periodic watch-progress reporting.
+ * Full-screen Android TV Media3 video player screen with three v0.2.29-parity HUD layouts
+ * (`CENTER`, `DOCK`, `RAIL`), low-RAM-safe ambient edge bars, playback preferences drawer,
+ * dynamic quality/subtitle/audio/server/speed/aspect drawers, and 5-second auto-play next countdown.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -81,12 +83,20 @@ fun AtrisPlayerScreen(
     accentColor: Color = Color(0xFF38BDF8),
     preferredQuality: String = "Auto",
     preferredSubtitleLang: String = "tr",
+    playerLayout: PlayerLayout = PlayerLayout.CENTER,
+    ambientVideo: Boolean = false,
+    autoPlayNext: Boolean = true,
+    preferredAudioLang: String = "",
     hasNextEpisode: Boolean = false,
     isSearchingSubtitles: Boolean = false,
     externalSubtitleResults: List<SubtitleTrack> = emptyList(),
     externalSubtitleSearchLang: String = "tr",
     onSearchExternalSubtitles: (String) -> Unit = {},
     onRememberSubtitleLang: (String) -> Unit = {},
+    onUpdatePlayerLayout: (PlayerLayout) -> Unit = {},
+    onUpdateAmbientVideo: (Boolean) -> Unit = {},
+    onUpdateAutoPlayNext: (Boolean) -> Unit = {},
+    onUpdatePreferredAudioLang: (String) -> Unit = {},
     onUpdateSubtitleAppearance: (SubtitleAppearance) -> Unit,
     onProgressUpdate: (positionMs: Long, durationMs: Long) -> Unit,
     onRetryLoadStreams: () -> Unit,
@@ -103,6 +113,10 @@ fun AtrisPlayerScreen(
     val latestOnPlaybackEnded by rememberUpdatedState(onPlaybackEnded)
     val latestOnBack by rememberUpdatedState(onBack)
     val latestOnRememberSubtitleLang by rememberUpdatedState(onRememberSubtitleLang)
+    val latestOnUpdatePreferredAudioLang by rememberUpdatedState(onUpdatePreferredAudioLang)
+    val latestOnNextEpisode by rememberUpdatedState(onNextEpisode)
+    val latestAutoPlayNext by rememberUpdatedState(autoPlayNext)
+    val latestHasNextEpisode by rememberUpdatedState(hasNextEpisode)
     val latestIsLoading by rememberUpdatedState(isLoadingStreams)
     val latestStreamResult by rememberUpdatedState(streamResult)
 
@@ -110,6 +124,7 @@ fun AtrisPlayerScreen(
     var activeDrawer by remember { mutableStateOf(PlayerDrawerType.NONE) }
     var lastInteractionTick by remember { mutableLongStateOf(0L) }
     var seekFeedbackDeltaMs by remember { mutableStateOf<Long?>(null) }
+    var nextCountdownSec by remember { mutableIntStateOf(0) }
 
     val rootFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
@@ -121,30 +136,46 @@ fun AtrisPlayerScreen(
 
     // Load streams when streamResult arrives or clear playback when switching episodes
     LaunchedEffect(streamResult) {
+        nextCountdownSec = 0
         if (streamResult != null) {
             playerState.loadStreamResult(
                 streamResult = streamResult,
                 resumePositionMs = launchArgs.resumePositionMs,
                 preferredQuality = preferredQuality,
-                preferredSubtitleLang = preferredSubtitleLang
+                preferredSubtitleLang = preferredSubtitleLang,
+                preferredAudioLang = preferredAudioLang,
+                isAnime = launchArgs.type == MediaType.ANIME
             )
         } else {
             playerState.clearPlayback()
         }
     }
 
-    // Auto-hide HUD after 5 seconds when playing and no drawer is open
-    LaunchedEffect(isHudVisible, playerState.isPlaying, activeDrawer, lastInteractionTick) {
-        if (isHudVisible && playerState.isPlaying && activeDrawer == PlayerDrawerType.NONE) {
+    // Auto-play next episode countdown
+    LaunchedEffect(nextCountdownSec) {
+        if (nextCountdownSec > 0) {
+            delay(1_000L)
+            if (nextCountdownSec == 1) {
+                nextCountdownSec = 0
+                latestOnNextEpisode()
+            } else {
+                nextCountdownSec -= 1
+            }
+        }
+    }
+
+    // Auto-hide HUD after 5 seconds when playing and no drawer/countdown is open
+    LaunchedEffect(isHudVisible, playerState.isPlaying, activeDrawer, nextCountdownSec, lastInteractionTick) {
+        if (isHudVisible && playerState.isPlaying && activeDrawer == PlayerDrawerType.NONE && nextCountdownSec == 0) {
             delay(5_000L)
             isHudVisible = false
             runCatching { rootFocusRequester.requestFocus() }
         }
     }
 
-    // Request focus on Play/Pause when HUD opens without a drawer
-    LaunchedEffect(isHudVisible, activeDrawer) {
-        if (isHudVisible && activeDrawer == PlayerDrawerType.NONE) {
+    // Request focus on Play/Pause when HUD opens without a drawer or when layout changes
+    LaunchedEffect(isHudVisible, activeDrawer, playerLayout) {
+        if (isHudVisible && activeDrawer == PlayerDrawerType.NONE && nextCountdownSec == 0) {
             delay(60L)
             runCatching { playPauseFocusRequester.requestFocus() }
         }
@@ -211,18 +242,25 @@ fun AtrisPlayerScreen(
         }
     }
 
-    // Wire playback-ended callback, remember subtitle language, report final progress & release ExoPlayer on dispose
+    // Wire playback-ended callback, remember subtitle/audio languages, report final progress & release ExoPlayer
     DisposableEffect(playerState) {
         playerState.onPreferredSubtitleLangChanged = { lang ->
             latestOnRememberSubtitleLang(lang)
         }
+        playerState.onPreferredAudioLangChanged = { lang ->
+            latestOnUpdatePreferredAudioLang(lang)
+        }
         playerState.onPlaybackEnded = { pos, dur ->
             if (!latestIsLoading && latestStreamResult != null) {
                 latestOnPlaybackEnded(pos, dur)
+                if (latestAutoPlayNext && latestHasNextEpisode) {
+                    nextCountdownSec = 5
+                }
             }
         }
         onDispose {
             playerState.onPreferredSubtitleLangChanged = null
+            playerState.onPreferredAudioLangChanged = null
             playerState.onPlaybackEnded = null
             playerState.syncPositions()
             if (!latestIsLoading && latestStreamResult != null && playerState.durationMs > 0L) {
@@ -233,224 +271,255 @@ fun AtrisPlayerScreen(
     }
 
     CompositionLocalProvider(LocalPlayerAccentColor provides accentColor) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .focusRequester(rootFocusRequester)
-            .focusable()
-            .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .focusRequester(rootFocusRequester)
+                .focusable()
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
 
-                when (event.key.nativeKeyCode) {
-                    AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                        playerState.togglePlayPause()
-                        wakeHud()
-                        true
-                    }
-                    AndroidKeyEvent.KEYCODE_MEDIA_PLAY -> {
-                        playerState.player.play()
-                        wakeHud()
-                        true
-                    }
-                    AndroidKeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                        playerState.player.pause()
-                        wakeHud()
-                        true
-                    }
-                    AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
-                        if (!isHudVisible && activeDrawer == PlayerDrawerType.NONE) {
+                    when (event.key.nativeKeyCode) {
+                        AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                            playerState.togglePlayPause()
+                            wakeHud()
+                            true
+                        }
+                        AndroidKeyEvent.KEYCODE_MEDIA_PLAY -> {
+                            playerState.player.play()
+                            wakeHud()
+                            true
+                        }
+                        AndroidKeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                            playerState.player.pause()
+                            wakeHud()
+                            true
+                        }
+                        AndroidKeyEvent.KEYCODE_MEDIA_REWIND -> {
                             val step = seekStepMs(event.nativeKeyEvent.repeatCount)
                             playerState.seekBy(-step)
                             seekFeedbackDeltaMs = -step
                             true
-                        } else {
-                            wakeHud()
-                            false
                         }
-                    }
-                    AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        if (!isHudVisible && activeDrawer == PlayerDrawerType.NONE) {
+                        AndroidKeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                             val step = seekStepMs(event.nativeKeyEvent.repeatCount)
                             playerState.seekBy(step)
                             seekFeedbackDeltaMs = step
                             true
-                        } else {
-                            wakeHud()
-                            false
                         }
-                    }
-                    AndroidKeyEvent.KEYCODE_DPAD_CENTER,
-                    AndroidKeyEvent.KEYCODE_ENTER -> {
-                        if (!isHudVisible) {
+                        AndroidKeyEvent.KEYCODE_MENU,
+                        AndroidKeyEvent.KEYCODE_INFO -> {
+                            if (activeDrawer == PlayerDrawerType.PLAYBACK_SETTINGS) {
+                                activeDrawer = PlayerDrawerType.NONE
+                            } else {
+                                activeDrawer = PlayerDrawerType.PLAYBACK_SETTINGS
+                            }
                             wakeHud()
                             true
-                        } else {
-                            lastInteractionTick++
+                        }
+                        AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
+                            if (!isHudVisible && activeDrawer == PlayerDrawerType.NONE && nextCountdownSec == 0) {
+                                val step = seekStepMs(event.nativeKeyEvent.repeatCount)
+                                playerState.seekBy(-step)
+                                seekFeedbackDeltaMs = -step
+                                true
+                            } else {
+                                wakeHud()
+                                false
+                            }
+                        }
+                        AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            if (!isHudVisible && activeDrawer == PlayerDrawerType.NONE && nextCountdownSec == 0) {
+                                val step = seekStepMs(event.nativeKeyEvent.repeatCount)
+                                playerState.seekBy(step)
+                                seekFeedbackDeltaMs = step
+                                true
+                            } else {
+                                wakeHud()
+                                false
+                            }
+                        }
+                        AndroidKeyEvent.KEYCODE_DPAD_CENTER,
+                        AndroidKeyEvent.KEYCODE_ENTER -> {
+                            if (!isHudVisible && nextCountdownSec == 0) {
+                                wakeHud()
+                                true
+                            } else {
+                                lastInteractionTick++
+                                false
+                            }
+                        }
+                        AndroidKeyEvent.KEYCODE_BACK -> {
+                            when {
+                                activeDrawer != PlayerDrawerType.NONE -> {
+                                    activeDrawer = PlayerDrawerType.NONE
+                                    wakeHud()
+                                    true
+                                }
+                                nextCountdownSec > 0 -> {
+                                    nextCountdownSec = 0
+                                    wakeHud()
+                                    true
+                                }
+                                isHudVisible -> {
+                                    isHudVisible = false
+                                    runCatching { rootFocusRequester.requestFocus() }
+                                    true
+                                }
+                                else -> {
+                                    latestOnBack()
+                                    true
+                                }
+                            }
+                        }
+                        else -> {
+                            wakeHud()
                             false
                         }
                     }
-                    AndroidKeyEvent.KEYCODE_BACK -> {
-                        when {
-                            activeDrawer != PlayerDrawerType.NONE -> {
-                                activeDrawer = PlayerDrawerType.NONE
-                                wakeHud()
-                                true
-                            }
-                            isHudVisible -> {
-                                isHudVisible = false
-                                runCatching { rootFocusRequester.requestFocus() }
-                                true
-                            }
-                            else -> {
-                                latestOnBack()
-                                true
-                            }
-                        }
-                    }
-                    else -> {
-                        wakeHud()
-                        false
-                    }
-                }
-            }
-    ) {
-        // Video surface
-        val captionStyle = remember(subtitleAppearance) {
-            CaptionStyleCompat(
-                subtitleAppearance.textColorArgb.toInt(),
-                subtitleAppearance.backgroundColorArgb.toInt(),
-                AndroidColor.TRANSPARENT,
-                subtitleAppearance.edgeType,
-                AndroidColor.BLACK,
-                null
-            )
-        }
-        val targetResizeMode = when (playerState.aspectMode) {
-            PlayerAspectMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-            PlayerAspectMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-            PlayerAspectMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-        }
-        val lastAppliedSubtitleAppearance = remember { arrayOfNulls<SubtitleAppearance>(1) }
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = playerState.player
-                    useController = false
-                    keepScreenOn = true
-                    setBackgroundColor(AndroidColor.BLACK)
-                }
-            },
-            update = { playerView ->
-                if (playerView.player !== playerState.player) {
-                    playerView.player = playerState.player
-                }
-                if (playerView.resizeMode != targetResizeMode) {
-                    playerView.resizeMode = targetResizeMode
-                }
-                playerView.keepScreenOn = playerState.isPlaying
-                if (lastAppliedSubtitleAppearance[0] != subtitleAppearance) {
-                    lastAppliedSubtitleAppearance[0] = subtitleAppearance
-                    playerView.subtitleView?.let { subView ->
-                        subView.setStyle(captionStyle)
-                        subView.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleAppearance.fontSizeSp)
-                        subView.setBottomPaddingFraction((subtitleAppearance.bottomOffsetPct / 100f).coerceIn(0.02f, 0.25f))
-                    }
-                }
-            },
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = {
-                            if (activeDrawer != PlayerDrawerType.NONE) {
-                                activeDrawer = PlayerDrawerType.NONE
-                                wakeHud()
-                            } else if (isHudVisible) {
-                                isHudVisible = false
-                                runCatching { rootFocusRequester.requestFocus() }
-                            } else {
-                                wakeHud()
-                            }
-                        }
-                    )
-                }
-        )
-
-        // Buffering / stream loading spinner
-        val activeError = streamError ?: playerState.playbackError
-        if ((isLoadingStreams || playerState.isBuffering) && activeError == null) {
-            CircularProgressIndicator(
-                color = Color.White,
-                modifier = Modifier.align(Alignment.Center)
-            )
-        }
-
-        // Seek feedback indicator when HUD is hidden
-        SeekFeedbackOverlay(
-            seekDeltaMs = seekFeedbackDeltaMs,
-            modifier = Modifier.align(Alignment.Center)
-        )
-
-        // Error card
-        if (activeError != null) {
-            PlayerErrorCard(
-                message = activeError,
-                onRetry = {
-                    if (streamError != null) {
-                        onRetryLoadStreams()
-                    } else {
-                        playerState.retryCurrentStream()
-                    }
-                },
-                onSwitchServer = if (streamError == null && playerState.streams.size > 1) {
-                    { playerState.switchToNextServer() }
-                } else {
-                    null
-                },
-                onBack = onBack,
-                modifier = Modifier.align(Alignment.Center)
-            )
-        }
-
-        // Top & bottom HUD overlays
-        AnimatedVisibility(
-            visible = isHudVisible && activeError == null,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = {
-                            if (activeDrawer != PlayerDrawerType.NONE) {
-                                activeDrawer = PlayerDrawerType.NONE
-                                wakeHud()
-                            } else if (isHudVisible) {
-                                isHudVisible = false
-                                runCatching { rootFocusRequester.requestFocus() }
-                            } else {
-                                wakeHud()
-                            }
-                        }
-                    )
                 }
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
+            // Video surface
+            val captionStyle = remember(subtitleAppearance) {
+                CaptionStyleCompat(
+                    subtitleAppearance.textColorArgb.toInt(),
+                    subtitleAppearance.backgroundColorArgb.toInt(),
+                    AndroidColor.TRANSPARENT,
+                    subtitleAppearance.edgeType,
+                    AndroidColor.BLACK,
+                    null
+                )
+            }
+            val targetResizeMode = when (playerState.aspectMode) {
+                PlayerAspectMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                PlayerAspectMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                PlayerAspectMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            }
+            val lastAppliedSubtitleAppearance = remember { arrayOfNulls<SubtitleAppearance>(1) }
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        player = playerState.player
+                        useController = false
+                        keepScreenOn = true
+                        setBackgroundColor(AndroidColor.BLACK)
+                    }
+                },
+                update = { playerView ->
+                    if (playerView.player !== playerState.player) {
+                        playerView.player = playerState.player
+                    }
+                    if (playerView.resizeMode != targetResizeMode) {
+                        playerView.resizeMode = targetResizeMode
+                    }
+                    playerView.keepScreenOn = playerState.isPlaying
+                    if (lastAppliedSubtitleAppearance[0] != subtitleAppearance) {
+                        lastAppliedSubtitleAppearance[0] = subtitleAppearance
+                        playerView.subtitleView?.let { subView ->
+                            subView.setStyle(captionStyle)
+                            subView.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleAppearance.fontSizeSp)
+                            subView.setBottomPaddingFraction((subtitleAppearance.bottomOffsetPct / 100f).coerceIn(0.02f, 0.25f))
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = {
+                                if (activeDrawer != PlayerDrawerType.NONE) {
+                                    activeDrawer = PlayerDrawerType.NONE
+                                    wakeHud()
+                                } else if (isHudVisible) {
+                                    isHudVisible = false
+                                    runCatching { rootFocusRequester.requestFocus() }
+                                } else {
+                                    wakeHud()
+                                }
+                            }
+                        )
+                    }
+            )
+
+            // Low-RAM-safe ambient edge bars (disabled automatically on low-RAM devices)
+            PlayerAmbientBars(
+                enabled = ambientVideo,
+                isLowRamDevice = playerState.isLowRamDevice,
+                artworkUrl = launchArgs.posterUrl,
+                videoAspectRatio = playerState.videoAspectRatio,
+                aspectMode = playerState.aspectMode,
+                accentColor = accentColor,
+                okHttpClient = okHttpClient
+            )
+
+            // Buffering / stream loading spinner
+            val activeError = streamError ?: playerState.playbackError
+            if ((isLoadingStreams || playerState.isBuffering) && activeError == null) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            }
+
+            // Seek feedback indicator when HUD is hidden
+            SeekFeedbackOverlay(
+                seekDeltaMs = seekFeedbackDeltaMs,
+                modifier = Modifier.align(Alignment.Center)
+            )
+
+            // Error card
+            if (activeError != null) {
+                PlayerErrorCard(
+                    message = activeError,
+                    onRetry = {
+                        if (streamError != null) {
+                            onRetryLoadStreams()
+                        } else {
+                            playerState.retryCurrentStream()
+                        }
+                    },
+                    onSwitchServer = if (streamError == null && playerState.streams.size > 1) {
+                        { playerState.switchToNextServer() }
+                    } else {
+                        null
+                    },
+                    onBack = onBack,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            }
+
+            // 3-layout HUD overlay
+            AnimatedVisibility(
+                visible = isHudVisible && activeError == null && nextCountdownSec == 0,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = {
+                                if (activeDrawer != PlayerDrawerType.NONE) {
+                                    activeDrawer = PlayerDrawerType.NONE
+                                    wakeHud()
+                                } else if (isHudVisible) {
+                                    isHudVisible = false
+                                    runCatching { rootFocusRequester.requestFocus() }
+                                } else {
+                                    wakeHud()
+                                }
+                            }
+                        )
+                    }
+            ) {
                 val selectedQualityLabel = playerState.qualityOptions
                     .firstOrNull { it.id == playerState.selectedQualityId }?.label ?: "Auto"
 
-                PlayerTopBar(
+                PlayerHudOverlay(
+                    layout = playerLayout,
                     launchArgs = launchArgs,
-                    currentStream = playerState.currentStream,
-                    selectedQualityLabel = selectedQualityLabel,
-                    onBack = onBack,
-                    onUserInteraction = { wakeHud() },
-                    modifier = Modifier.align(Alignment.TopCenter)
-                )
-
-                PlayerBottomBar(
                     playerState = playerState,
+                    selectedQualityLabel = selectedQualityLabel,
                     hasNextEpisode = hasNextEpisode,
                     activeDrawer = activeDrawer,
                     playPauseFocusRequester = playPauseFocusRequester,
@@ -458,40 +527,74 @@ fun AtrisPlayerScreen(
                         activeDrawer = if (activeDrawer == drawer) PlayerDrawerType.NONE else drawer
                         wakeHud()
                     },
-                    onNextEpisode = onNextEpisode,
-                    onUserInteraction = { wakeHud() },
-                    modifier = Modifier.align(Alignment.BottomCenter)
+                    onNextEpisode = {
+                        nextCountdownSec = 0
+                        onNextEpisode()
+                    },
+                    onBack = onBack,
+                    onUserInteraction = { wakeHud() }
+                )
+            }
+
+            // Auto-play next episode 5-second countdown
+            AnimatedVisibility(
+                visible = nextCountdownSec > 0 && activeError == null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(horizontal = TvSafeHorizontal, vertical = TvSafeVertical)
+            ) {
+                AutoPlayNextOverlay(
+                    secondsRemaining = nextCountdownSec,
+                    onPlayNow = {
+                        nextCountdownSec = 0
+                        onNextEpisode()
+                    },
+                    onCancel = {
+                        nextCountdownSec = 0
+                        wakeHud()
+                    }
+                )
+            }
+
+            // Side drawer (opens on LEFT in RAIL mode to stay clear of the right rail)
+            AnimatedVisibility(
+                visible = activeDrawer != PlayerDrawerType.NONE,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(
+                    if (playerLayout == PlayerLayout.RAIL) Alignment.CenterStart else Alignment.CenterEnd
+                )
+            ) {
+                PlayerSideDrawer(
+                    drawerType = activeDrawer,
+                    playerState = playerState,
+                    layout = playerLayout,
+                    ambientVideo = ambientVideo,
+                    autoPlayNext = autoPlayNext,
+                    preferredAudioLang = preferredAudioLang,
+                    subtitleAppearance = subtitleAppearance,
+                    isSearchingSubtitles = isSearchingSubtitles,
+                    externalSubtitleResults = externalSubtitleResults,
+                    externalSubtitleSearchLang = externalSubtitleSearchLang,
+                    onUpdateLayout = onUpdatePlayerLayout,
+                    onUpdateAmbientVideo = onUpdateAmbientVideo,
+                    onUpdateAutoPlayNext = onUpdateAutoPlayNext,
+                    onUpdatePreferredAudioLang = onUpdatePreferredAudioLang,
+                    onSearchExternalSubtitles = onSearchExternalSubtitles,
+                    onUpdateSubtitleAppearance = onUpdateSubtitleAppearance,
+                    onChangeDrawer = {
+                        activeDrawer = it
+                        wakeHud()
+                    },
+                    onClose = {
+                        activeDrawer = PlayerDrawerType.NONE
+                        wakeHud()
+                    }
                 )
             }
         }
-
-        // Settings side drawer
-        AnimatedVisibility(
-            visible = activeDrawer != PlayerDrawerType.NONE,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.CenterEnd)
-        ) {
-            PlayerSideDrawer(
-                drawerType = activeDrawer,
-                playerState = playerState,
-                subtitleAppearance = subtitleAppearance,
-                isSearchingSubtitles = isSearchingSubtitles,
-                externalSubtitleResults = externalSubtitleResults,
-                externalSubtitleSearchLang = externalSubtitleSearchLang,
-                onSearchExternalSubtitles = onSearchExternalSubtitles,
-                onUpdateSubtitleAppearance = onUpdateSubtitleAppearance,
-                onChangeDrawer = {
-                    activeDrawer = it
-                    wakeHud()
-                },
-                onClose = {
-                    activeDrawer = PlayerDrawerType.NONE
-                    wakeHud()
-                }
-            )
-        }
-    }
     }
 }
 

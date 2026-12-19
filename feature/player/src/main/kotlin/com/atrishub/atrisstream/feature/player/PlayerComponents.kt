@@ -4,21 +4,21 @@ import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -30,11 +30,13 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dns
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
@@ -56,7 +59,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -65,13 +67,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -80,8 +88,10 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.atrishub.atrisstream.core.model.PlayerLaunchArgs
@@ -90,12 +100,30 @@ import com.atrishub.atrisstream.core.model.SubtitleAppearance
 import com.atrishub.atrisstream.core.model.SubtitleTrack
 
 internal val LocalPlayerAccentColor = compositionLocalOf { Color(0xFF38BDF8) }
-private val PanelBackground = Color(0xF00B0C10)
+
+// Glass surface palette matching desktop v0.2.29 (1aaf01f) without heavy GPU blur
+private val TabularNumStyle = TextStyle(fontFeatureSettings = "tnum")
+
+private val GlassSurface = Color(0xDB0A0F17)       // rgba(10,15,23,.86)
+private val GlassBorder = Color(0x24FFFFFF)        // #ffffff24
+private val PanelBackground = Color(0xF510151E)    // #10151e
 private val PillBackground = Color(0xCC171A21)
 private val FocusedBackground = Color(0xFFF8FAFC)
+private val FocusedContent = Color(0xFF07111B)
+
+// TV 16:9 overscan safe margins (5% of 1920x1080 -> 48dp H / 27dp V)
+internal val TvSafeHorizontal = 48.dp
+internal val TvSafeVertical = 27.dp
+
+private val TopScrimBrush = Brush.verticalGradient(
+    listOf(Color(0xCC000000), Color.Transparent)
+)
+private val BottomScrimBrush = Brush.verticalGradient(
+    listOf(Color.Transparent, Color(0xE0000000))
+)
 
 /**
- * TV D-pad focusable icon/text button with crisp focus highlight.
+ * TV D-pad focusable icon/text button with crisp high-contrast focus ring and 48dp min target.
  */
 @Composable
 fun TvPlayerButton(
@@ -104,30 +132,105 @@ fun TvPlayerButton(
     icon: ImageVector? = null,
     label: String? = null,
     isHighlighted: Boolean = false,
+    enabled: Boolean = true,
+    contentDescription: String? = label,
     onFocused: () -> Unit = {}
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val accentColor = LocalPlayerAccentColor.current
     val bgColor = when {
+        !enabled -> PillBackground.copy(alpha = 0.45f)
         isFocused -> FocusedBackground
-        isHighlighted -> accentColor.copy(alpha = 0.24f)
-        else -> PillBackground
+        isHighlighted -> accentColor.copy(alpha = 0.22f)
+        else -> GlassSurface
     }
-    val contentColor = if (isFocused) Color(0xFF090B10) else Color(0xFFF8FAFC)
+    val contentColor = when {
+        !enabled -> Color.White.copy(alpha = 0.4f)
+        isFocused -> FocusedContent
+        else -> Color(0xFFF8FAFC)
+    }
 
     Row(
         modifier = modifier
-            .scale(if (isFocused) 1.06f else 1.0f)
-            .clip(RoundedCornerShape(10.dp))
+            .height(48.dp)
+            .widthIn(min = 48.dp)
+            .scale(if (isFocused && enabled) 1.06f else 1.0f)
+            .clip(RoundedCornerShape(14.dp))
             .background(bgColor)
             .border(
-                width = if (isFocused) 2.dp else 1.dp,
+                width = if (isFocused) 2.5.dp else 1.dp,
                 color = when {
+                    !enabled -> Color.White.copy(alpha = 0.08f)
                     isFocused -> accentColor
-                    isHighlighted -> accentColor.copy(alpha = 0.55f)
-                    else -> Color.White.copy(alpha = 0.14f)
+                    isHighlighted -> accentColor.copy(alpha = 0.6f)
+                    else -> GlassBorder
                 },
-                shape = RoundedCornerShape(10.dp)
+                shape = RoundedCornerShape(14.dp)
+            )
+            .onFocusChanged {
+                isFocused = it.isFocused
+                if (it.isFocused) onFocused()
+            }
+            .focusable(enabled = enabled)
+            .clickable(
+                enabled = enabled,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = if (label != null) 14.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = contentColor,
+                modifier = Modifier.size(21.dp)
+            )
+        }
+        if (label != null) {
+            Text(
+                text = label,
+                color = contentColor,
+                fontSize = 14.sp,
+                fontWeight = if (isFocused || isHighlighted) FontWeight.Bold else FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * Circular accent play/pause control (primary focal anchor for Center/Dock/Rail layouts).
+ */
+@Composable
+private fun TvPlayPauseCircleButton(
+    isPlaying: Boolean,
+    size: Dp,
+    cornerRadius: Dp = size / 2,
+    onClick: () -> Unit,
+    onFocused: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val accentColor = LocalPlayerAccentColor.current
+    val shape = RoundedCornerShape(cornerRadius)
+    val bgColor = if (isFocused) Color.White else accentColor
+    val iconColor = FocusedContent
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .scale(if (isFocused) 1.09f else 1.0f)
+            .clip(shape)
+            .background(bgColor)
+            .border(
+                width = if (isFocused) 3.dp else 4.dp,
+                color = if (isFocused) accentColor else Color.White.copy(alpha = 0.16f),
+                shape = shape
             )
             .onFocusChanged {
                 isFocused = it.isFocused
@@ -138,109 +241,220 @@ fun TvPlayerButton(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick
-            )
-            .padding(horizontal = 12.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ),
+        contentAlignment = Alignment.Center
     ) {
-        if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = contentColor,
-                modifier = Modifier.size(20.dp)
+        Icon(
+            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+            contentDescription = stringResource(
+                if (isPlaying) R.string.player_pause else R.string.player_play
+            ),
+            tint = iconColor,
+            modifier = Modifier.size(size * 0.48f)
+        )
+    }
+}
+
+/**
+ * Circular/glass jump-10s transport button.
+ */
+@Composable
+private fun TvJumpButton(
+    isForward: Boolean,
+    size: Dp = 54.dp,
+    onClick: () -> Unit,
+    onFocused: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val accentColor = LocalPlayerAccentColor.current
+    Box(
+        modifier = modifier
+            .size(size)
+            .scale(if (isFocused) 1.08f else 1.0f)
+            .clip(CircleShape)
+            .background(if (isFocused) FocusedBackground else GlassSurface)
+            .border(
+                width = if (isFocused) 2.5.dp else 1.dp,
+                color = if (isFocused) accentColor else GlassBorder,
+                shape = CircleShape
             )
-        }
-        if (label != null) {
-            Text(
-                text = label,
-                color = contentColor,
-                fontSize = 13.sp,
-                fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            .onFocusChanged {
+                isFocused = it.isFocused
+                if (it.isFocused) onFocused()
+            }
+            .focusable()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = if (isForward) Icons.Rounded.Forward10 else Icons.Rounded.Replay10,
+            contentDescription = if (isForward) "+10s" else "-10s",
+            tint = if (isFocused) FocusedContent else Color.White,
+            modifier = Modifier.size(size * 0.50f)
+        )
+    }
+}
+
+@Composable
+private fun PlayerTitleBlock(
+    launchArgs: PlayerLaunchArgs,
+    isLarge: Boolean = false,
+    centered: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val accentColor = LocalPlayerAccentColor.current
+    val baseTitle = remember(launchArgs.title) {
+        launchArgs.title.substringBefore(" • S").trim().ifEmpty { launchArgs.title }
+    }
+    Column(
+        modifier = modifier,
+        horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start
+    ) {
+        Text(
+            text = baseTitle,
+            color = Color.White,
+            fontSize = if (isLarge) 28.sp else 22.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (launchArgs.seasonNumber != null && launchArgs.episodeNumber != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 4.dp)
+            ) {
+                Text(
+                    text = "S%02d • E%02d".format(launchArgs.seasonNumber, launchArgs.episodeNumber),
+                    color = accentColor,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
     }
 }
 
 /**
- * Top bar showing Back button, title, season/episode badge, and active server/quality pill.
+ * Top bar showing Back button, optional title, active server/quality pill, and Playback Settings trigger.
  */
 @Composable
 fun PlayerTopBar(
     launchArgs: PlayerLaunchArgs,
     currentStream: StreamSource?,
     selectedQualityLabel: String,
+    layout: PlayerLayout,
+    activeDrawer: PlayerDrawerType,
     onBack: () -> Unit,
+    onOpenSettings: () -> Unit,
     onUserInteraction: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    settingsFocusRequester: FocusRequester? = null
 ) {
+    val accentColor = LocalPlayerAccentColor.current
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color.Black.copy(alpha = 0.85f), Color.Transparent)
-                )
-            )
-            .padding(horizontal = 32.dp, vertical = 22.dp),
+            .background(TopScrimBrush)
+            .padding(horizontal = TvSafeHorizontal, vertical = TvSafeVertical),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.weight(1f)
-        ) {
-            TvPlayerButton(
-                onClick = onBack,
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                label = stringResource(R.string.player_error_back),
-                onFocused = onUserInteraction
-            )
+        TvPlayerButton(
+            onClick = onBack,
+            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+            label = stringResource(R.string.player_error_back),
+            onFocused = onUserInteraction
+        )
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = launchArgs.title,
-                    color = Color.White,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (launchArgs.seasonNumber != null && launchArgs.episodeNumber != null) {
-                    Text(
-                        text = "S%02d • E%02d".format(launchArgs.seasonNumber, launchArgs.episodeNumber),
-                        color = Color.White.copy(alpha = 0.78f),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
+        if (layout != PlayerLayout.RAIL) {
+            PlayerTitleBlock(
+                launchArgs = launchArgs,
+                centered = layout == PlayerLayout.DOCK,
+                modifier = Modifier.weight(1f)
+            )
+        } else {
+            Spacer(modifier = Modifier.weight(1f))
         }
 
         if (currentStream != null) {
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(PillBackground)
-                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(20.dp))
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(GlassSurface)
+                    .border(1.dp, GlassBorder, RoundedCornerShape(24.dp))
+                    .padding(horizontal = 14.dp, vertical = 9.dp)
             ) {
                 Text(
                     text = "${currentStream.serverName} • $selectedQualityLabel",
                     color = Color.White,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
                 )
             }
+        }
+
+        if (layout != PlayerLayout.RAIL) {
+            TvPlayerButton(
+                onClick = onOpenSettings,
+                icon = Icons.Rounded.Settings,
+                contentDescription = stringResource(R.string.player_playback_settings),
+                isHighlighted = activeDrawer == PlayerDrawerType.PLAYBACK_SETTINGS,
+                onFocused = onUserInteraction,
+                modifier = (if (settingsFocusRequester != null) Modifier.focusRequester(settingsFocusRequester) else Modifier)
+                    .border(
+                        width = 0.dp,
+                        color = accentColor.copy(alpha = 0f),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+            )
         }
     }
 }
 
 /**
- * Custom TV D-pad focusable seek bar with buffered indicator and elapsed/total time labels.
+ * Recomposition-isolated seek bar leaf that reads live position/duration via lambdas
+ * so 500ms position ticks never recompose TopBar, Rail, or Transport controls.
+ */
+@Composable
+fun PlayerSeekBarSection(
+    positionProvider: () -> Long,
+    durationProvider: () -> Long,
+    bufferedProvider: () -> Long,
+    onSeekBy: (Long) -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onUserInteraction: () -> Unit,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+    rightTargetFocus: FocusRequester? = null
+) {
+    PlayerSeekBar(
+        positionMs = positionProvider(),
+        durationMs = durationProvider(),
+        bufferedPositionMs = bufferedProvider(),
+        onSeekBy = onSeekBy,
+        onSeekTo = onSeekTo,
+        onUserInteraction = onUserInteraction,
+        modifier = modifier
+            .let { if (focusRequester != null) it.focusRequester(focusRequester) else it }
+            .let {
+                if (rightTargetFocus != null) {
+                    it.focusProperties { right = rightTargetFocus }
+                } else {
+                    it
+                }
+            }
+    )
+}
+
+/**
+ * Custom TV D-pad focusable seek bar with buffered indicator and tabular-nums elapsed/total time labels.
  */
 @Composable
 fun PlayerSeekBar(
@@ -261,7 +475,7 @@ fun PlayerSeekBar(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(28.dp)
+                .height(30.dp)
                 .pointerInput(durationMs) {
                     detectTapGestures { offset ->
                         if (durationMs > 0L && size.width > 0) {
@@ -321,22 +535,19 @@ fun PlayerSeekBar(
                 },
             contentAlignment = Alignment.CenterStart
         ) {
-            // Track background
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (isFocused) 8.dp else 5.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color.White.copy(alpha = 0.25f))
+                    .height(if (isFocused) 9.dp else 5.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color.White.copy(alpha = 0.26f))
             ) {
-                // Buffered bar
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(buffered)
                         .fillMaxHeight()
                         .background(Color.White.copy(alpha = 0.45f))
                 )
-                // Played bar
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(progress)
@@ -345,7 +556,6 @@ fun PlayerSeekBar(
                 )
             }
 
-            // Focus thumb indicator
             if (isFocused) {
                 Row(modifier = Modifier.fillMaxWidth()) {
                     if (progress > 0.01f) {
@@ -353,10 +563,10 @@ fun PlayerSeekBar(
                     }
                     Box(
                         modifier = Modifier
-                            .size(16.dp)
+                            .size(18.dp)
                             .clip(CircleShape)
                             .background(Color.White)
-                            .border(2.dp, accentColor, CircleShape)
+                            .border(2.5.dp, accentColor, CircleShape)
                     )
                     if (progress < 0.99f) {
                         Spacer(modifier = Modifier.weight((1f - progress).coerceAtLeast(0.01f)))
@@ -372,159 +582,465 @@ fun PlayerSeekBar(
             Text(
                 text = PlayerMediaBuilder.formatTimeMs(positionMs),
                 color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TabularNumStyle
             )
             Text(
                 text = PlayerMediaBuilder.formatTimeMs(durationMs),
                 color = Color.White.copy(alpha = 0.78f),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                style = TabularNumStyle
             )
         }
     }
 }
 
 /**
- * Bottom HUD bar with seek bar, transport controls, and quick-action drawer buttons.
+ * Full HUD overlay supporting the 3 TV-adapted layouts (`CENTER`, `DOCK`, `RAIL`).
+ * Position ticker reads are strictly isolated inside [PlayerSeekBarSection].
  */
 @Composable
-fun PlayerBottomBar(
+fun PlayerHudOverlay(
+    layout: PlayerLayout,
+    launchArgs: PlayerLaunchArgs,
     playerState: AtrisPlayerState,
+    selectedQualityLabel: String,
     hasNextEpisode: Boolean,
     activeDrawer: PlayerDrawerType,
     playPauseFocusRequester: FocusRequester,
     onOpenDrawer: (PlayerDrawerType) -> Unit,
     onNextEpisode: () -> Unit,
+    onBack: () -> Unit,
     onUserInteraction: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.9f))
-                )
-            )
-            .padding(horizontal = 32.dp, vertical = 22.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        PlayerSeekBar(
-            positionMs = playerState.currentPositionMs,
-            durationMs = playerState.durationMs,
-            bufferedPositionMs = playerState.bufferedPositionMs,
-            onSeekBy = { delta -> playerState.seekBy(delta) },
-            onSeekTo = { position -> playerState.seekTo(position) },
-            onUserInteraction = onUserInteraction
+    val railTopFocus = remember { FocusRequester() }
+    val seekBarFocus = remember { FocusRequester() }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        // Top bar (always present; hides title/settings in Rail mode)
+        PlayerTopBar(
+            launchArgs = launchArgs,
+            currentStream = playerState.currentStream,
+            selectedQualityLabel = selectedQualityLabel,
+            layout = layout,
+            activeDrawer = activeDrawer,
+            onBack = onBack,
+            onOpenSettings = { onOpenDrawer(PlayerDrawerType.PLAYBACK_SETTINGS) },
+            onUserInteraction = onUserInteraction,
+            modifier = Modifier.align(Alignment.TopCenter)
         )
 
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .horizontalScroll(rememberScrollState())
-                    .widthIn(min = maxWidth),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Transport controls
+        when (layout) {
+            PlayerLayout.CENTER -> {
+                // Centered transport cluster
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalArrangement = Arrangement.spacedBy(36.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TvPlayerButton(
+                    TvJumpButton(
+                        isForward = false,
+                        size = 56.dp,
                         onClick = {
                             onUserInteraction()
                             playerState.seekBy(-10_000L)
                         },
-                        icon = Icons.Rounded.Replay10,
                         onFocused = onUserInteraction
                     )
-                    TvPlayerButton(
+                    TvPlayPauseCircleButton(
+                        isPlaying = playerState.isPlaying,
+                        size = 82.dp,
                         onClick = {
                             onUserInteraction()
                             playerState.togglePlayPause()
                         },
-                        icon = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        label = stringResource(
-                            if (playerState.isPlaying) R.string.player_pause else R.string.player_play
-                        ),
-                        isHighlighted = true,
                         onFocused = onUserInteraction,
                         modifier = Modifier.focusRequester(playPauseFocusRequester)
                     )
-                    TvPlayerButton(
+                    TvJumpButton(
+                        isForward = true,
+                        size = 56.dp,
                         onClick = {
                             onUserInteraction()
                             playerState.seekBy(10_000L)
                         },
-                        icon = Icons.Rounded.Forward10,
                         onFocused = onUserInteraction
                     )
-                    if (hasNextEpisode) {
-                        TvPlayerButton(
-                            onClick = {
-                                onUserInteraction()
-                                onNextEpisode()
-                            },
-                            icon = Icons.Rounded.SkipNext,
-                            label = stringResource(R.string.player_next),
-                            onFocused = onUserInteraction
-                        )
-                    }
                 }
 
-                Spacer(modifier = Modifier.width(12.dp))
-
-                // Quick settings drawers
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                // Bottom seek bar + uncrowded action row
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(BottomScrimBrush)
+                        .padding(horizontal = TvSafeHorizontal, vertical = TvSafeVertical),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    PlayerSeekBarSection(
+                        positionProvider = { playerState.currentPositionMs },
+                        durationProvider = { playerState.durationMs },
+                        bufferedProvider = { playerState.bufferedPositionMs },
+                        onSeekBy = { playerState.seekBy(it) },
+                        onSeekTo = { playerState.seekTo(it) },
+                        onUserInteraction = onUserInteraction,
+                        focusRequester = seekBarFocus
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (hasNextEpisode) {
+                                TvPlayerButton(
+                                    onClick = {
+                                        onUserInteraction()
+                                        onNextEpisode()
+                                    },
+                                    icon = Icons.Rounded.SkipNext,
+                                    label = stringResource(R.string.player_next),
+                                    onFocused = onUserInteraction
+                                )
+                            }
+                            TvPlayerButton(
+                                onClick = { onOpenDrawer(PlayerDrawerType.ASPECT) },
+                                icon = Icons.Rounded.AspectRatio,
+                                contentDescription = stringResource(R.string.player_aspect),
+                                isHighlighted = activeDrawer == PlayerDrawerType.ASPECT,
+                                onFocused = onUserInteraction
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TvPlayerButton(
+                                onClick = { onOpenDrawer(PlayerDrawerType.SPEED) },
+                                label = "${playerState.playbackSpeed}x",
+                                isHighlighted = activeDrawer == PlayerDrawerType.SPEED,
+                                onFocused = onUserInteraction
+                            )
+                            TvPlayerButton(
+                                onClick = { onOpenDrawer(PlayerDrawerType.QUALITY) },
+                                icon = Icons.Rounded.HighQuality,
+                                label = stringResource(R.string.player_quality),
+                                isHighlighted = activeDrawer == PlayerDrawerType.QUALITY,
+                                onFocused = onUserInteraction
+                            )
+                            TvPlayerButton(
+                                onClick = { onOpenDrawer(PlayerDrawerType.SUBTITLES) },
+                                icon = Icons.Rounded.Subtitles,
+                                label = stringResource(R.string.player_subtitles),
+                                isHighlighted = isSubtitleDrawer(activeDrawer),
+                                onFocused = onUserInteraction
+                            )
+                            TvPlayerButton(
+                                onClick = { onOpenDrawer(PlayerDrawerType.AUDIO) },
+                                icon = Icons.Rounded.Audiotrack,
+                                label = stringResource(R.string.player_audio),
+                                isHighlighted = activeDrawer == PlayerDrawerType.AUDIO,
+                                onFocused = onUserInteraction
+                            )
+                            TvPlayerButton(
+                                onClick = { onOpenDrawer(PlayerDrawerType.SERVERS) },
+                                icon = Icons.Rounded.Dns,
+                                label = stringResource(R.string.player_servers),
+                                isHighlighted = activeDrawer == PlayerDrawerType.SERVERS,
+                                onFocused = onUserInteraction
+                            )
+                        }
+                    }
+                }
+            }
+
+            PlayerLayout.DOCK -> {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(BottomScrimBrush)
+                        .padding(horizontal = TvSafeHorizontal, vertical = TvSafeVertical),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // Floating rounded-26dp dock pill
+                    Row(
+                        modifier = Modifier
+                            .widthIn(max = 980.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(GlassSurface)
+                            .border(1.dp, GlassBorder, RoundedCornerShape(26.dp))
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        // Left group: Next + Aspect
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (hasNextEpisode) {
+                                TvPlayerButton(
+                                    onClick = {
+                                        onUserInteraction()
+                                        onNextEpisode()
+                                    },
+                                    icon = Icons.Rounded.SkipNext,
+                                    label = stringResource(R.string.player_next),
+                                    onFocused = onUserInteraction
+                                )
+                            }
+                            TvPlayerButton(
+                                onClick = { onOpenDrawer(PlayerDrawerType.ASPECT) },
+                                icon = Icons.Rounded.AspectRatio,
+                                contentDescription = stringResource(R.string.player_aspect),
+                                isHighlighted = activeDrawer == PlayerDrawerType.ASPECT,
+                                onFocused = onUserInteraction
+                            )
+                        }
+
+                        // Center transport
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TvJumpButton(
+                                isForward = false,
+                                size = 48.dp,
+                                onClick = {
+                                    onUserInteraction()
+                                    playerState.seekBy(-10_000L)
+                                },
+                                onFocused = onUserInteraction
+                            )
+                            TvPlayPauseCircleButton(
+                                isPlaying = playerState.isPlaying,
+                                size = 56.dp,
+                                cornerRadius = 16.dp,
+                                onClick = {
+                                    onUserInteraction()
+                                    playerState.togglePlayPause()
+                                },
+                                onFocused = onUserInteraction,
+                                modifier = Modifier.focusRequester(playPauseFocusRequester)
+                            )
+                            TvJumpButton(
+                                isForward = true,
+                                size = 48.dp,
+                                onClick = {
+                                    onUserInteraction()
+                                    playerState.seekBy(10_000L)
+                                },
+                                onFocused = onUserInteraction
+                            )
+                        }
+
+                        // Right group: icon-only drawer triggers
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TvPlayerButton(
+                                onClick = { onOpenDrawer(PlayerDrawerType.SPEED) },
+                                label = "${playerState.playbackSpeed}x",
+                                isHighlighted = activeDrawer == PlayerDrawerType.SPEED,
+                                onFocused = onUserInteraction
+                            )
+                            TvPlayerButton(
+                                onClick = { onOpenDrawer(PlayerDrawerType.QUALITY) },
+                                icon = Icons.Rounded.HighQuality,
+                                contentDescription = stringResource(R.string.player_quality),
+                                isHighlighted = activeDrawer == PlayerDrawerType.QUALITY,
+                                onFocused = onUserInteraction
+                            )
+                            TvPlayerButton(
+                                onClick = { onOpenDrawer(PlayerDrawerType.SUBTITLES) },
+                                icon = Icons.Rounded.Subtitles,
+                                contentDescription = stringResource(R.string.player_subtitles),
+                                isHighlighted = isSubtitleDrawer(activeDrawer),
+                                onFocused = onUserInteraction
+                            )
+                            TvPlayerButton(
+                                onClick = { onOpenDrawer(PlayerDrawerType.AUDIO) },
+                                icon = Icons.Rounded.Audiotrack,
+                                contentDescription = stringResource(R.string.player_audio),
+                                isHighlighted = activeDrawer == PlayerDrawerType.AUDIO,
+                                onFocused = onUserInteraction
+                            )
+                            TvPlayerButton(
+                                onClick = { onOpenDrawer(PlayerDrawerType.SERVERS) },
+                                icon = Icons.Rounded.Dns,
+                                contentDescription = stringResource(R.string.player_servers),
+                                isHighlighted = activeDrawer == PlayerDrawerType.SERVERS,
+                                onFocused = onUserInteraction
+                            )
+                        }
+                    }
+
+                    PlayerSeekBarSection(
+                        positionProvider = { playerState.currentPositionMs },
+                        durationProvider = { playerState.durationMs },
+                        bufferedProvider = { playerState.bufferedPositionMs },
+                        onSeekBy = { playerState.seekBy(it) },
+                        onSeekTo = { playerState.seekTo(it) },
+                        onUserInteraction = onUserInteraction,
+                        modifier = Modifier.widthIn(max = 980.dp),
+                        focusRequester = seekBarFocus
+                    )
+                }
+            }
+
+            PlayerLayout.RAIL -> {
+                // Right-edge vertical 72dp floating icon pill
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = TvSafeHorizontal)
+                        .width(72.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(GlassSurface)
+                        .border(1.dp, GlassBorder, RoundedCornerShape(24.dp))
+                        .padding(vertical = 10.dp, horizontal = 8.dp)
+                        .focusProperties { left = playPauseFocusRequester },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TvPlayerButton(
+                        onClick = { onOpenDrawer(PlayerDrawerType.PLAYBACK_SETTINGS) },
+                        icon = Icons.Rounded.Settings,
+                        contentDescription = stringResource(R.string.player_playback_settings),
+                        isHighlighted = activeDrawer == PlayerDrawerType.PLAYBACK_SETTINGS,
+                        onFocused = onUserInteraction,
+                        modifier = Modifier.focusRequester(railTopFocus)
+                    )
                     TvPlayerButton(
                         onClick = { onOpenDrawer(PlayerDrawerType.QUALITY) },
                         icon = Icons.Rounded.HighQuality,
-                        label = stringResource(R.string.player_quality),
+                        contentDescription = stringResource(R.string.player_quality),
                         isHighlighted = activeDrawer == PlayerDrawerType.QUALITY,
                         onFocused = onUserInteraction
                     )
                     TvPlayerButton(
                         onClick = { onOpenDrawer(PlayerDrawerType.SUBTITLES) },
                         icon = Icons.Rounded.Subtitles,
-                        label = stringResource(R.string.player_subtitles),
-                        isHighlighted = activeDrawer == PlayerDrawerType.SUBTITLES ||
-                            activeDrawer == PlayerDrawerType.SUBTITLE_STYLE ||
-                            activeDrawer == PlayerDrawerType.ADD_SUBTITLE_URL ||
-                            activeDrawer == PlayerDrawerType.SUBTITLE_SEARCH,
-                        onFocused = onUserInteraction
-                    )
-                    TvPlayerButton(
-                        onClick = { onOpenDrawer(PlayerDrawerType.SERVERS) },
-                        icon = Icons.Rounded.Dns,
-                        label = stringResource(R.string.player_servers),
-                        isHighlighted = activeDrawer == PlayerDrawerType.SERVERS,
+                        contentDescription = stringResource(R.string.player_subtitles),
+                        isHighlighted = isSubtitleDrawer(activeDrawer),
                         onFocused = onUserInteraction
                     )
                     TvPlayerButton(
                         onClick = { onOpenDrawer(PlayerDrawerType.AUDIO) },
                         icon = Icons.Rounded.Audiotrack,
-                        label = stringResource(R.string.player_audio),
+                        contentDescription = stringResource(R.string.player_audio),
                         isHighlighted = activeDrawer == PlayerDrawerType.AUDIO,
+                        onFocused = onUserInteraction
+                    )
+                    TvPlayerButton(
+                        onClick = { onOpenDrawer(PlayerDrawerType.SERVERS) },
+                        icon = Icons.Rounded.Dns,
+                        contentDescription = stringResource(R.string.player_servers),
+                        isHighlighted = activeDrawer == PlayerDrawerType.SERVERS,
                         onFocused = onUserInteraction
                     )
                     TvPlayerButton(
                         onClick = { onOpenDrawer(PlayerDrawerType.SPEED) },
                         icon = Icons.Rounded.Speed,
-                        label = "${playerState.playbackSpeed}x",
+                        contentDescription = stringResource(R.string.player_speed),
                         isHighlighted = activeDrawer == PlayerDrawerType.SPEED,
                         onFocused = onUserInteraction
                     )
                     TvPlayerButton(
                         onClick = { onOpenDrawer(PlayerDrawerType.ASPECT) },
                         icon = Icons.Rounded.AspectRatio,
-                        label = stringResource(R.string.player_aspect),
+                        contentDescription = stringResource(R.string.player_aspect),
                         isHighlighted = activeDrawer == PlayerDrawerType.ASPECT,
                         onFocused = onUserInteraction
+                    )
+                }
+
+                // Bottom-left large title + transport + seek bar stopping short of rail
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .background(BottomScrimBrush)
+                        .padding(
+                            start = TvSafeHorizontal,
+                            end = TvSafeHorizontal + 92.dp,
+                            top = 18.dp,
+                            bottom = TvSafeVertical
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    PlayerTitleBlock(launchArgs = launchArgs, isLarge = true)
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TvPlayPauseCircleButton(
+                            isPlaying = playerState.isPlaying,
+                            size = 58.dp,
+                            onClick = {
+                                onUserInteraction()
+                                playerState.togglePlayPause()
+                            },
+                            onFocused = onUserInteraction,
+                            modifier = Modifier.focusRequester(playPauseFocusRequester)
+                        )
+                        TvJumpButton(
+                            isForward = false,
+                            size = 48.dp,
+                            onClick = {
+                                onUserInteraction()
+                                playerState.seekBy(-10_000L)
+                            },
+                            onFocused = onUserInteraction
+                        )
+                        TvJumpButton(
+                            isForward = true,
+                            size = 48.dp,
+                            onClick = {
+                                onUserInteraction()
+                                playerState.seekBy(10_000L)
+                            },
+                            onFocused = onUserInteraction,
+                            modifier = if (!hasNextEpisode) {
+                                Modifier.focusProperties { right = railTopFocus }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        if (hasNextEpisode) {
+                            TvPlayerButton(
+                                onClick = {
+                                    onUserInteraction()
+                                    onNextEpisode()
+                                },
+                                icon = Icons.Rounded.SkipNext,
+                                label = stringResource(R.string.player_next),
+                                onFocused = onUserInteraction,
+                                modifier = Modifier.focusProperties { right = railTopFocus }
+                            )
+                        }
+                    }
+
+                    PlayerSeekBarSection(
+                        positionProvider = { playerState.currentPositionMs },
+                        durationProvider = { playerState.durationMs },
+                        bufferedProvider = { playerState.bufferedPositionMs },
+                        onSeekBy = { playerState.seekBy(it) },
+                        onSeekTo = { playerState.seekTo(it) },
+                        onUserInteraction = onUserInteraction,
+                        focusRequester = seekBarFocus,
+                        rightTargetFocus = railTopFocus
                     )
                 }
             }
@@ -532,8 +1048,69 @@ fun PlayerBottomBar(
     }
 }
 
+private fun isSubtitleDrawer(drawer: PlayerDrawerType): Boolean =
+    drawer == PlayerDrawerType.SUBTITLES ||
+        drawer == PlayerDrawerType.SUBTITLE_STYLE ||
+        drawer == PlayerDrawerType.ADD_SUBTITLE_URL ||
+        drawer == PlayerDrawerType.SUBTITLE_SEARCH
+
 /**
- * Visual seek indicator shown briefly when seeking via D-pad while HUD is hidden.
+ * 5-second auto-play next episode countdown overlay.
+ */
+@Composable
+fun AutoPlayNextOverlay(
+    secondsRemaining: Int,
+    onPlayNow: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val playNowFocus = remember { FocusRequester() }
+    val accentColor = LocalPlayerAccentColor.current
+    LaunchedEffect(Unit) {
+        runCatching { playNowFocus.requestFocus() }
+    }
+
+    Column(
+        modifier = modifier
+            .widthIn(min = 320.dp, max = 420.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(PanelBackground)
+            .border(1.dp, GlassBorder, RoundedCornerShape(22.dp))
+            .padding(22.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.player_next_countdown_title),
+            color = accentColor,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = stringResource(R.string.player_next_countdown_subtitle, secondsRemaining),
+            color = Color.White,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TvPlayerButton(
+                onClick = onPlayNow,
+                icon = Icons.Rounded.SkipNext,
+                label = stringResource(R.string.player_play_now),
+                isHighlighted = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(playNowFocus)
+            )
+            TvPlayerButton(
+                onClick = onCancel,
+                label = stringResource(R.string.player_sub_cancel)
+            )
+        }
+    }
+}
+
+/**
+ * Visual seek indicator shown briefly when seeking via D-pad / media keys while HUD is hidden.
  */
 @Composable
 fun SeekFeedbackOverlay(
@@ -550,12 +1127,12 @@ fun SeekFeedbackOverlay(
         val isForward = delta >= 0L
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(24.dp))
-                .background(Color.Black.copy(alpha = 0.78f))
-                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(24.dp))
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .clip(RoundedCornerShape(26.dp))
+                .background(GlassSurface)
+                .border(1.dp, GlassBorder, RoundedCornerShape(26.dp))
+                .padding(horizontal = 22.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Icon(
                 imageVector = if (isForward) Icons.Rounded.FastForward else Icons.Rounded.FastRewind,
@@ -566,24 +1143,34 @@ fun SeekFeedbackOverlay(
                 text = if (isForward) "+${delta / 1000}s" else "${delta / 1000}s",
                 color = Color.White,
                 fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                style = TabularNumStyle
             )
         }
     }
 }
 
 /**
- * Right-side modal drawer for Quality, Subtitles, Subtitle Style, External Subtitle URL,
- * Servers, Audio, and Playback Speed.
+ * Side modal drawer for Playback Settings, Quality, Subtitles, Subtitle Style,
+ * External Subtitle URL, Servers, Audio, Playback Speed, and Aspect Mode.
+ * Opens on the LEFT in [PlayerLayout.RAIL] mode (matching desktop v0.2.29).
  */
 @Composable
 fun PlayerSideDrawer(
     drawerType: PlayerDrawerType,
     playerState: AtrisPlayerState,
+    layout: PlayerLayout,
+    ambientVideo: Boolean,
+    autoPlayNext: Boolean,
+    preferredAudioLang: String,
     subtitleAppearance: SubtitleAppearance,
     isSearchingSubtitles: Boolean = false,
     externalSubtitleResults: List<SubtitleTrack> = emptyList(),
     externalSubtitleSearchLang: String = "tr",
+    onUpdateLayout: (PlayerLayout) -> Unit,
+    onUpdateAmbientVideo: (Boolean) -> Unit,
+    onUpdateAutoPlayNext: (Boolean) -> Unit,
+    onUpdatePreferredAudioLang: (String) -> Unit,
     onSearchExternalSubtitles: (String) -> Unit = {},
     onUpdateSubtitleAppearance: (SubtitleAppearance) -> Unit,
     onChangeDrawer: (PlayerDrawerType) -> Unit,
@@ -599,11 +1186,11 @@ fun PlayerSideDrawer(
 
     Column(
         modifier = modifier
-            .width(360.dp)
+            .width(388.dp)
             .fillMaxHeight()
             .background(PanelBackground)
-            .border(1.dp, Color.White.copy(alpha = 0.14f))
-            .padding(20.dp),
+            .border(1.dp, GlassBorder)
+            .padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Drawer header
@@ -613,6 +1200,7 @@ fun PlayerSideDrawer(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val title = when (drawerType) {
+                PlayerDrawerType.PLAYBACK_SETTINGS -> stringResource(R.string.player_drawer_playback_settings)
                 PlayerDrawerType.QUALITY -> stringResource(R.string.player_drawer_quality)
                 PlayerDrawerType.SUBTITLES -> stringResource(R.string.player_drawer_subtitles)
                 PlayerDrawerType.SUBTITLE_STYLE -> stringResource(R.string.player_drawer_subtitle_style)
@@ -632,11 +1220,27 @@ fun PlayerSideDrawer(
             )
             TvPlayerButton(
                 onClick = onClose,
-                icon = Icons.Rounded.Close
+                icon = Icons.Rounded.Close,
+                contentDescription = stringResource(R.string.player_sub_cancel)
             )
         }
 
         when (drawerType) {
+            PlayerDrawerType.PLAYBACK_SETTINGS -> {
+                PlaybackSettingsContent(
+                    layout = layout,
+                    ambientVideo = ambientVideo,
+                    isLowRamDevice = playerState.isLowRamDevice,
+                    autoPlayNext = autoPlayNext,
+                    preferredAudioLang = preferredAudioLang,
+                    onUpdateLayout = onUpdateLayout,
+                    onUpdateAmbientVideo = onUpdateAmbientVideo,
+                    onUpdateAutoPlayNext = onUpdateAutoPlayNext,
+                    onUpdatePreferredAudioLang = onUpdatePreferredAudioLang,
+                    firstFocusRequester = firstItemFocus
+                )
+            }
+
             PlayerDrawerType.QUALITY -> {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     itemsIndexed(playerState.qualityOptions) { index, option ->
@@ -862,6 +1466,303 @@ fun PlayerSideDrawer(
 }
 
 @Composable
+private fun PlaybackSettingsContent(
+    layout: PlayerLayout,
+    ambientVideo: Boolean,
+    isLowRamDevice: Boolean,
+    autoPlayNext: Boolean,
+    preferredAudioLang: String,
+    onUpdateLayout: (PlayerLayout) -> Unit,
+    onUpdateAmbientVideo: (Boolean) -> Unit,
+    onUpdateAutoPlayNext: (Boolean) -> Unit,
+    onUpdatePreferredAudioLang: (String) -> Unit,
+    firstFocusRequester: FocusRequester
+) {
+    Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Control layout picker with drawn glyphs
+        Text(
+            text = stringResource(R.string.player_layout_label),
+            color = Color(0xFFBAC4D2),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                PlayerLayout.CENTER to stringResource(R.string.player_layout_center),
+                PlayerLayout.DOCK to stringResource(R.string.player_layout_dock),
+                PlayerLayout.RAIL to stringResource(R.string.player_layout_rail)
+            ).forEachIndexed { index, (option, label) ->
+                LayoutChoiceCard(
+                    layout = option,
+                    label = label,
+                    selected = layout == option,
+                    onClick = { onUpdateLayout(option) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .let { if (index == 0) it.focusRequester(firstFocusRequester) else it }
+                )
+            }
+        }
+
+        // Ambient lighting toggle
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ToggleOptionRow(
+                icon = Icons.Rounded.AutoAwesome,
+                label = stringResource(R.string.player_ambient_video),
+                checked = !isLowRamDevice && ambientVideo,
+                enabled = !isLowRamDevice,
+                onClick = { if (!isLowRamDevice) onUpdateAmbientVideo(!ambientVideo) }
+            )
+            Text(
+                text = stringResource(
+                    if (isLowRamDevice) R.string.player_ambient_low_ram else R.string.player_ambient_hint
+                ),
+                color = Color(0xFFA9B4C4),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(start = 6.dp)
+            )
+        }
+
+        // Auto-play next episode toggle
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ToggleOptionRow(
+                icon = Icons.Rounded.SkipNext,
+                label = stringResource(R.string.player_auto_play_next),
+                checked = autoPlayNext,
+                enabled = true,
+                onClick = { onUpdateAutoPlayNext(!autoPlayNext) }
+            )
+            Text(
+                text = stringResource(R.string.player_auto_play_hint),
+                color = Color(0xFFA9B4C4),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(start = 6.dp)
+            )
+        }
+
+        // Preferred audio language selector
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = stringResource(R.string.player_audio_pref),
+                color = Color(0xFFBAC4D2),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = stringResource(R.string.player_audio_pref_hint),
+                color = Color(0xFFA9B4C4),
+                fontSize = 12.sp
+            )
+            AUDIO_LANGUAGE_CODES.forEach { code ->
+                DrawerOptionRow(
+                    label = audioPreferenceLabel(code),
+                    subtitle = code.takeIf { it.length == 2 }?.uppercase(),
+                    isSelected = preferredAudioLang.equals(code, ignoreCase = true),
+                    onClick = { onUpdatePreferredAudioLang(code) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun audioPreferenceLabel(code: String): String = when (code.lowercase()) {
+    "" -> stringResource(R.string.player_audio_source_default)
+    "original" -> stringResource(R.string.player_audio_original)
+    "dub" -> stringResource(R.string.player_audio_dub)
+    "tr" -> stringResource(R.string.player_lang_tr)
+    "en" -> stringResource(R.string.player_lang_en)
+    "ja" -> stringResource(R.string.player_lang_ja)
+    "de" -> stringResource(R.string.player_lang_de)
+    "fr" -> stringResource(R.string.player_lang_fr)
+    "es" -> stringResource(R.string.player_lang_es)
+    "ko" -> stringResource(R.string.player_lang_ko)
+    else -> code.uppercase()
+}
+
+@Composable
+private fun LayoutChoiceCard(
+    layout: PlayerLayout,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val accentColor = LocalPlayerAccentColor.current
+    val fgColor = when {
+        isFocused -> FocusedContent
+        selected -> accentColor
+        else -> Color.White
+    }
+    val bgColor = when {
+        isFocused -> FocusedBackground
+        selected -> accentColor.copy(alpha = 0.14f)
+        else -> Color(0x0DFFFFFF)
+    }
+
+    Column(
+        modifier = modifier
+            .scale(if (isFocused) 1.04f else 1f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bgColor)
+            .border(
+                width = if (isFocused) 2.5.dp else 1.dp,
+                color = when {
+                    isFocused -> accentColor
+                    selected -> accentColor
+                    else -> GlassBorder
+                },
+                shape = RoundedCornerShape(14.dp)
+            )
+            .onFocusChanged { isFocused = it.isFocused }
+            .focusable()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .padding(vertical = 12.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Canvas(modifier = Modifier.size(width = 52.dp, height = 32.dp)) {
+            drawRoundRect(
+                color = fgColor,
+                cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
+                style = Stroke(width = 1.5.dp.toPx())
+            )
+            val w = size.width
+            val h = size.height
+            when (layout) {
+                PlayerLayout.CENTER -> {
+                    // Bottom seek bar
+                    drawRoundRect(
+                        color = fgColor,
+                        topLeft = Offset(4.dp.toPx(), h - 6.dp.toPx()),
+                        size = Size(w - 8.dp.toPx(), 2.dp.toPx()),
+                        cornerRadius = CornerRadius(2.dp.toPx())
+                    )
+                    // Center play dot + side jump dots
+                    drawCircle(fgColor, radius = 4.5.dp.toPx(), center = Offset(w / 2f, h * 0.44f))
+                    drawCircle(fgColor, radius = 2.dp.toPx(), center = Offset(w * 0.24f, h * 0.44f))
+                    drawCircle(fgColor, radius = 2.dp.toPx(), center = Offset(w * 0.76f, h * 0.44f))
+                }
+                PlayerLayout.DOCK -> {
+                    // Bottom pill dock
+                    drawRoundRect(
+                        color = fgColor.copy(alpha = 0.45f),
+                        topLeft = Offset(4.dp.toPx(), h - 12.dp.toPx()),
+                        size = Size(w - 8.dp.toPx(), 8.dp.toPx()),
+                        cornerRadius = CornerRadius(4.dp.toPx())
+                    )
+                    drawCircle(fgColor, radius = 3.5.dp.toPx(), center = Offset(w / 2f, h - 8.dp.toPx()))
+                }
+                PlayerLayout.RAIL -> {
+                    // Right rail
+                    drawRoundRect(
+                        color = fgColor,
+                        topLeft = Offset(w - 8.dp.toPx(), 5.dp.toPx()),
+                        size = Size(4.dp.toPx(), h - 14.dp.toPx()),
+                        cornerRadius = CornerRadius(2.dp.toPx())
+                    )
+                    // Bottom-left play + seek bar
+                    drawCircle(fgColor, radius = 4.dp.toPx(), center = Offset(10.dp.toPx(), h - 11.dp.toPx()))
+                    drawRoundRect(
+                        color = fgColor,
+                        topLeft = Offset(4.dp.toPx(), h - 5.dp.toPx()),
+                        size = Size(w - 14.dp.toPx(), 2.dp.toPx()),
+                        cornerRadius = CornerRadius(2.dp.toPx())
+                    )
+                }
+            }
+        }
+        Text(
+            text = label,
+            color = fgColor,
+            fontSize = 12.sp,
+            fontWeight = if (selected || isFocused) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ToggleOptionRow(
+    icon: ImageVector,
+    label: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val accentColor = LocalPlayerAccentColor.current
+    val textColor = if (isFocused && enabled) FocusedContent else Color(0xFFF8FAFC)
+    val bgColor = when {
+        !enabled -> PillBackground.copy(alpha = 0.45f)
+        isFocused -> FocusedBackground
+        checked -> accentColor.copy(alpha = 0.16f)
+        else -> PillBackground
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.55f)
+            .clip(RoundedCornerShape(12.dp))
+            .background(bgColor)
+            .border(
+                width = if (isFocused) 2.5.dp else 1.dp,
+                color = when {
+                    isFocused && enabled -> accentColor
+                    checked -> accentColor.copy(alpha = 0.55f)
+                    else -> GlassBorder
+                },
+                shape = RoundedCornerShape(12.dp)
+            )
+            .onFocusChanged { isFocused = it.isFocused }
+            .focusable(enabled = enabled)
+            .clickable(
+                enabled = enabled,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (checked && !(isFocused && enabled)) accentColor else textColor,
+            modifier = Modifier.size(20.dp)
+        )
+        Text(
+            text = label,
+            color = textColor,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = stringResource(if (checked) R.string.player_on else R.string.player_off),
+            color = if (checked && !(isFocused && enabled)) accentColor else textColor.copy(alpha = 0.78f),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
 private fun DrawerOptionRow(
     label: String,
     subtitle: String?,
@@ -873,24 +1774,24 @@ private fun DrawerOptionRow(
     val accentColor = LocalPlayerAccentColor.current
     val bgColor = when {
         isFocused -> FocusedBackground
-        isSelected -> accentColor.copy(alpha = 0.24f)
+        isSelected -> accentColor.copy(alpha = 0.22f)
         else -> PillBackground
     }
-    val textColor = if (isFocused) Color(0xFF090B10) else Color(0xFFF8FAFC)
+    val textColor = if (isFocused) FocusedContent else Color(0xFFF8FAFC)
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(bgColor)
             .border(
-                width = if (isFocused) 2.dp else 1.dp,
+                width = if (isFocused) 2.5.dp else 1.dp,
                 color = when {
                     isFocused -> accentColor
                     isSelected -> accentColor.copy(alpha = 0.55f)
                     else -> Color.White.copy(alpha = 0.12f)
                 },
-                shape = RoundedCornerShape(10.dp)
+                shape = RoundedCornerShape(12.dp)
             )
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
@@ -995,8 +1896,10 @@ private fun SubtitleStyleContent(
     onUpdate: (SubtitleAppearance) -> Unit,
     firstFocusRequester: FocusRequester
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        // Live preview
+    Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1016,7 +1919,6 @@ private fun SubtitleStyleContent(
             )
         }
 
-        // Font size controls
         Text(
             text = stringResource(R.string.player_sub_font_size, appearance.fontSizeSp.toInt()),
             color = Color.White,
@@ -1043,7 +1945,6 @@ private fun SubtitleStyleContent(
             )
         }
 
-        // Background opacity presets
         Text(stringResource(R.string.player_sub_background), color = Color.White, fontSize = 14.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TvPlayerButton(
@@ -1066,7 +1967,6 @@ private fun SubtitleStyleContent(
             )
         }
 
-        // Text color presets
         Text(stringResource(R.string.player_sub_text_color), color = Color.White, fontSize = 14.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TvPlayerButton(
@@ -1083,7 +1983,6 @@ private fun SubtitleStyleContent(
             )
         }
 
-        // Bottom vertical offset
         Text(
             text = stringResource(R.string.player_sub_bottom_offset, appearance.bottomOffsetPct.toInt()),
             color = Color.White,

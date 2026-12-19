@@ -248,13 +248,15 @@ object PlayerMediaBuilder {
                         val label = format.label?.takeIf { it.isNotBlank() }
                             ?: lang?.uppercase()
                             ?: "Audio ${result.size + 1}"
+                        val isOriginal = isOriginalAudioHint(lang, label)
                         result.add(
                             PlayerAudioTrack(
                                 id = "audio_${groupIndex}_$trackIndex",
                                 label = label,
                                 language = lang,
                                 groupIndex = groupIndex,
-                                trackIndex = trackIndex
+                                trackIndex = trackIndex,
+                                isOriginal = isOriginal
                             )
                         )
                     }
@@ -262,6 +264,72 @@ object PlayerMediaBuilder {
             }
         }
         return result
+    }
+
+    private val ORIGINAL_AUDIO_REGEX = Regex("\\b(original|orijinal|native|sub|subbed)\\b", RegexOption.IGNORE_CASE)
+    private val DUB_AUDIO_REGEX = Regex("\\b(dub|dubbed|dublaj)\\b", RegexOption.IGNORE_CASE)
+
+    fun isOriginalAudioHint(language: String?, label: String?): Boolean {
+        val combined = "${language.orEmpty()} ${label.orEmpty()}"
+        return ORIGINAL_AUDIO_REGEX.containsMatchIn(combined)
+    }
+
+    fun isDubAudioHint(language: String?, label: String?): Boolean {
+        val combined = "${language.orEmpty()} ${label.orEmpty()}"
+        return DUB_AUDIO_REGEX.containsMatchIn(combined)
+    }
+
+    /**
+     * Normalizes common 2/3-letter audio language codes and localized names into ISO-639-1 codes.
+     */
+    fun normalizeAudioLanguage(raw: String?): String {
+        val token = raw?.trim()?.lowercase()?.substringBefore('-')?.substringBefore('_') ?: return ""
+        return when (token) {
+            "tr", "tur", "turkish", "türkçe", "turkce" -> "tr"
+            "en", "eng", "english", "ingilizce" -> "en"
+            "ja", "jpn", "japanese", "japonca" -> "ja"
+            "de", "deu", "ger", "german", "almanca" -> "de"
+            "fr", "fra", "fre", "french", "fransızca", "fransizca" -> "fr"
+            "es", "spa", "spanish", "ispanyolca" -> "es"
+            "ko", "kor", "korean", "korece" -> "ko"
+            else -> token
+        }
+    }
+
+    /**
+     * Selects the best matching [PlayerAudioTrack] for [preference] (`""`, `"original"`, `"dub"`,
+     * or a language code like `"tr"` / `"en"` / `"ja"`). Mirrors `desktop/.../audioPreference.ts`.
+     */
+    fun selectPreferredAudioTrack(
+        tracks: List<PlayerAudioTrack>,
+        preference: String,
+        isAnime: Boolean = false
+    ): PlayerAudioTrack? {
+        val choice = preference.trim().lowercase()
+        if (choice.isEmpty() || tracks.isEmpty()) return null
+        return when (choice) {
+            "original" -> {
+                tracks.firstOrNull { it.isOriginal || isOriginalAudioHint(it.language, it.label) }
+                    ?: if (isAnime) {
+                        tracks.firstOrNull {
+                            normalizeAudioLanguage(it.language ?: it.label) == "ja" &&
+                                !isDubAudioHint(it.language, it.label)
+                        }
+                    } else {
+                        null
+                    }
+            }
+            "dub" -> {
+                tracks.firstOrNull { isDubAudioHint(it.language, it.label) }
+            }
+            else -> {
+                val target = normalizeAudioLanguage(choice)
+                tracks.firstOrNull { track ->
+                    normalizeAudioLanguage(track.language) == target ||
+                        normalizeAudioLanguage(track.label) == target
+                }
+            }
+        }
     }
 
     /**

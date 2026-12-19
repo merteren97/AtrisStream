@@ -61,6 +61,7 @@ import com.atrishub.atrisstream.core.model.RepoCatalogSource
 import com.atrishub.atrisstream.core.model.RepoSourceInstallState
 import com.atrishub.atrisstream.core.model.SourceRepositoryView
 import com.atrishub.atrisstream.core.sourceengine.SourceHealthResult
+import com.atrishub.atrisstream.server.LanServerState
 import com.atrishub.atrisstream.ui.theme.AtrisColors
 import com.atrishub.atrisstream.ui.theme.TvFilterChip
 import com.atrishub.atrisstream.ui.theme.TvFocusButton
@@ -94,6 +95,8 @@ fun ResourcesScreen(viewModel: ResourcesViewModel) {
     val repositories by viewModel.repositories.collectAsState()
     val state by viewModel.uiState.collectAsState()
     val isLanRunning by viewModel.isLanServerRunning.collectAsState()
+    val isLanEnabled by viewModel.isLanServerEnabled.collectAsState()
+    val lanServerState by viewModel.lanServerState.collectAsState()
     val lanUrl by viewModel.lanServerUrl.collectAsState()
     val lanStatus by viewModel.lanLastStatus.collectAsState()
     val lanPin by viewModel.lanPairingPin.collectAsState()
@@ -444,6 +447,8 @@ fun ResourcesScreen(viewModel: ResourcesViewModel) {
                     }
                     LanPasteCard(
                         isRunning = isLanRunning,
+                        isEnabled = isLanEnabled,
+                        serverState = lanServerState,
                         serverUrl = lanUrl,
                         pairingPin = lanPin,
                         lastStatus = lanStatus,
@@ -784,12 +789,27 @@ private fun RepoCatalogSourceCard(
 @Composable
 private fun LanPasteCard(
     isRunning: Boolean,
+    isEnabled: Boolean,
+    serverState: LanServerState,
     serverUrl: String?,
     pairingPin: String?,
     lastStatus: String?,
     onToggle: () -> Unit,
     onRegeneratePin: () -> Unit
 ) {
+    val statusText = when {
+        serverState == LanServerState.STARTING -> stringResource(R.string.resources_lan_starting)
+        serverState == LanServerState.STOPPING -> stringResource(R.string.resources_lan_stopping)
+        serverState == LanServerState.ERROR -> stringResource(R.string.resources_lan_error)
+        isRunning && serverUrl != null -> stringResource(R.string.resources_lan_running, serverUrl)
+        else -> stringResource(R.string.resources_lan_stopped)
+    }
+    val statusColor = when (serverState) {
+        LanServerState.RUNNING -> AtrisColors.AccentCyan
+        LanServerState.ERROR -> AtrisColors.Error
+        LanServerState.STARTING, LanServerState.STOPPING -> AtrisColors.SecondaryIndigo
+        LanServerState.STOPPED -> AtrisColors.TextSecondary
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -823,12 +843,8 @@ private fun LanPasteCard(
                 style = MaterialTheme.typography.bodyMedium
             )
             Text(
-                text = if (isRunning && serverUrl != null) {
-                    stringResource(R.string.resources_lan_running, serverUrl)
-                } else {
-                    stringResource(R.string.resources_lan_stopped)
-                },
-                color = if (isRunning) AtrisColors.AccentCyan else AtrisColors.TextSecondary,
+                text = statusText,
+                color = statusColor,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold
             )
@@ -865,9 +881,9 @@ private fun LanPasteCard(
             }
             TvFocusButton(
                 text = stringResource(
-                    if (isRunning) R.string.resources_lan_stop else R.string.resources_lan_start
+                    if (isEnabled) R.string.resources_lan_stop else R.string.resources_lan_start
                 ),
-                isPrimary = !isRunning,
+                isPrimary = !isEnabled,
                 onClick = onToggle
             )
         }

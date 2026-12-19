@@ -16,6 +16,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -47,7 +48,7 @@ class AtrisPlayerState(
     private val okHttpClient: OkHttpClient
 ) {
     private val appContext = context.applicationContext
-    private val isLowRam: Boolean = run {
+    val isLowRamDevice: Boolean = run {
         val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         if (am == null) {
             false
@@ -60,19 +61,19 @@ class AtrisPlayerState(
         }
     }
 
-    private val autoMaxVideoWidth: Int = if (isLowRam) 1280 else 1920
-    private val autoMaxVideoHeight: Int = if (isLowRam) 720 else 1080
-    private val autoMaxVideoBitrate: Int = if (isLowRam) 4_000_000 else 8_000_000
+    private val autoMaxVideoWidth: Int = if (isLowRamDevice) 1280 else 1920
+    private val autoMaxVideoHeight: Int = if (isLowRamDevice) 720 else 1080
+    private val autoMaxVideoBitrate: Int = if (isLowRamDevice) 4_000_000 else 8_000_000
 
     private val loadControl = DefaultLoadControl.Builder()
         .setAllocator(DefaultAllocator(true, 32 * 1024))
         .setBufferDurationsMs(
-            if (isLowRam) 10_000 else 15_000,
-            if (isLowRam) 15_000 else 25_000,
+            if (isLowRamDevice) 10_000 else 15_000,
+            if (isLowRamDevice) 15_000 else 25_000,
             2_000,
             4_000
         )
-        .setTargetBufferBytes(if (isLowRam) 12 * 1024 * 1024 else 24 * 1024 * 1024)
+        .setTargetBufferBytes(if (isLowRamDevice) 12 * 1024 * 1024 else 24 * 1024 * 1024)
         .setPrioritizeTimeOverSizeThresholds(false)
         .build()
 
@@ -143,13 +144,19 @@ class AtrisPlayerState(
     var aspectMode by mutableStateOf(PlayerAspectMode.FIT)
         private set
 
+    var videoAspectRatio by mutableFloatStateOf(0f)
+        private set
+
     var onPreferredSubtitleLangChanged: ((String) -> Unit)? = null
+    var onPreferredAudioLangChanged: ((String) -> Unit)? = null
 
     val currentStream: StreamSource?
         get() = streams.getOrNull(currentStreamIndex)
 
     private var preferredQuality: String = "Auto"
     private var preferredSubtitleLang: String = ""
+    private var preferredAudioLang: String = ""
+    private var isAnimeContent: Boolean = false
     private var appliedInitialPreferences = false
     private var currentStreamResult: StreamResult? = null
     private var pausedPositionMs: Long = 0L
@@ -204,6 +211,17 @@ class AtrisPlayerState(
             updateTrackLists(tracks)
         }
 
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (videoSize.width > 0 && videoSize.height > 0) {
+                val pixelRatio = if (videoSize.pixelWidthHeightRatio > 0f) {
+                    videoSize.pixelWidthHeightRatio
+                } else {
+                    1f
+                }
+                videoAspectRatio = (videoSize.width * pixelRatio) / videoSize.height.toFloat()
+            }
+        }
+
         override fun onPlayerError(error: PlaybackException) {
             bufferingWatchdog.cancel()
             isBuffering = false
@@ -223,11 +241,16 @@ class AtrisPlayerState(
         streamResult: StreamResult,
         resumePositionMs: Long = 0L,
         preferredQuality: String = "Auto",
-        preferredSubtitleLang: String = "tr"
+        preferredSubtitleLang: String = "tr",
+        preferredAudioLang: String = "",
+        isAnime: Boolean = false
     ) {
         this.preferredQuality = preferredQuality
         this.preferredSubtitleLang = preferredSubtitleLang
+        this.preferredAudioLang = preferredAudioLang
+        this.isAnimeContent = isAnime
         this.appliedInitialPreferences = false
+        this.videoAspectRatio = 0f
         this.currentStreamResult = streamResult
         this.pausedPositionMs = 0L
         this.wasStoppedInBackground = false
@@ -386,8 +409,18 @@ class AtrisPlayerState(
     /**
      * Selects an audio track.
      */
-    fun selectAudioTrack(track: PlayerAudioTrack) {
+    fun selectAudioTrack(track: PlayerAudioTrack, persistPreference: Boolean = true) {
         selectedAudioTrackId = track.id
+        if (persistPreference) {
+            val prefCode = when {
+                track.isOriginal || PlayerMediaBuilder.isOriginalAudioHint(track.language, track.label) -> "original"
+                PlayerMediaBuilder.isDubAudioHint(track.language, track.label) -> "dub"
+                else -> PlayerMediaBuilder.normalizeAudioLanguage(track.language ?: track.label)
+            }
+            if (prefCode.isNotBlank()) {
+                onPreferredAudioLangChanged?.invoke(prefCode)
+            }
+        }
         val group = player.currentTracks.groups.getOrNull(track.groupIndex) ?: return
         if (track.trackIndex !in 0 until group.length) return
 
@@ -594,6 +627,13 @@ class AtrisPlayerState(
                     !it.isOff && it.language.equals(preferredSubtitleLang, ignoreCase = true)
                 }
                 (externalMatch ?: langMatch)?.let { selectTextTrack(it) }
+            }
+            if (preferredAudioLang.isNotBlank() && audioTracks.isNotEmpty()) {
+                PlayerMediaBuilder.selectPreferredAudioTrack(
+                    tracks = audioTracks,
+                    preference = preferredAudioLang,
+                    isAnime = isAnimeContent
+                )?.let { selectAudioTrack(it, persistPreference = false) }
             }
         }
     }

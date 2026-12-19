@@ -30,7 +30,9 @@ class AtrisApplication : Application(), ImageLoaderFactory {
         if (!::container.isInitialized) return
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             container.imageLoader.memoryCache?.clear()
-            container.networkClient.baseClient.connectionPool.evictAll()
+            container.appScope.launch {
+                container.networkClient.baseClient.connectionPool.evictAll()
+            }
             container.sourceManager.trimMemory()
         } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
             container.imageLoader.memoryCache?.trimMemory(level)

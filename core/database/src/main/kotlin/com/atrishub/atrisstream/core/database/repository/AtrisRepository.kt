@@ -703,6 +703,9 @@ class AtrisRepository(
         )
     }
 
+    suspend fun <R> runInTransaction(block: suspend () -> R): R =
+        database.withTransaction(block)
+
     companion object {
         private const val PENDING_SCHEDULE_SOURCE_ID = "schedule_pending"
     }
