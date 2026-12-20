@@ -226,8 +226,18 @@ const ORIENTATION_BRIDGE_MM = `#import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 #include <stdint.h>
+#include <math.h>
 
 // Report only the system's coarse thermal state to the local player, without polling.
+static __weak WKWebView *gAtrisWebView = nil;
+static int gLastSafeTop = -1;
+static int gLastSafeRight = -1;
+static int gLastSafeBottom = -1;
+static int gLastSafeLeft = -1;
+static IMP gOrigSafeAreaDidChange = NULL;
+
+static void atris_push_safe_area_insets(BOOL force);
+
 static NSString *atris_thermal_script(void) {
     return [NSString stringWithFormat:
         @"if (location.protocol === 'tauri:' || location.hostname === 'tauri.localhost' || location.hostname === 'localhost') { window.__atrisThermal = %ld; window.dispatchEvent(new Event('atris-thermal')); }",
@@ -253,6 +263,7 @@ static NSString *atris_thermal_script(void) {
     [configuration.userContentController addUserScript:thermal];
     WKWebView *view = [self initAtrisWithFrame:frame configuration:configuration];
     if (view) {
+        gAtrisWebView = view;
         [[NSNotificationCenter defaultCenter] addObserver:view selector:@selector(atrisThermalChanged:)
             name:NSProcessInfoThermalStateDidChangeNotification object:nil];
         [[NSNotificationCenter defaultCenter] addObserver:view selector:@selector(atrisThermalChanged:)
@@ -264,6 +275,7 @@ static NSString *atris_thermal_script(void) {
 - (void)atrisThermalChanged:(NSNotification *)notification {
     dispatch_async(dispatch_get_main_queue(), ^{
         [self evaluateJavaScript:atris_thermal_script() completionHandler:nil];
+        atris_push_safe_area_insets(YES);
     });
 }
 
@@ -326,12 +338,101 @@ static BOOL atris_should_hide_system_chrome(void) {
     return gAtrisStatusBarHidden || (gAtrisInPlayer && atris_is_landscape_now());
 }
 
+static UIWindow *atris_find_key_window(void) {
+    UIWindowScene *windowScene = atris_find_window_scene();
+    if (windowScene == nil) {
+        return nil;
+    }
+    for (UIWindow *window in windowScene.windows) {
+        if (window.isKeyWindow) {
+            return window;
+        }
+    }
+    return windowScene.windows.firstObject;
+}
+
+static WKWebView *atris_find_webview(UIView *view) {
+    if (view == nil) {
+        return nil;
+    }
+    if ([view isKindOfClass:[WKWebView class]]) {
+        return (WKWebView *)view;
+    }
+    for (UIView *sub in view.subviews) {
+        WKWebView *found = atris_find_webview(sub);
+        if (found != nil) {
+            return found;
+        }
+    }
+    return nil;
+}
+
+static void atris_push_safe_area_insets(BOOL force) {
+    UIWindow *window = atris_find_key_window();
+    if (window == nil) {
+        return;
+    }
+    UIEdgeInsets insets = window.safeAreaInsets;
+    BOOL isLandscape = atris_is_landscape_now();
+    BOOL isPhone = [UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPhone;
+
+    int top = (int)llround(MAX(0.0, insets.top));
+    int right = (int)llround(MAX(0.0, insets.right));
+    int bottom = (int)llround(MAX(0.0, insets.bottom));
+    int left = (int)llround(MAX(0.0, insets.left));
+
+    // Guard against stale portrait insets occasionally kept by WKWebView/LiveContainer after rotation.
+    if (isPhone && isLandscape) {
+        if ((gAtrisInPlayer && gAtrisStatusBarHidden) || (top > 20 && left == 0 && right == 0)) {
+            top = 0;
+        }
+        if (bottom > 24 && left == 0 && right == 0) {
+            bottom = 21;
+        }
+    }
+
+    if (!force &&
+        top == gLastSafeTop &&
+        right == gLastSafeRight &&
+        bottom == gLastSafeBottom &&
+        left == gLastSafeLeft) {
+        return;
+    }
+
+    WKWebView *webView = gAtrisWebView;
+    if (webView == nil) {
+        webView = atris_find_webview(window.rootViewController.view);
+        gAtrisWebView = webView;
+    }
+    if (webView == nil) {
+        return;
+    }
+
+    gLastSafeTop = top;
+    gLastSafeRight = right;
+    gLastSafeBottom = bottom;
+    gLastSafeLeft = left;
+
+    NSString *js = [NSString stringWithFormat:
+        @"(function(){if(location.protocol!=='tauri:'&&location.hostname!=='tauri.localhost'&&location.hostname!=='localhost')return;var r=document.documentElement.style;r.setProperty('--safe-top','%dpx');r.setProperty('--safe-right','%dpx');r.setProperty('--safe-bottom','%dpx');r.setProperty('--safe-left','%dpx');window.__atrisSafeArea={top:%d,right:%d,bottom:%d,left:%d};window.dispatchEvent(new Event('atris-safe-area'));})();",
+        top, right, bottom, left, top, right, bottom, left];
+    [webView evaluateJavaScript:js completionHandler:nil];
+}
+
 static void atris_refresh_system_chrome(UIViewController *rootVC) {
     if (rootVC == nil) {
         return;
     }
     [rootVC setNeedsStatusBarAppearanceUpdate];
     [rootVC setNeedsUpdateOfHomeIndicatorAutoHidden];
+    atris_push_safe_area_insets(NO);
+}
+
+static void atris_viewSafeAreaInsetsDidChange(id self, SEL _cmd) {
+    if (gOrigSafeAreaDidChange != NULL) {
+        ((void (*)(id, SEL))gOrigSafeAreaDidChange)(self, _cmd);
+    }
+    atris_push_safe_area_insets(NO);
 }
 
 static UIInterfaceOrientationMask atris_supportedInterfaceOrientationsForWindow(
@@ -402,6 +503,16 @@ static void atris_swizzle_root_vc_if_needed(void) {
         Method existingChildHome = class_getInstanceMethod(vcClass, childHomeSel);
         const char *childHomeTypes = existingChildHome != NULL ? method_getTypeEncoding(existingChildHome) : "@@:";
         class_replaceMethod(vcClass, childHomeSel, (IMP)atris_nilChildViewController, childHomeTypes);
+
+        SEL safeAreaSel = @selector(viewSafeAreaInsetsDidChange);
+        Method existingSafeArea = class_getInstanceMethod(vcClass, safeAreaSel);
+        const char *safeAreaTypes = existingSafeArea != NULL ? method_getTypeEncoding(existingSafeArea) : "v@:";
+        gOrigSafeAreaDidChange = class_replaceMethod(
+            vcClass,
+            safeAreaSel,
+            (IMP)atris_viewSafeAreaInsetsDidChange,
+            safeAreaTypes
+        );
     });
 }
 
@@ -521,6 +632,10 @@ extern "C" void atris_set_orientation_mode(int32_t mode) {
             atris_refresh_system_chrome(rootVC);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 atris_refresh_system_chrome(atris_find_root_view_controller());
+                atris_push_safe_area_insets(YES);
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                atris_push_safe_area_insets(NO);
             });
         } else if (mode == 1) {
             gAtrisInPlayer = YES;
@@ -534,6 +649,10 @@ extern "C" void atris_set_orientation_mode(int32_t mode) {
             atris_refresh_system_chrome(rootVC);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 atris_refresh_system_chrome(atris_find_root_view_controller());
+                atris_push_safe_area_insets(YES);
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                atris_push_safe_area_insets(NO);
             });
         } else {
             gAtrisInPlayer = NO;
@@ -558,6 +677,10 @@ extern "C" void atris_set_orientation_mode(int32_t mode) {
             atris_refresh_system_chrome(rootVC);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 atris_refresh_system_chrome(atris_find_root_view_controller());
+                atris_push_safe_area_insets(YES);
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                atris_push_safe_area_insets(NO);
             });
         }
     });

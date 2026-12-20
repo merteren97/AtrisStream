@@ -488,7 +488,7 @@ export function SubtitleOverlay({
       data-hud-visible={hudVisible ? "true" : "false"}
       className="absolute inset-x-0 pointer-events-none z-20 flex justify-center px-4"
       style={{
-        bottom: `calc(${clampedOffsetPct}% + env(safe-area-inset-bottom, 0px))`,
+        bottom: `calc(${clampedOffsetPct}% + var(--safe-bottom, env(safe-area-inset-bottom, 0px)))`,
       }}
     >
       <div

@@ -2566,8 +2566,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             isMobileLayout ? "" : "backdrop-blur-md"
           } ${
             seekFeedback === "back"
-              ? "left-[max(env(safe-area-inset-left),2rem)]"
-              : "right-[max(env(safe-area-inset-right),2rem)]"
+              ? "left-[max(var(--safe-left,env(safe-area-inset-left,0px)),2rem)]"
+              : "right-[max(var(--safe-right,env(safe-area-inset-right,0px)),2rem)]"
           }`}
         >
           {seekFeedback === "back" ? (
@@ -2587,7 +2587,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       {/* Screen Lock Unlock Pill */}
       {isLocked && (
         <div
-          className={`absolute left-1/2 top-[calc(1rem+env(safe-area-inset-top))] z-30 -translate-x-1/2 ${
+          className={`absolute left-1/2 top-[calc(1rem+var(--safe-top,env(safe-area-inset-top,0px)))] z-30 -translate-x-1/2 ${
             unlockHintVisible ? "block" : "hidden"
           }`}
         >
@@ -2608,7 +2608,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
       {/* Non-blocking Subtitle Error Pill */}
       {!useLibmpv && subFetchError && drawer !== "subtitles" && (
-        <div className="absolute left-1/2 top-[calc(1rem+env(safe-area-inset-top))] z-20 flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-full border border-rose-500/40 bg-[#141923]/95 px-3.5 py-1.5 text-xs text-rose-200 shadow-lg">
+        <div className="absolute left-1/2 top-[calc(1rem+var(--safe-top,env(safe-area-inset-top,0px)))] z-20 flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-full border border-rose-500/40 bg-[#141923]/95 px-3.5 py-1.5 text-xs text-rose-200 shadow-lg">
           <Subtitles className="h-3.5 w-3.5 shrink-0 text-rose-400" />
           <span className="truncate">{subFetchError}</span>
           <button
