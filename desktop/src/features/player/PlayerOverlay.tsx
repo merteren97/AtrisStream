@@ -1233,12 +1233,18 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     let cancelled = false;
     let cleanupNativeListenersRef: (() => void) | null = null;
     const video = videoRef.current;
+    const isHlsInit = isHlsStream(activeStream);
+    const canPlayNativeHlsInit =
+      iosRuntime &&
+      !forceHlsJs &&
+      Boolean(video.canPlayType("application/vnd.apple.mpegurl"));
+    // Avoid synchronous pause/rate=0 flush on iOS native AVPlayer HLS seeks.
     const seeks = createVideoSeek(video, seconds => {
       if (cancelled || exitingRef.current) return;
       latestPosRef.current = Math.round(seconds * 1000);
-      setPaused(video.paused);
+      if (!seeks.holding) setPaused(video.paused);
       void saveSeekProgress.current(false);
-    }, iosRuntime);
+    }, iosRuntime && !(isHlsInit && canPlayNativeHlsInit));
     videoSeek.current = seeks;
     video.muted = mutedRef.current;
     const override = resumeOverrideRef.current;
@@ -1354,8 +1360,16 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           const hls = new Hls({
             enableWorker: true,
             lowLatencyMode: false,
-            // Bound retained, already-played segments on mobile without capping quality.
-            ...(mobileOS ? { backBufferLength: 60 } : {}),
+            // Bound buffer and audio drift on mobile without capping quality.
+            ...(mobileOS
+              ? {
+                  maxBufferLength: 30,
+                  maxMaxBufferLength: 60,
+                  backBufferLength: 30,
+                  maxAudioFramesDrift: 2,
+                }
+              : {}),
+            ...(targetResumeMs > 0 ? { startPosition: targetResumeMs / 1000 } : {}),
           });
           hlsRef.current = hls;
           if (import.meta.env.DEV) {
@@ -1413,7 +1427,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, syncHlsTracks);
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
             syncHlsTracks();
-            if (targetResumeMs > 0) {
+            if (targetResumeMs > 0 && Math.abs(video.currentTime - targetResumeMs / 1000) > 1) {
               video.currentTime = targetResumeMs / 1000;
             }
             if (shouldAutoPlay) {
@@ -2462,7 +2476,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       {!useLibmpv && (
         <video
           ref={videoRef}
-          crossOrigin="anonymous"
+          crossOrigin={!iosRuntime || prefs.ambientVideo ? "anonymous" : undefined}
           playsInline
           {...({
             "webkit-playsinline": "true",
@@ -2577,7 +2591,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       )}
 
       {prefs.ambientVideo && activeStream && (useLibmpv || videoFit === "contain") && (
-        <AmbientBars key={activeStream.url} native={useLibmpv} videoRef={videoRef}
+        <AmbientBars key={activeStream.url} native={useLibmpv} mobile={mobileOS} videoRef={videoRef}
           onUnavailable={setAmbientUnavailable} />
       )}
 

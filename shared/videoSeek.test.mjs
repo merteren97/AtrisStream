@@ -110,5 +110,80 @@ test("non-seekable streams and missing events cannot permanently hold playback",
   assert.ok(video.paused);
   t.mock.timers.tick(10001);
   assert.equal(controller.pending, false);
+  // Watchdog must not force play() while video is still seeking.
+  assert.equal(video.paused, true);
+});
+
+test("waits for canplay / readyState >= 3 before resuming after seeked", t => {
+  const {controller, video, tick, saves} = player(t);
+  controller.seek(20);
+  assert.ok(video.paused);
+  video.readyState = 2; // HAVE_CURRENT_DATA
+  video.land(20);
+  assert.equal(video.paused, true);
+  assert.equal(controller.holding, true);
+  assert.deepEqual(saves, [20]);
+  // Still waiting at < 1200ms
+  t.mock.timers.tick(500);
+  assert.equal(video.paused, true);
+  // Video finishes decoding ahead
+  video.readyState = 3;
+  video.dispatchEvent(new Event("canplay"));
   assert.equal(video.paused, false);
+  assert.equal(controller.holding, false);
+  tick();
+});
+
+test("bounded fallback resumes after 1200ms if canplay never reaches readyState >= 3", t => {
+  const {controller, video} = player(t);
+  controller.seek(25);
+  video.readyState = 2;
+  video.land(25);
+  assert.equal(video.paused, true);
+  t.mock.timers.tick(1199);
+  assert.equal(video.paused, true);
+  t.mock.timers.tick(1);
+  assert.equal(video.paused, false);
+  assert.equal(controller.holding, false);
+});
+
+test("cancelResume and dispose clear pending canplay resume wait", t => {
+  const {controller, video} = player(t);
+  controller.seek(30);
+  video.readyState = 2;
+  video.land(30);
+  assert.equal(controller.holding, true);
+  controller.cancelResume();
+  assert.equal(controller.holding, false);
+  t.mock.timers.tick(1300);
+  assert.equal(video.paused, true);
+
+  video.paused = false;
+  video.readyState = 4;
+  controller.seek(40);
+  video.readyState = 2;
+  video.land(40);
+  assert.equal(controller.holding, true);
+  controller.dispose();
+  video.readyState = 3;
+  video.dispatchEvent(new Event("canplay"));
+  t.mock.timers.tick(1300);
+  assert.equal(video.paused, true);
+});
+
+test("non-holding mode (iOS native HLS) serializes rapid seeks without pausing", t => {
+  const {controller, video, tick, writes, saves} = player(t, false, false);
+  controller.seek(10, true);
+  controller.seek(10, true);
+  tick();
+  assert.deepEqual(writes, [28.25]);
+  assert.equal(video.paused, false);
+  controller.seek(10, true);
+  tick();
+  assert.deepEqual(writes, [28.25]);
+  video.land(28.25);
+  assert.deepEqual(writes, [28.25, 38.25]);
+  assert.equal(video.paused, false);
+  video.land(38.25);
+  assert.deepEqual(saves, [38.25]);
 });

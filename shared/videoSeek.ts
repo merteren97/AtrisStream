@@ -9,21 +9,60 @@ export function createVideoSeek(
   let resume = false;
   let delay: ReturnType<typeof setTimeout> | undefined;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
+  let resumeWait: ReturnType<typeof setTimeout> | undefined;
+  let onResumeReady: (() => void) | undefined;
+
+  function clearResumeWait() {
+    clearTimeout(resumeWait);
+    resumeWait = undefined;
+    if (onResumeReady) {
+      video.removeEventListener("canplay", onResumeReady);
+      video.removeEventListener("canplaythrough", onResumeReady);
+      video.removeEventListener("play", clearResumeWait);
+      video.removeEventListener("ended", clearResumeWait);
+      onResumeReady = undefined;
+    }
+  }
 
   function reset() {
     clearTimeout(delay);
     clearTimeout(watchdog);
+    clearResumeWait();
     delay = watchdog = undefined;
     target = null;
     queued = resume = false;
   }
 
-  function finish() {
-    const shouldPlay = resume && video.paused && !video.ended && !video.error;
+  function resumeWhenReady() {
+    if (!video.paused || video.ended || video.error || video.seeking) return;
+    if (video.readyState >= 3) {
+      void video.play().catch(() => {});
+      return;
+    }
+    const start = () => {
+      clearResumeWait();
+      if (!video.paused || video.ended || video.error || video.seeking) return;
+      void video.play().catch(() => {});
+    };
+    const onReady = () => {
+      if (video.readyState >= 3) start();
+    };
+    onResumeReady = onReady;
+    video.addEventListener("canplay", onReady);
+    video.addEventListener("canplaythrough", onReady);
+    video.addEventListener("play", clearResumeWait);
+    video.addEventListener("ended", clearResumeWait);
+    // Bounded fallback so a decoder that stays at HAVE_CURRENT_DATA never stalls resume.
+    resumeWait = setTimeout(start, 1_200);
+  }
+
+  function finish(allowPlay = true) {
+    const shouldPlay = allowPlay && resume && video.paused && !video.ended && !video.error;
     reset();
-    // Call play before sampling paused. If WebKit denies playback the UI
-    // stays paused and the next user action can retry without losing position.
-    if (shouldPlay) void video.play().catch(() => {});
+    // Call play before sampling paused when ready. If WebKit still needs future
+    // data after seeked, wait briefly for canplay/readyState >= 3 so audio does
+    // not race ahead of GOP video decoding.
+    if (shouldPlay) resumeWhenReady();
     onSettled(video.currentTime);
   }
 
@@ -50,6 +89,7 @@ export function createVideoSeek(
 
   function seek(seconds: number, relative = false) {
     if (!Number.isFinite(seconds) || !video.readyState || video.error) return;
+    clearResumeWait();
     const base = relative ? target ?? video.currentTime : 0;
     const max = Number.isFinite(video.duration) ? video.duration : Infinity;
     target = Math.max(0, Math.min(base + seconds, max));
@@ -57,8 +97,9 @@ export function createVideoSeek(
     clearTimeout(delay);
     clearTimeout(watchdog);
     // Recover if a decoder or resource transition drops the seeked event.
+    // Never force play() while the element is still mid-seek.
     watchdog = setTimeout(() => {
-      if (video.seeking) finish();
+      if (video.seeking) finish(false);
       else flush();
     }, 10_000);
     delay = undefined;
@@ -78,8 +119,11 @@ export function createVideoSeek(
   return {
     seek,
     get pending() { return target !== null; },
-    get holding() { return resume; },
-    cancelResume() { resume = false; },
+    get holding() { return resume || onResumeReady !== undefined; },
+    cancelResume() {
+      resume = false;
+      clearResumeWait();
+    },
     dispose() {
       reset();
       video.removeEventListener("seeked", flush);

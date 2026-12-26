@@ -202,6 +202,14 @@ function patchProjectYml(projectYmlPath, versionName, versionCode) {
     yml = yml.replace(/(CFBundleVersion:\s*["']?)([^"'\n]+)(["']?)/g, `$1${versionCode}$3`);
   }
 
+  // Ensure AVFoundation.framework is explicitly linked for AVAudioSession in AtrisOrientationBridge.mm
+  if (!yml.includes("AVFoundation.framework")) {
+    yml = yml.replace(
+      /^([ \t]*)-\s*sdk:\s*(WebKit|UIKit)\.framework\s*$/m,
+      (match, indent) => `${match}\n${indent}- sdk: AVFoundation.framework`,
+    );
+  }
+
   if (yml !== original) {
     fs.writeFileSync(projectYmlPath, yml, "utf8");
     console.log(`Patched ${projectYmlPath} for unsigned iOS build.`);
@@ -222,11 +230,24 @@ function regenerateXcodeprojIfPossible(genAppleDir) {
   execFileSync("xcodegen", ["generate"], { cwd: genAppleDir, stdio: "inherit" });
 }
 
-const ORIENTATION_BRIDGE_MM = `#import <UIKit/UIKit.h>
+const ORIENTATION_BRIDGE_MM = `#import <AVFoundation/AVFoundation.h>
+#import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 #include <stdint.h>
 #include <math.h>
+
+static void atris_configure_audio_session(void) {
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    NSError *categoryError = nil;
+    // Configure playback/movie policy without forcing active immediately on launch
+    // so other apps' audio is not interrupted until playback actually starts.
+    [session setCategory:AVAudioSessionCategoryPlayback
+                    mode:AVAudioSessionModeMoviePlayback
+                 options:0
+                   error:&categoryError];
+    (void)categoryError;
+}
 
 // Report only the system's coarse thermal state to the local player, without polling.
 static __weak WKWebView *gAtrisWebView = nil;
@@ -538,8 +559,16 @@ extern "C" void atris_register_open_url_callback(void (*cb)(const char *));
                     object:nil
                      queue:[NSOperationQueue mainQueue]
                 usingBlock:^(NSNotification * _Nonnull note) {
+                    atris_configure_audio_session();
                     atris_swizzle_delegate_if_needed();
                     atris_swizzle_root_vc_if_needed();
+                }];
+    [[NSNotificationCenter defaultCenter]
+        addObserverForName:UIApplicationDidBecomeActiveNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification * _Nonnull note) {
+                    atris_configure_audio_session();
                 }];
     [[NSNotificationCenter defaultCenter]
         addObserverForName:UIDeviceOrientationDidChangeNotification

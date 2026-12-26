@@ -5,10 +5,14 @@ import { bars, sampleEdges, type EdgeSample } from "./ambient";
 interface Props {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   native: boolean;
+  mobile?: boolean;
   onUnavailable: (value: boolean) => void;
 }
 
-export function AmbientBars({ videoRef, native, onUnavailable }: Props) {
+const DESKTOP_INTERVAL_MS = 180;
+const MOBILE_INTERVAL_MS = 1200;
+
+export function AmbientBars({ videoRef, native, mobile = false, onUnavailable }: Props) {
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const area = root.current;
@@ -16,16 +20,23 @@ export function AmbientBars({ videoRef, native, onUnavailable }: Props) {
     let disposed = false;
     let last: EdgeSample | null = null;
     let previous: number[] = [];
+    const isThermalThrottled = () => {
+      if (!mobile) return false;
+      const state = (window as Window & { __atrisThermal?: number }).__atrisThermal;
+      return typeof state === "number" && state >= 2;
+    };
+    area.dataset.mode = mobile ? "mobile" : "desktop";
     onUnavailable(false);
-    const update = (sample: EdgeSample | null) => {
+    const update = (sample: EdgeSample | null, immediate = false) => {
       if (disposed) return;
       last = sample;
       const fit = sample && bars(area.clientWidth, area.clientHeight, sample.aspect);
       area.style.visibility = fit ? "visible" : "hidden";
       if (!fit || !sample) return;
       const { vertical, size } = fit;
+      const alpha = immediate ? 0.9 : mobile ? 0.55 : 0.52;
       const colors = sample.colors.map((v, i) =>
-        Math.round((previous[i] ?? v) * 0.45 + v * 0.55));
+        Math.round((previous[i] ?? v) * (1 - alpha) + v * alpha));
       previous = colors;
       area.dataset.axis = vertical ? "vertical" : "horizontal";
       area.style.setProperty("--bar-size", size + "px");
@@ -67,16 +78,20 @@ export function AmbientBars({ videoRef, native, onUnavailable }: Props) {
     let timer: number | undefined;
     let failed = false;
     const stop = () => window.clearTimeout(timer);
-    const sample = () => {
+    const sample = (immediate = false) => {
       stop();
       if (disposed || failed || document.hidden) return;
+      if (isThermalThrottled()) {
+        update(null);
+        return;
+      }
       if (video.readyState >= 2 && video.videoHeight && !video.seeking) {
         const aspect = video.videoWidth / video.videoHeight;
         if (bars(area.clientWidth, area.clientHeight, aspect)) {
           try {
             if (!ctx) throw Error("Canvas unavailable");
             ctx.drawImage(video, 0, 0, 12, 12);
-            update({ aspect, colors: sampleEdges(ctx.getImageData(0, 0, 12, 12).data) });
+            update({ aspect, colors: sampleEdges(ctx.getImageData(0, 0, 12, 12).data) }, immediate);
           } catch {
             failed = true;
             update(null);
@@ -87,24 +102,46 @@ export function AmbientBars({ videoRef, native, onUnavailable }: Props) {
           return;
         }
       }
-      if (!video.paused && !video.ended && !failed) timer = window.setTimeout(sample, 1100);
+      if (!video.paused && !video.ended && !failed) {
+        timer = window.setTimeout(() => sample(false), mobile ? MOBILE_INTERVAL_MS : DESKTOP_INTERVAL_MS);
+      }
     };
-    const events = ["playing", "seeked", "loadeddata", "resize"];
-    events.forEach(name => video.addEventListener(name, sample));
-    video.addEventListener("pause", stop);
-    document.addEventListener("visibilitychange", sample);
+    const onScheduled = () => sample(false);
+    const onImmediate = () => sample(true);
+    const onThermal = () => {
+      if (isThermalThrottled()) {
+        stop();
+        update(null);
+      } else {
+        sample(true);
+      }
+    };
+    const scheduledEvents = ["playing", "loadeddata", "resize"];
+    const pauseEvents = ["pause", "waiting", "stalled", "ended"];
+    scheduledEvents.forEach(name => video.addEventListener(name, onScheduled));
+    pauseEvents.forEach(name => video.addEventListener(name, stop));
+    video.addEventListener("seeked", onImmediate);
+    document.addEventListener("visibilitychange", onScheduled);
+    if (mobile) window.addEventListener("atris-thermal", onThermal);
+    if (isThermalThrottled()) {
+      update(null);
+    } else if (!video.paused && !video.ended && video.readyState >= 2) {
+      sample(true);
+    }
     resize = () => {
       stop();
       update(last);
-      timer = window.setTimeout(sample, 100);
+      timer = window.setTimeout(() => sample(true), 80);
     };
     return () => {
       clean();
       stop();
-      events.forEach(name => video.removeEventListener(name, sample));
-      video.removeEventListener("pause", stop);
-      document.removeEventListener("visibilitychange", sample);
+      scheduledEvents.forEach(name => video.removeEventListener(name, onScheduled));
+      pauseEvents.forEach(name => video.removeEventListener(name, stop));
+      video.removeEventListener("seeked", onImmediate);
+      document.removeEventListener("visibilitychange", onScheduled);
+      if (mobile) window.removeEventListener("atris-thermal", onThermal);
     };
-  }, [native, videoRef, onUnavailable]);
+  }, [native, mobile, videoRef, onUnavailable]);
   return <div ref={root} className="pc-ambient" aria-hidden="true"><i /><i /></div>;
 }

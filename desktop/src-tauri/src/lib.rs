@@ -8,6 +8,7 @@ mod webview_hardening;
 use atris_proxy::StreamProxyServer;
 use atris_sources::SourceManager;
 use atris_storage::AtrisStorage;
+#[cfg(not(target_os = "ios"))]
 use atris_sync::{AddSourceCallback, LocalSyncServer};
 use mpv::MpvController;
 use state::AppState;
@@ -33,50 +34,64 @@ pub fn run() {
             let sources = Arc::new(SourceManager::new(storage.clone()));
             let mpv = Arc::new(MpvController::new());
 
-            let sources_for_sync = Arc::clone(&sources);
-            let on_add_source: AddSourceCallback = Arc::new(move |url: String| {
-                let sources = Arc::clone(&sources_for_sync);
-                Box::pin(async move {
-                    sources
-                        .add_source_from_url(&url)
-                        .await
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
-                })
-            });
+            #[cfg(not(target_os = "ios"))]
+            let (proxy, init_res, sync_server) = {
+                let sources_for_sync = Arc::clone(&sources);
+                let on_add_source: AddSourceCallback = Arc::new(move |url: String| {
+                    let sources = Arc::clone(&sources_for_sync);
+                    Box::pin(async move {
+                        sources
+                            .add_source_from_url(&url)
+                            .await
+                            .map(|_| ())
+                            .map_err(|e| e.to_string())
+                    })
+                });
 
-            let device_name = std::env::var("COMPUTERNAME")
-                .or_else(|_| std::env::var("HOSTNAME"))
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "AtrisStream".to_string());
-            let app_version = app.package_info().version.to_string();
+                let device_name = std::env::var("COMPUTERNAME")
+                    .or_else(|_| std::env::var("HOSTNAME"))
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "AtrisStream".to_string());
+                let app_version = app.package_info().version.to_string();
 
-            let (proxy, init_res, sync_res) = tauri::async_runtime::block_on(async {
-                let init_res = sources.initialize().await;
-                let proxy = StreamProxyServer::start().await;
-                let sync_res = LocalSyncServer::start(
-                    Arc::clone(&storage),
-                    device_name,
-                    app_version,
-                    Some(on_add_source),
-                )
-                .await;
-                (proxy, init_res, sync_res)
-            });
+                let (proxy, init_res, sync_res) = tauri::async_runtime::block_on(async {
+                    let init_res = sources.initialize().await;
+                    let proxy = StreamProxyServer::start().await;
+                    let sync_res = LocalSyncServer::start(
+                        Arc::clone(&storage),
+                        device_name,
+                        app_version,
+                        Some(on_add_source),
+                    )
+                    .await;
+                    (proxy, init_res, sync_res)
+                });
+                let sync_server = match sync_res {
+                    Ok(server) => Some(server),
+                    Err(err) => {
+                        eprintln!("Warning: LocalSyncServer failed to start: {err}");
+                        None
+                    }
+                };
+                (proxy, init_res, sync_server)
+            };
+
+            #[cfg(target_os = "ios")]
+            let (proxy, init_res, sync_server) = {
+                let (proxy, init_res) = tauri::async_runtime::block_on(async {
+                    let init_res = sources.initialize().await;
+                    let proxy = StreamProxyServer::start().await;
+                    (proxy, init_res)
+                });
+                (proxy, init_res, None)
+            };
 
             if let Err(err) = init_res {
                 eprintln!("Warning: SourceManager initialization failed: {err}");
             }
             let proxy = proxy.map_err(|e| format!("Failed to start local stream proxy: {e}"))?;
-            let sync_server = match sync_res {
-                Ok(server) => Some(server),
-                Err(err) => {
-                    eprintln!("Warning: LocalSyncServer failed to start: {err}");
-                    None
-                }
-            };
 
             app.manage(AppState {
                 storage,

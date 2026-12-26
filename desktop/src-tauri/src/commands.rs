@@ -482,9 +482,10 @@ pub async fn save_watch_progress(
         progress.updated_at = now_millis();
     }
 
-    state
-        .storage
-        .upsert_watch_progress(&progress)
+    let storage = Arc::clone(&state.storage);
+    tokio::task::spawn_blocking(move || storage.upsert_watch_progress(&progress))
+        .await
+        .map_err(|e| format!("save_watch_progress task failed: {e}"))?
         .map_err(|e| e.to_string())
 }
 

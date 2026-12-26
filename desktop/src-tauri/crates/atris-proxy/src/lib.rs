@@ -1,8 +1,8 @@
 use atris_core::SubtitleFormat;
 use axum::{
-    body::Body,
+    body::{Body, Bytes},
     extract::{Path, Query, State},
-    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Router,
@@ -18,13 +18,15 @@ use std::{
         atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering},
         Arc, RwLock,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::net::TcpListener;
 use url::{Host, Url};
 use uuid::Uuid;
 
 const MAX_REGISTRY_ENTRIES: usize = 256;
+const MAX_SUBTITLE_CACHE_ENTRIES: usize = 16;
+const SUBTITLE_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 const LIVENESS_CACHE_MS: u64 = 5_000;
 const MAX_SNIFFED_HLS_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TEXT_ASSET_BYTES: usize = 4 * 1024 * 1024;
@@ -185,13 +187,92 @@ impl<T> Registry<T> {
     }
 }
 
+struct CachedSubtitle {
+    vtt: Bytes,
+    cached_at: Instant,
+}
+
+#[derive(Default)]
+struct SubtitleCache {
+    items: HashMap<String, CachedSubtitle>,
+    order: VecDeque<String>,
+}
+
+impl SubtitleCache {
+    fn get(&mut self, key: &str) -> Option<Bytes> {
+        let is_fresh = self
+            .items
+            .get(key)
+            .is_some_and(|entry| entry.cached_at.elapsed() < SUBTITLE_CACHE_TTL);
+        if is_fresh {
+            return self.items.get(key).map(|entry| entry.vtt.clone());
+        }
+        if self.items.remove(key).is_some() {
+            self.order.retain(|k| k != key);
+        }
+        None
+    }
+
+    fn insert(&mut self, key: String, vtt: Bytes) {
+        let now = Instant::now();
+        self.items
+            .retain(|_, entry| now.duration_since(entry.cached_at) < SUBTITLE_CACHE_TTL);
+        self.order.retain(|k| self.items.contains_key(k) && k != &key);
+        self.order.push_back(key.clone());
+        self.items.insert(
+            key,
+            CachedSubtitle {
+                vtt,
+                cached_at: now,
+            },
+        );
+        while self.items.len() > MAX_SUBTITLE_CACHE_ENTRIES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.items.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+fn build_subtitle_cache_key(
+    url: &str,
+    headers: &HashMap<String, String>,
+    fallback_headers: Option<&HashMap<String, String>>,
+    format: &SubtitleFormat,
+) -> String {
+    let mut parts = Vec::with_capacity(headers.len() + 4);
+    parts.push(format!("{format:?}"));
+    parts.push(url.to_string());
+    let mut primary: Vec<(&str, &str)> = headers
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    primary.sort_unstable();
+    for (k, v) in primary {
+        parts.push(format!("p:{k}={v}"));
+    }
+    if let Some(fb) = fallback_headers {
+        let mut fallback: Vec<(&str, &str)> =
+            fb.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        fallback.sort_unstable();
+        for (k, v) in fallback {
+            parts.push(format!("f:{k}={v}"));
+        }
+    }
+    parts.join("\0")
+}
+
 #[derive(Clone)]
 struct ProxyState {
     auth_token: String,
     port: Arc<AtomicU16>,
     client: reqwest::Client,
+    media_client: reqwest::Client,
     streams: Arc<RwLock<Registry<RegisteredStream>>>,
     subtitles: Arc<RwLock<Registry<RegisteredSubtitle>>>,
+    subtitle_cache: Arc<RwLock<SubtitleCache>>,
     allow_loopback_upstream: Arc<AtomicBool>,
     metrics: Arc<ProxyMetrics>,
 }
@@ -227,18 +308,33 @@ impl StreamProxyServer {
     pub async fn start() -> Result<Self, String> {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::limited(8))
             .tcp_nodelay(true)
             .pool_max_idle_per_host(16)
             .build()
             .map_err(|e| format!("Failed to build reqwest client: {e}"))?;
 
+        let media_client = reqwest::Client::builder()
+            .no_gzip()
+            .no_brotli()
+            .no_deflate()
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::limited(8))
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(16)
+            .build()
+            .map_err(|e| format!("Failed to build media reqwest client: {e}"))?;
+
         let state = ProxyState {
             auth_token: Uuid::new_v4().to_string(),
             port: Arc::new(AtomicU16::new(0)),
             client,
+            media_client,
             streams: Arc::new(RwLock::new(Registry::default())),
             subtitles: Arc::new(RwLock::new(Registry::default())),
+            subtitle_cache: Arc::new(RwLock::new(SubtitleCache::default())),
             allow_loopback_upstream: Arc::new(AtomicBool::new(false)),
             metrics: Arc::new(ProxyMetrics::from_env()),
         };
@@ -545,6 +641,15 @@ fn build_upstream_headers(
     custom_headers: &HashMap<String, String>,
     incoming: &HeaderMap,
 ) -> reqwest::header::HeaderMap {
+    build_upstream_headers_with_opts(custom_headers, incoming, true, false)
+}
+
+fn build_upstream_headers_with_opts(
+    custom_headers: &HashMap<String, String>,
+    incoming: &HeaderMap,
+    forward_range: bool,
+    force_identity_encoding: bool,
+) -> reqwest::header::HeaderMap {
     let mut out = reqwest::header::HeaderMap::new();
     for (k, v) in custom_headers {
         if k.to_ascii_lowercase().starts_with("x-atris-") {
@@ -557,10 +662,18 @@ fn build_upstream_headers(
             out.insert(name, val);
         }
     }
-    if let Some(range) = incoming.get(header::RANGE) {
-        if let Ok(val) = reqwest::header::HeaderValue::from_bytes(range.as_bytes()) {
-            out.insert(reqwest::header::RANGE, val);
+    if forward_range {
+        if let Some(range) = incoming.get(header::RANGE) {
+            if let Ok(val) = reqwest::header::HeaderValue::from_bytes(range.as_bytes()) {
+                out.insert(reqwest::header::RANGE, val);
+            }
         }
+    }
+    if force_identity_encoding {
+        out.insert(
+            reqwest::header::ACCEPT_ENCODING,
+            reqwest::header::HeaderValue::from_static("identity"),
+        );
     }
     if !out.contains_key(reqwest::header::USER_AGENT) {
         out.insert(
@@ -585,6 +698,27 @@ fn build_upstream_headers(
     out
 }
 
+fn is_known_media_segment_url(url: &str) -> bool {
+    let path = Url::parse(url)
+        .map(|u| u.path().to_ascii_lowercase())
+        .unwrap_or_else(|_| {
+            url.split(['?', '#'])
+                .next()
+                .unwrap_or(url)
+                .to_ascii_lowercase()
+        });
+    path.ends_with(".ts")
+        || path.ends_with(".m4s")
+        || path.ends_with(".mp4")
+        || path.ends_with(".aac")
+        || path.ends_with(".m4a")
+        || path.ends_with(".png")
+        || path.ends_with(".jpg")
+        || path.ends_with(".jpeg")
+        || path.ends_with(".webp")
+        || path.ends_with("/segment.ts")
+}
+
 fn is_hls_response(url: &str, content_type: Option<&str>) -> bool {
     if let Some(ct) = content_type {
         let lower = ct.to_ascii_lowercase();
@@ -598,6 +732,7 @@ fn is_hls_response(url: &str, content_type: Option<&str>) -> bool {
 }
 
 async fn handle_stream(
+    method: Method,
     State(state): State<ProxyState>,
     Path(id): Path<String>,
     Query(query): Query<TokenQuery>,
@@ -610,18 +745,19 @@ async fn handle_stream(
     let clean_id = id.strip_suffix(".m3u8").unwrap_or(&id);
     let entry = {
         let Ok(reg) = state.streams.read() else {
-            return (StatusCode::INTERNAL_SERVER_ERROR, "Registry lock failed").into_response();
+            return cors_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Registry lock failed");
         };
         reg.get(clean_id).cloned()
     };
 
     let Some(entry) = entry else {
-        return (StatusCode::NOT_FOUND, "Stream not found").into_response();
+        return cors_error_response(StatusCode::NOT_FOUND, "Stream not found");
     };
 
     state.metrics.record_stream_request();
     proxy_media_url(
         &state,
+        method,
         &entry.url,
         &entry.headers,
         clean_id,
@@ -631,6 +767,7 @@ async fn handle_stream(
 }
 
 async fn handle_proxy_asset(
+    method: Method,
     State(state): State<ProxyState>,
     Query(query): Query<AssetQuery>,
     incoming_headers: HeaderMap,
@@ -640,11 +777,11 @@ async fn handle_proxy_asset(
     }
 
     let Some(encoded_url) = query.u else {
-        return (StatusCode::BAD_REQUEST, "Missing u parameter").into_response();
+        return cors_error_response(StatusCode::BAD_REQUEST, "Missing u parameter");
     };
 
     let Some(target_url) = base64url_decode_str(&encoded_url) else {
-        return (StatusCode::BAD_REQUEST, "Invalid base64url").into_response();
+        return cors_error_response(StatusCode::BAD_REQUEST, "Invalid base64url");
     };
 
     let ref_id = query.ref_id.unwrap_or_default();
@@ -662,6 +799,7 @@ async fn handle_proxy_asset(
     state.metrics.record_asset_request();
     proxy_media_url(
         &state,
+        method,
         &target_url,
         &custom_headers,
         &ref_id,
@@ -869,11 +1007,12 @@ async fn read_text_with_limit(
 ) -> Result<String, Response> {
     read_text_with_limit_err(resp, max_bytes, label)
         .await
-        .map_err(|(status, msg)| (status, msg).into_response())
+        .map_err(|(status, msg)| cors_error_response(status, msg))
 }
 
 async fn proxy_media_url(
     state: &ProxyState,
+    method: Method,
     target_url: &str,
     custom_headers: &HashMap<String, String>,
     ref_id: &str,
@@ -883,12 +1022,34 @@ async fn proxy_media_url(
         target_url,
         state.allow_loopback_upstream.load(Ordering::Acquire),
     ) {
-        return (status, msg).into_response();
+        return cors_error_response(status, msg);
     }
-    let req_headers = build_upstream_headers(custom_headers, incoming_headers);
-    let resp = match state
-        .client
-        .get(target_url)
+
+    let is_head = method == Method::HEAD;
+    let is_m3u8_url = is_hls_response(target_url, None);
+    let is_media_segment = !is_m3u8_url && is_known_media_segment_url(target_url);
+    let forward_range = !is_m3u8_url;
+    let client_sent_range = forward_range && incoming_headers.get(header::RANGE).is_some();
+
+    let req_headers = build_upstream_headers_with_opts(
+        custom_headers,
+        incoming_headers,
+        forward_range,
+        is_media_segment,
+    );
+    let client = if is_media_segment {
+        &state.media_client
+    } else {
+        &state.client
+    };
+    let upstream_method = if is_head {
+        reqwest::Method::HEAD
+    } else {
+        reqwest::Method::GET
+    };
+
+    let resp = match client
+        .request(upstream_method, target_url)
         .headers(req_headers)
         .send()
         .await
@@ -896,7 +1057,7 @@ async fn proxy_media_url(
         Ok(r) => r,
         Err(e) => {
             state.metrics.record_upstream_error();
-            return (StatusCode::BAD_GATEWAY, format!("Upstream error: {e}")).into_response();
+            return cors_error_response(StatusCode::BAD_GATEWAY, format!("Upstream error: {e}"));
         }
     };
 
@@ -909,7 +1070,20 @@ async fn proxy_media_url(
         .map(|s| s.to_string());
     let content_length = resp.content_length();
 
-    if status.is_success() && is_hls_response(&final_url, content_type.as_deref()) {
+    let is_hls_target = status.is_success()
+        && status != StatusCode::PARTIAL_CONTENT
+        && is_hls_response(&final_url, content_type.as_deref());
+
+    if is_hls_target {
+        if is_head {
+            return cors_headers(Response::builder().status(status))
+                .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Body::empty())
+                .unwrap_or_else(|_| {
+                    cors_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Response build error")
+                });
+        }
         let playlist_text = match read_text_with_limit(resp, MAX_TEXT_ASSET_BYTES, "M3U8").await {
             Ok(t) => t,
             Err(err_resp) => {
@@ -985,10 +1159,19 @@ async fn proxy_media_url(
     }
 
     if status == StatusCode::OK
+        && !client_sent_range
         && content_length.is_some()
         && resp.headers().get(reqwest::header::ACCEPT_RANGES).is_none()
     {
         builder = builder.header(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    }
+
+    if is_head {
+        return builder
+            .body(Body::empty())
+            .unwrap_or_else(|_| {
+                cors_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Response build error")
+            });
     }
 
     // Some providers (e.g. TRAnimeİzle `/w/<token>` and `/w/<token>/v0`) serve HLS
@@ -996,6 +1179,7 @@ async fn proxy_media_url(
     // Peek the first chunk and rewrite as HLS when it starts with `#EXTM3U`, while
     // passing real binary video segments straight through without buffering.
     let should_sniff_hls = status.is_success()
+        && status != StatusCode::PARTIAL_CONTENT
         && !is_vtt_asset
         && should_sniff_hls_payload(content_type.as_deref(), content_length);
 
@@ -1021,8 +1205,10 @@ async fn proxy_media_url(
                         }
                         Some(Err(e)) => {
                             state.metrics.record_upstream_error();
-                            return (StatusCode::BAD_GATEWAY, format!("Failed to read M3U8: {e}"))
-                                .into_response();
+                            return cors_error_response(
+                                StatusCode::BAD_GATEWAY,
+                                format!("Failed to read M3U8: {e}"),
+                            );
                         }
                         None => break,
                     }
@@ -1041,7 +1227,10 @@ async fn proxy_media_url(
                     }
                 }
                 state.metrics.record_upstream_error();
-                return (StatusCode::BAD_GATEWAY, "Invalid disguised HLS playlist").into_response();
+                return cors_error_response(
+                    StatusCode::BAD_GATEWAY,
+                    "Invalid disguised HLS playlist",
+                );
             }
             Some(Ok(first_chunk)) => {
                 state.metrics.record_media_response();
@@ -1051,17 +1240,16 @@ async fn proxy_media_url(
             }
             Some(Err(e)) => {
                 state.metrics.record_upstream_error();
-                return (
+                return cors_error_response(
                     StatusCode::BAD_GATEWAY,
                     format!("Upstream stream error: {e}"),
-                )
-                    .into_response();
+                );
             }
             None => {
                 state.metrics.record_media_response();
-                return builder
-                    .body(Body::empty())
-                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                return builder.body(Body::empty()).unwrap_or_else(|_| {
+                    cors_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Response build error")
+                });
             }
         }
     }
@@ -1345,20 +1533,33 @@ fn build_subtitle_header_attempts(
     attempts
 }
 
-async fn fetch_and_convert_subtitle_upstream(
+async fn fetch_and_convert_subtitle_cached_bytes(
     state: &ProxyState,
     url: &str,
     headers: &HashMap<String, String>,
     fallback_headers: Option<&HashMap<String, String>>,
     format: &SubtitleFormat,
-) -> Result<String, (StatusCode, String)> {
+) -> Result<Bytes, (StatusCode, String)> {
+    let cache_key = build_subtitle_cache_key(url, headers, fallback_headers, format);
+    if let Ok(mut cache) = state.subtitle_cache.write() {
+        if let Some(hit) = cache.get(&cache_key) {
+            return Ok(hit);
+        }
+    }
+
     let attempts = build_subtitle_header_attempts(headers, fallback_headers);
     let mut primary_err: Option<(StatusCode, String)> = None;
     let mut all_timeouts = true;
 
     for candidate in &attempts {
         match try_fetch_and_convert_subtitle_once(state, url, candidate, format).await {
-            Ok(vtt) => return Ok(vtt),
+            Ok(vtt) => {
+                let bytes = Bytes::from(vtt);
+                if let Ok(mut cache) = state.subtitle_cache.write() {
+                    cache.insert(cache_key, bytes.clone());
+                }
+                return Ok(bytes);
+            }
             Err((status, msg)) => {
                 if status != StatusCode::GATEWAY_TIMEOUT {
                     all_timeouts = false;
@@ -1377,6 +1578,19 @@ async fn fetch_and_convert_subtitle_upstream(
     } else {
         Err((status, msg))
     }
+}
+
+async fn fetch_and_convert_subtitle_upstream(
+    state: &ProxyState,
+    url: &str,
+    headers: &HashMap<String, String>,
+    fallback_headers: Option<&HashMap<String, String>>,
+    format: &SubtitleFormat,
+) -> Result<String, (StatusCode, String)> {
+    let bytes =
+        fetch_and_convert_subtitle_cached_bytes(state, url, headers, fallback_headers, format)
+            .await?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 pub fn subtitle_to_vtt(raw: &str, format: &SubtitleFormat) -> String {
@@ -1448,6 +1662,7 @@ fn parse_byte_range(range_header: &str, total: usize) -> Option<(usize, usize)> 
 }
 
 async fn handle_subtitle(
+    method: Method,
     State(state): State<ProxyState>,
     Path(id): Path<String>,
     Query(query): Query<TokenQuery>,
@@ -1469,9 +1684,11 @@ async fn handle_subtitle(
         return cors_error_response(StatusCode::NOT_FOUND, "Subtitle not found");
     };
 
-    let vtt = if let Some(inline) = entry.inline_content {
+    let is_head = method == Method::HEAD;
+
+    let vtt_bytes = if let Some(inline) = entry.inline_content {
         match convert_inline_subtitle_vtt(&inline, entry.format) {
-            Ok(v) => v,
+            Ok(v) => Bytes::from(v),
             Err(msg) => return cors_error_response(StatusCode::BAD_GATEWAY, msg),
         }
     } else {
@@ -1481,27 +1698,75 @@ async fn handle_subtitle(
         ) {
             return cors_error_response(status, msg);
         }
-        match fetch_and_convert_subtitle_upstream(
-            &state,
-            &entry.url,
-            &entry.headers,
-            None,
-            &entry.format,
-        )
-        .await
-        {
-            Ok(v) => v,
-            Err((status, msg)) => return cors_error_response(status, msg),
+        let cache_key = build_subtitle_cache_key(&entry.url, &entry.headers, None, &entry.format);
+        let cached = state
+            .subtitle_cache
+            .write()
+            .ok()
+            .and_then(|mut cache| cache.get(&cache_key));
+        if let Some(hit) = cached {
+            hit
+        } else if is_head {
+            let empty_incoming = HeaderMap::new();
+            let req_headers = build_upstream_headers(&entry.headers, &empty_incoming);
+            let head_ok = match tokio::time::timeout(
+                Duration::from_secs(15),
+                state.client.head(&entry.url).headers(req_headers).send(),
+            )
+            .await
+            {
+                Ok(Ok(r)) => r.status().is_success(),
+                _ => false,
+            };
+            if head_ok {
+                return cors_headers(Response::builder().status(StatusCode::OK))
+                    .header(header::CONTENT_TYPE, "text/vtt; charset=utf-8")
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .body(Body::empty())
+                    .unwrap_or_else(|_| {
+                        cors_error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Response build error",
+                        )
+                    });
+            }
+            // Some CDNs reject HEAD (405/403); fall back to GET + cache so HEAD succeeds with exact length.
+            match fetch_and_convert_subtitle_cached_bytes(
+                &state,
+                &entry.url,
+                &entry.headers,
+                None,
+                &entry.format,
+            )
+            .await
+            {
+                Ok(v) => v,
+                Err((status, msg)) => return cors_error_response(status, msg),
+            }
+        } else {
+            match fetch_and_convert_subtitle_cached_bytes(
+                &state,
+                &entry.url,
+                &entry.headers,
+                None,
+                &entry.format,
+            )
+            .await
+            {
+                Ok(v) => v,
+                Err((status, msg)) => return cors_error_response(status, msg),
+            }
         }
     };
 
-    let total = vtt.len();
+    let total = vtt_bytes.len();
     if let Some(range_val) = incoming_headers
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok())
     {
         if let Some((start, end)) = parse_byte_range(range_val, total) {
-            let slice = vtt.as_bytes()[start..=end].to_vec();
+            let slice = vtt_bytes.slice(start..=end);
             let len = slice.len();
             return cors_headers(Response::builder().status(StatusCode::PARTIAL_CONTENT))
                 .header(header::CONTENT_TYPE, "text/vtt; charset=utf-8")
@@ -1512,7 +1777,11 @@ async fn handle_subtitle(
                     format!("bytes {start}-{end}/{total}"),
                 )
                 .header(header::CONTENT_LENGTH, len.to_string())
-                .body(Body::from(slice))
+                .body(if is_head {
+                    Body::empty()
+                } else {
+                    Body::from(slice)
+                })
                 .unwrap_or_else(|_| {
                     cors_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Response build error")
                 });
@@ -1530,10 +1799,51 @@ async fn handle_subtitle(
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, total.to_string())
-        .body(Body::from(vtt))
+        .body(if is_head {
+            Body::empty()
+        } else {
+            Body::from(vtt_bytes)
+        })
         .unwrap_or_else(|_| {
             cors_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Response build error")
         })
+}
+
+fn normalize_stream_inf_bandwidth(line: &str) -> String {
+    if !line.starts_with("#EXT-X-STREAM-INF:") || !line.contains("RESOLUTION=") {
+        return line.to_string();
+    }
+    let needle = "BANDWIDTH=";
+    let mut search_from = 0;
+    while let Some(rel_idx) = line[search_from..].find(needle) {
+        let idx = search_from + rel_idx;
+        let valid_boundary = idx == 0
+            || matches!(
+                line.as_bytes()[idx - 1],
+                b':' | b',' | b' ' | b'\t'
+            );
+        let value_start = idx + needle.len();
+        if valid_boundary {
+            let digits_len = line[value_start..]
+                .bytes()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            if digits_len > 0 {
+                if let Ok(bw) = line[value_start..value_start + digits_len].parse::<u64>() {
+                    if bw > 0 && bw < 20_000 {
+                        let mut out = String::with_capacity(line.len() + 3);
+                        out.push_str(&line[..value_start]);
+                        out.push_str(&(bw * 1000).to_string());
+                        out.push_str(&line[value_start + digits_len..]);
+                        return out;
+                    }
+                }
+            }
+            return line.to_string();
+        }
+        search_from = value_start;
+    }
+    line.to_string()
 }
 
 pub fn rewrite_m3u8_playlist(
@@ -1554,7 +1864,14 @@ pub fn rewrite_m3u8_playlist(
         }
 
         if line.starts_with('#') {
-            let rewritten_tag = rewrite_m3u8_uri_attributes(line, base.as_ref(), proxy_port, ref_id, auth_token);
+            let normalized_tag = normalize_stream_inf_bandwidth(line);
+            let rewritten_tag = rewrite_m3u8_uri_attributes(
+                &normalized_tag,
+                base.as_ref(),
+                proxy_port,
+                ref_id,
+                auth_token,
+            );
             out.push_str(&rewritten_tag);
             out.push('\n');
         } else {
@@ -2941,6 +3258,162 @@ mod tests {
         );
         assert_eq!(metrics.upstream_errors.load(Ordering::Relaxed), 0);
 
+        let _ = server.await;
+    }
+
+    #[test]
+    fn normalizes_bogus_stream_inf_bandwidth_only_when_resolution_present() {
+        let playlist = "\
+#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=5184,RESOLUTION=1920x1080
+1080p/index.m3u8
+#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=2400,BANDWIDTH=2500000,RESOLUTION=1280x720
+720p/index.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=4096
+audio/index.m3u8
+";
+        let rewritten = rewrite_m3u8_playlist(
+            playlist,
+            "https://origin.example.com/master.m3u8",
+            45678,
+            "stream-1",
+            "tok-abc",
+        );
+        assert!(rewritten.contains("#EXT-X-STREAM-INF:BANDWIDTH=5184000,RESOLUTION=1920x1080"));
+        assert!(rewritten.contains("BANDWIDTH=2500000,RESOLUTION=1280x720"));
+        assert!(rewritten.contains("#EXT-X-STREAM-INF:BANDWIDTH=4096"));
+    }
+
+    #[tokio::test]
+    async fn subtitle_cache_avoids_repeated_upstream_fetch_on_range_requests() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_server = Arc::clone(&hits);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                hits_server.fetch_add(1, Ordering::SeqCst);
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf).await;
+                let body = "1\n00:00:01,000 --> 00:00:03,000\nCached sub\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.flush().await;
+            }
+        });
+
+        let proxy = StreamProxyServer::start().await.expect("proxy starts");
+        proxy.set_allow_loopback_upstream(true);
+
+        let sub_url = proxy.register_subtitle(
+            format!("http://{addr}/cached.srt"),
+            HashMap::new(),
+            SubtitleFormat::SRT,
+        );
+        let client = reqwest::Client::new();
+
+        let r1 = client
+            .get(&sub_url)
+            .header(reqwest::header::RANGE, "bytes=0-1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r1.text().await.unwrap(), "WE");
+
+        let r2 = client.get(&sub_url).send().await.unwrap();
+        assert_eq!(r2.status(), StatusCode::OK);
+        assert!(r2.text().await.unwrap().contains("Cached sub"));
+
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "upstream should only be fetched once");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn proxy_skips_hls_sniff_on_206_and_forwards_head_upstream() {
+        use std::sync::Mutex;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let methods = Arc::new(Mutex::new(Vec::<String>::new()));
+        let methods_server = Arc::clone(&methods);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut req_buf = [0u8; 2048];
+                let n = stream.read(&mut req_buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req_buf[..n]);
+                let first_line = req_str.lines().next().unwrap_or("");
+                let method = first_line.split_whitespace().next().unwrap_or("").to_string();
+                methods_server.lock().unwrap().push(method.clone());
+
+                if method == "HEAD" {
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 1024\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                } else {
+                    let body = "#EXTM3U\npartial-bytes";
+                    let resp = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes 0-{}/100\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len() - 1,
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                }
+                let _ = stream.flush().await;
+            }
+        });
+
+        let proxy = StreamProxyServer::start().await.expect("proxy starts");
+        proxy.set_allow_loopback_upstream(true);
+
+        let stream_url = proxy.register_stream(
+            format!("http://{addr}/opaque-file"),
+            HashMap::new(),
+        );
+        let client = reqwest::Client::new();
+
+        let head_resp = client.head(&stream_url).send().await.unwrap();
+        assert_eq!(head_resp.status(), StatusCode::OK);
+        assert_eq!(
+            head_resp
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some("*")
+        );
+
+        let partial_resp = client
+            .get(&stream_url)
+            .header(reqwest::header::RANGE, "bytes=0-20")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(partial_resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            partial_resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("application/octet-stream")
+        );
+        let body = partial_resp.text().await.unwrap();
+        assert_eq!(body, "#EXTM3U\npartial-bytes");
+
+        assert_eq!(*methods.lock().unwrap(), vec!["HEAD", "GET"]);
         let _ = server.await;
     }
 }

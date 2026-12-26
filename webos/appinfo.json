@@ -1,6 +1,6 @@
 {
   "id": "com.atrishub.atrisstream.webos",
-  "version": "0.2.32",
+  "version": "0.2.33",
   "vendor": "AtrisHub",
   "type": "web",
   "main": "index.html",

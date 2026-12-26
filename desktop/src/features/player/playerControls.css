@@ -233,4 +233,5 @@
 .pc-ambient i[data-front=true]::after {opacity:1}
 @media(prefers-reduced-motion:no-preference){
   .pc-ambient i::after {transition:opacity .65s ease}
+  .pc-ambient[data-mode=desktop] i::after {transition:opacity .18s linear}
 }
