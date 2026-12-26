@@ -14,6 +14,8 @@ import com.atrishub.atrisstream.core.model.WatchlistTrackingPolicy
 import com.atrishub.atrisstream.core.sourceengine.SourceManager
 import com.atrishub.atrisstream.ui.navigation.CategoryOrderPolicy
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -53,6 +55,7 @@ class HomeViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private var lastWatchlistRefreshMs: Long = 0L
+    private var deferredWatchlistJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -84,9 +87,17 @@ class HomeViewModel(
                     selectedSourceId = nextSelected
                 )
                 loadHomeForSelected(providers, nextSelected)
+                scheduleDeferredWatchlistRefresh()
             }
         }
-        refreshWatchlistIfStale()
+    }
+
+    private fun scheduleDeferredWatchlistRefresh() {
+        if (lastWatchlistRefreshMs != 0L || deferredWatchlistJob?.isActive == true) return
+        deferredWatchlistJob = viewModelScope.launch {
+            delay(INITIAL_WATCHLIST_REFRESH_DELAY_MS)
+            refreshWatchlistIfStale()
+        }
     }
 
     fun refreshWatchlistIfStale() {
@@ -173,6 +184,7 @@ class HomeViewModel(
     }
 
     companion object {
+        private const val INITIAL_WATCHLIST_REFRESH_DELAY_MS = 5_500L
         private const val WATCHLIST_REFRESH_THROTTLE_MS = 15 * 60 * 1000L
     }
 

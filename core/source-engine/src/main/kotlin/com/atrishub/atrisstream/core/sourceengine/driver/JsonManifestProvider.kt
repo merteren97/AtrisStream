@@ -17,6 +17,8 @@ import com.atrishub.atrisstream.core.model.StreamSource
 import com.atrishub.atrisstream.core.model.SubtitleFormat
 import com.atrishub.atrisstream.core.model.SubtitleTrack
 import com.atrishub.atrisstream.core.network.AtrisNetworkClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.jsoup.Jsoup
@@ -70,7 +72,7 @@ class JsonManifestProvider(
         val homePath = endpoints["home"] ?: "/"
         val url = resolveUrl(homePath)
         val html = fetchText(url, headers)
-        val doc = Jsoup.parse(html, url)
+        val doc = withContext(Dispatchers.Default) { Jsoup.parse(html, url) }
 
         val sectionSelector = selectors["homeSection"]
         if (sectionSelector.isNullOrBlank()) {
@@ -112,7 +114,7 @@ class JsonManifestProvider(
             .replace("{page}", page.toString())
         val url = resolveUrl(path)
         val html = fetchText(url, headers)
-        val doc = Jsoup.parse(html, url)
+        val doc = withContext(Dispatchers.Default) { Jsoup.parse(html, url) }
 
         val cards = parseCards(doc, defaultType = type)
         val nextSel = selectors["nextPage"]
@@ -135,7 +137,7 @@ class JsonManifestProvider(
         val path = template.replace("{page}", page.toString())
         val url = resolveUrl(path)
         val html = fetchText(url, headers)
-        val doc = Jsoup.parse(html, url)
+        val doc = withContext(Dispatchers.Default) { Jsoup.parse(html, url) }
 
         val cards = parseCards(doc, defaultType = type)
         val nextSel = selectors["nextPage"]
@@ -155,7 +157,7 @@ class JsonManifestProvider(
             .replace("{page}", page.toString())
         val url = resolveUrl(path)
         val html = fetchText(url, headers)
-        val doc = Jsoup.parse(html, url)
+        val doc = withContext(Dispatchers.Default) { Jsoup.parse(html, url) }
 
         val cards = parseCards(doc, defaultType = manifest.supportedTypes.firstOrNull() ?: MediaType.MOVIE)
         val nextSel = selectors["nextPage"]
@@ -170,7 +172,7 @@ class JsonManifestProvider(
     override suspend fun getDetails(id: String, type: MediaType): MediaDetails {
         val url = buildDetailsUrl(id)
         val html = fetchText(url, headers)
-        val doc = Jsoup.parse(html, url)
+        val doc = withContext(Dispatchers.Default) { Jsoup.parse(html, url) }
 
         val title = selectors["detailsTitle"]?.let { extractValue(doc, it) } ?: id
         val description = selectors["detailsDescription"]?.let { extractValue(doc, it) }
@@ -214,7 +216,7 @@ class JsonManifestProvider(
             buildDetailsUrl(id)
         }
         val html = fetchText(url, headers)
-        val doc = Jsoup.parse(html, url)
+        val doc = withContext(Dispatchers.Default) { Jsoup.parse(html, url) }
         return parseEpisodes(doc, season)
     }
 
@@ -226,7 +228,7 @@ class JsonManifestProvider(
     ): StreamResult {
         val url = buildDetailsUrl(mediaId)
         val html = fetchText(url, headers)
-        val doc = Jsoup.parse(html, url)
+        val doc = withContext(Dispatchers.Default) { Jsoup.parse(html, url) }
 
         val streams = mutableListOf<StreamSource>()
         val videoSel = selectors["streamVideo"]

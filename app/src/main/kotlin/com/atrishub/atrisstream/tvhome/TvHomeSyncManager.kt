@@ -37,6 +37,7 @@ class TvHomeSyncManager(
 ) {
     private val started = AtomicBoolean(false)
     private var observerJob: Job? = null
+    private var lastSyncedSignature: SyncSignature? = null
 
     fun startObserving() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -56,9 +57,18 @@ class TvHomeSyncManager(
                     includeWatchlist = includeWatchlist
                 )
             }.collectLatest { snapshot ->
-                // Debounce rapid playback progress writes so ContentResolver is not spammed.
-                delay(SYNC_DEBOUNCE_MS)
+                val signature = snapshot.toSignature()
+                val onlyPlaybackPositionChanged = lastSyncedSignature != null && lastSyncedSignature == signature
+                // Avoid waking TvProvider Binder IPC on every 5-second active playback tick:
+                // sync quickly for structural/watchlist/completion changes, or coalesce position-only updates.
+                val debounceMs = if (onlyPlaybackPositionChanged) {
+                    POSITION_ONLY_SYNC_DEBOUNCE_MS
+                } else {
+                    SYNC_DEBOUNCE_MS
+                }
+                delay(debounceMs)
                 syncAll(snapshot)
+                lastSyncedSignature = signature
             }
         }
     }
@@ -336,15 +346,34 @@ class TvHomeSyncManager(
         MediaType.LIVE -> TvContractCompat.PreviewPrograms.TYPE_CHANNEL
     }
 
+    private data class SyncSignature(
+        val continueWatchingKeys: List<String>,
+        val watchlistKeys: List<String>,
+        val watchNextEnabled: Boolean,
+        val includeWatchlist: Boolean
+    )
+
     private data class SyncSnapshot(
         val continueWatching: List<WatchProgress>,
         val watchlist: List<WatchlistItem>,
         val watchNextEnabled: Boolean,
         val includeWatchlist: Boolean
-    )
+    ) {
+        fun toSignature(): SyncSignature = SyncSignature(
+            continueWatchingKeys = continueWatching.map {
+                "${it.sourceId}:${it.mediaId}:${it.seasonNumber}:${it.episodeNumber}:${it.isCompleted}"
+            },
+            watchlistKeys = watchlist.map {
+                "${it.sourceId}:${it.mediaId}:${it.hasNewEpisode}:${it.nextAiringAt}"
+            },
+            watchNextEnabled = watchNextEnabled,
+            includeWatchlist = includeWatchlist
+        )
+    }
 
     companion object {
         private const val SYNC_DEBOUNCE_MS = 1_500L
+        private const val POSITION_ONLY_SYNC_DEBOUNCE_MS = 60_000L
         private const val PROVIDER_ID_PREFIX = "atris:"
         private const val WATCHLIST_CHANNEL_PROVIDER_ID = "atris:channel:watchlist"
     }

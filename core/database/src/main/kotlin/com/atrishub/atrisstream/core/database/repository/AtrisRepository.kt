@@ -47,6 +47,9 @@ class AtrisRepository(
     fun observeAllSources(): Flow<List<InstalledSource>> =
         sourceDao.observeAll().map { entities -> entities.map { it.toModel() } }
 
+    fun observeAllSourcesMetadata(): Flow<List<InstalledSource>> =
+        sourceDao.observeAllMetadata().map { entities -> entities.map { it.toModel() } }
+
     fun observeEnabledSources(): Flow<List<InstalledSource>> =
         sourceDao.observeEnabled().map { entities -> entities.map { it.toModel() } }
 
@@ -124,7 +127,7 @@ class AtrisRepository(
     // --- Source Repositories ---
 
     fun observeSourceRepositories(): Flow<List<SourceRepository>> =
-        sourceRepositoryDao.observeAll().map { entities -> entities.map { it.toModel() } }
+        sourceRepositoryDao.observeAllMetadata().map { entities -> entities.map { it.toModel() } }
 
     fun observeSourceRepositoriesWithCache(): Flow<List<Pair<SourceRepository, String?>>> =
         sourceRepositoryDao.observeAll().map { entities ->

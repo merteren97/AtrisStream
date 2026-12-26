@@ -8,6 +8,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -52,6 +53,7 @@ object AtrisColors {
     internal fun applyAccent(spec: AtrisAccentSpec) {
         val primary = Color(spec.primaryArgb.toInt())
         val secondary = Color(spec.secondaryArgb.toInt())
+        if (AccentCyan == primary && SecondaryIndigo == secondary) return
         AccentCyan = primary
         IceTintBg = primary.copy(alpha = 0.14f)
         IceTintBorder = primary.copy(alpha = 0.42f)
@@ -110,23 +112,26 @@ fun AtrisStreamTheme(
     accentThemeId: String = AtrisAccentThemes.CYAN.id,
     content: @Composable () -> Unit
 ) {
-    val accentSpec = AtrisAccentThemes.resolve(accentThemeId)
-    AtrisColors.applyAccent(accentSpec)
+    val accentSpec = remember(accentThemeId) {
+        AtrisAccentThemes.resolve(accentThemeId).also { AtrisColors.applyAccent(it) }
+    }
 
-    val colorScheme = darkColorScheme(
-        primary = Color(accentSpec.primaryArgb.toInt()),
-        onPrimary = AtrisColors.PrimaryCtaInk,
-        secondary = Color(accentSpec.secondaryArgb.toInt()),
-        onSecondary = AtrisColors.PrimaryCtaInk,
-        background = AtrisColors.Background,
-        onBackground = AtrisColors.TextPrimary,
-        surface = AtrisColors.Surface,
-        onSurface = AtrisColors.TextPrimary,
-        surfaceVariant = AtrisColors.ElevatedCard,
-        onSurfaceVariant = AtrisColors.TextSecondary,
-        error = AtrisColors.Error,
-        onError = AtrisColors.TextPrimary
-    )
+    val colorScheme = remember(accentSpec) {
+        darkColorScheme(
+            primary = Color(accentSpec.primaryArgb.toInt()),
+            onPrimary = AtrisColors.PrimaryCtaInk,
+            secondary = Color(accentSpec.secondaryArgb.toInt()),
+            onSecondary = AtrisColors.PrimaryCtaInk,
+            background = AtrisColors.Background,
+            onBackground = AtrisColors.TextPrimary,
+            surface = AtrisColors.Surface,
+            onSurface = AtrisColors.TextPrimary,
+            surfaceVariant = AtrisColors.ElevatedCard,
+            onSurfaceVariant = AtrisColors.TextSecondary,
+            error = AtrisColors.Error,
+            onError = AtrisColors.TextPrimary
+        )
+    }
 
     CompositionLocalProvider(LocalAtrisAccent provides accentSpec) {
         MaterialTheme(

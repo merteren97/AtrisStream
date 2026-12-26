@@ -20,6 +20,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.ResponseBody.Companion.toResponseBody
 import java.io.IOException
+import java.util.WeakHashMap
 
 /**
  * Helper functions for building Media3 [MediaItem]s, [MediaSource.Factory] instances,
@@ -84,6 +85,19 @@ object PlayerMediaBuilder {
         }
     }
 
+    private val playbackClientCache = WeakHashMap<OkHttpClient, OkHttpClient>()
+
+    internal fun getOrCreatePlaybackClient(okHttpClient: OkHttpClient): OkHttpClient {
+        synchronized(playbackClientCache) {
+            playbackClientCache[okHttpClient]?.let { return it }
+            val created = okHttpClient.newBuilder()
+                .addInterceptor(PlaylistTransformInterceptor())
+                .build()
+            playbackClientCache[okHttpClient] = created
+            return created
+        }
+    }
+
     /**
      * Builds an [OkHttpDataSource.Factory] configured with [headers] wrapped in a
      * [DefaultMediaSourceFactory] supporting HLS, DASH, disguised `#EXTM3U` sniffing,
@@ -94,9 +108,7 @@ object PlayerMediaBuilder {
         okHttpClient: OkHttpClient,
         headers: Map<String, String>
     ): MediaSource.Factory {
-        val playbackClient = okHttpClient.newBuilder()
-            .addInterceptor(PlaylistTransformInterceptor())
-            .build()
+        val playbackClient = getOrCreatePlaybackClient(okHttpClient)
 
         val dataSourceFactory = OkHttpDataSource.Factory(playbackClient as Call.Factory).apply {
             if (headers.isNotEmpty()) {
@@ -348,6 +360,7 @@ object PlayerMediaBuilder {
     }
 
     private const val HEADER_PLAYLIST_XOR_KEY = "X-Atris-Playlist-Xor-Key"
+    private const val PEEK_HEADER_BYTES = 128L
     private const val MAX_SNIFF_PLAYLIST_BYTES = 2 * 1024 * 1024L
 
     private val EXCLUDED_SNIFF_EXTENSIONS = listOf(
@@ -384,6 +397,11 @@ object PlayerMediaBuilder {
             val body = response.body ?: return response
             val contentLength = body.contentLength()
             if (contentLength > MAX_SNIFF_PLAYLIST_BYTES) return response
+
+            val headBytes = response.peekBody(PEEK_HEADER_BYTES).bytes()
+            if (!startsWithExtM3u(headBytes)) {
+                return response
+            }
 
             val rawBytes = response.peekBody(MAX_SNIFF_PLAYLIST_BYTES).bytes()
             if (!startsWithExtM3u(rawBytes)) {

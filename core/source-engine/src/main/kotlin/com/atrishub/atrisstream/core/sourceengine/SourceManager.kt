@@ -37,15 +37,18 @@ import com.atrishub.atrisstream.core.sourceengine.schedule.ConservativeAnimeMatc
 import com.atrishub.atrisstream.core.sourceengine.subtitles.ExternalSubtitleSearch
 import com.atrishub.atrisstream.core.sourceengine.schedule.TitleMatcher
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -66,7 +69,8 @@ data class SourceHealthResult(
 class SourceManager(
     private val networkClient: AtrisNetworkClient,
     private val repository: AtrisRepository,
-    private val preferencesRepository: UserPreferencesRepository? = null
+    private val preferencesRepository: UserPreferencesRepository? = null,
+    private val isLowRamDevice: Boolean = false
 ) {
     private data class CachedProvider(
         val configKey: String,
@@ -75,11 +79,17 @@ class SourceManager(
         @Volatile var lastUsedAtMs: Long = System.currentTimeMillis()
     )
 
+    private val cacheLock = Any()
     private val providerCache = ConcurrentHashMap<String, CachedProvider>()
     private val scheduleService = AnimeScheduleService(networkClient, repository)
+    internal val maxCachedJsProviders: Int = if (isLowRamDevice) 3 else 6
 
     suspend fun initialize() {
-        repository.migrateLegacyBuiltInSources(LEGACY_BUILTIN_ID_MAP)
+        val prefs = preferencesRepository
+        if (prefs == null || !prefs.legacyBuiltInsMigrated.first()) {
+            repository.migrateLegacyBuiltInSources(LEGACY_BUILTIN_ID_MAP)
+            prefs?.setLegacyBuiltInsMigrated(true)
+        }
         migrateLegacyPrimaryPreferences()
         seedDefaultRepositoryIfNeeded()
     }
@@ -120,42 +130,44 @@ class SourceManager(
         prefs.setDefaultRepoSeeded(true)
     }
 
-    fun observeSources(): Flow<List<InstalledSource>> = repository.observeAllSources()
+    fun observeSources(): Flow<List<InstalledSource>> =
+        repository.observeAllSourcesMetadata().flowOn(Dispatchers.Default)
 
     fun observeSourceRepositories(): Flow<List<SourceRepositoryView>> =
         combine(
             repository.observeSourceRepositoriesWithCache(),
-            repository.observeAllSources()
+            repository.observeAllSourcesMetadata()
         ) { repos, sources ->
             val installedMap = sources.associateBy { it.id }
             repos.map { (repo, cachedJson) ->
                 buildRepositoryView(repo, cachedJson, installedMap)
             }
-        }
+        }.flowOn(Dispatchers.Default)
 
     fun observeEnabledProviders(): Flow<List<MediaProvider>> =
         repository.observeEnabledSources().map { sources ->
             sources.mapNotNull { buildProvider(it) }
+        }.flowOn(Dispatchers.Default)
+
+    suspend fun getProvider(sourceId: String): MediaProvider? = withContext(Dispatchers.IO) {
+        val source = repository.getSourceById(sourceId) ?: return@withContext null
+        buildProvider(source)
+    }
+
+    suspend fun getBrowsePresets(sourceId: String, type: MediaType): List<BrowsePreset> =
+        withContext(Dispatchers.Default) {
+            val provider = getProvider(sourceId) ?: return@withContext emptyList()
+            runCatching { provider.getBrowsePresets(type) }.getOrDefault(emptyList())
         }
-
-    suspend fun getProvider(sourceId: String): MediaProvider? {
-        val source = repository.getSourceById(sourceId) ?: return null
-        return buildProvider(source)
-    }
-
-    suspend fun getBrowsePresets(sourceId: String, type: MediaType): List<BrowsePreset> {
-        val provider = getProvider(sourceId) ?: return emptyList()
-        return runCatching { provider.getBrowsePresets(type) }.getOrDefault(emptyList())
-    }
 
     suspend fun browseFiltered(
         sourceId: String,
         type: MediaType,
         page: Int = 1,
         filter: BrowseFilter? = null
-    ): PagedResult<MediaCard> {
-        val provider = getProvider(sourceId) ?: return PagedResult(emptyList(), page, false)
-        return provider.browseFiltered(type, page, filter)
+    ): PagedResult<MediaCard> = withContext(Dispatchers.IO) {
+        val provider = getProvider(sourceId) ?: return@withContext PagedResult(emptyList(), page, false)
+        provider.browseFiltered(type, page, filter)
     }
 
     suspend fun searchSourceSwitchCandidates(
@@ -998,25 +1010,42 @@ class SourceManager(
     }
 
     fun trimMemory() {
-        val iterator = providerCache.entries.iterator()
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            val provider = entry.value.provider
-            if (provider is MovyProvider) {
-                provider.trimMemory()
-            } else if (provider is Closeable) {
-                runCatching { provider.close() }
-                iterator.remove()
+        val toClose = mutableListOf<Closeable>()
+        synchronized(cacheLock) {
+            val iterator = providerCache.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                val provider = entry.value.provider
+                if (provider is MovyProvider) {
+                    provider.trimMemory()
+                } else if (provider is JsPluginProvider) {
+                    if (!provider.hasActiveEvaluations()) {
+                        toClose += provider
+                        iterator.remove()
+                    }
+                } else if (provider is Closeable) {
+                    toClose += provider
+                    iterator.remove()
+                }
             }
+        }
+        for (closeable in toClose) {
+            runCatching { closeable.close() }
         }
     }
 
     fun close() {
-        val iterator = providerCache.entries.iterator()
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            runCatching { (entry.value.provider as? Closeable)?.close() }
-            iterator.remove()
+        val toClose = mutableListOf<Closeable>()
+        synchronized(cacheLock) {
+            val iterator = providerCache.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                (entry.value.provider as? Closeable)?.let { toClose += it }
+                iterator.remove()
+            }
+        }
+        for (closeable in toClose) {
+            runCatching { closeable.close() }
         }
     }
 
@@ -1052,64 +1081,85 @@ class SourceManager(
         }
     }
 
-    private fun buildProvider(source: InstalledSource): MediaProvider? {
-        val key = "${source.driverType}:${source.version}:${source.rawConfig.orEmpty()}"
-        providerCache[source.id]?.let { cached ->
-            if (cached.configKey == key) {
-                cached.lastUsedAtMs = System.currentTimeMillis()
-                return cached.provider
-            }
-            (cached.provider as? Closeable)?.close()
-        }
-
+    internal fun buildProvider(source: InstalledSource): MediaProvider? {
+        val key = computeProviderConfigKey(source.driverType, source.version, source.rawConfig)
         val isJs = source.driverType == SourceDriverType.JS_PLUGIN
-        val created: MediaProvider? = when (source.driverType) {
-            SourceDriverType.BUILTIN -> createBuiltInProvider(source.id)
-            SourceDriverType.JSON_MANIFEST -> {
-                val raw = source.rawConfig ?: return null
-                runCatching {
-                    JsonManifestProvider(JsonManifestProvider.parseConfig(raw), networkClient)
-                }.getOrNull()
+        val toClose = mutableListOf<Closeable>()
+
+        val result = synchronized(cacheLock) {
+            val existing = providerCache[source.id]
+            if (existing != null) {
+                if (existing.configKey == key) {
+                    existing.lastUsedAtMs = System.currentTimeMillis()
+                    return@synchronized existing.provider
+                }
+                providerCache.remove(source.id)
+                (existing.provider as? Closeable)?.let { toClose += it }
             }
-            SourceDriverType.JS_PLUGIN -> {
-                val raw = source.rawConfig ?: return null
-                val manifest = ProviderManifest(
-                    id = source.id,
-                    name = source.name,
-                    version = source.version,
-                    baseUrl = source.baseUrl,
-                    supportedTypes = source.supportedTypes,
-                    languages = source.languages
+
+            val created: MediaProvider? = when (source.driverType) {
+                SourceDriverType.BUILTIN -> createBuiltInProvider(source.id)
+                SourceDriverType.JSON_MANIFEST -> {
+                    val raw = source.rawConfig ?: return@synchronized null
+                    runCatching {
+                        JsonManifestProvider(JsonManifestProvider.parseConfig(raw), networkClient)
+                    }.getOrNull()
+                }
+                SourceDriverType.JS_PLUGIN -> {
+                    val raw = source.rawConfig ?: return@synchronized null
+                    val manifest = ProviderManifest(
+                        id = source.id,
+                        name = source.name,
+                        version = source.version,
+                        baseUrl = source.baseUrl,
+                        supportedTypes = source.supportedTypes,
+                        languages = source.languages
+                    )
+                    JsPluginProvider(manifest = manifest, script = raw, networkClient = networkClient)
+                }
+            }
+
+            if (created != null) {
+                providerCache[source.id] = CachedProvider(
+                    configKey = key,
+                    provider = created,
+                    isJsPlugin = isJs,
+                    lastUsedAtMs = System.currentTimeMillis()
                 )
-                JsPluginProvider(manifest = manifest, script = raw, networkClient = networkClient)
+                if (isJs) {
+                    toClose += collectExcessJsProvidersLocked(keepId = source.id)
+                }
             }
+            created
         }
 
-        if (created != null) {
-            providerCache[source.id] = CachedProvider(
-                configKey = key,
-                provider = created,
-                isJsPlugin = isJs,
-                lastUsedAtMs = System.currentTimeMillis()
-            )
-            if (isJs) {
-                evictExcessJsProviders(keepId = source.id)
-            }
+        for (closeable in toClose) {
+            runCatching { closeable.close() }
         }
-        return created
+        return result
     }
 
-    private fun evictExcessJsProviders(keepId: String) {
+    internal fun cachedProviderCount(): Int = synchronized(cacheLock) { providerCache.size }
+
+    internal fun cachedConfigKey(sourceId: String): String? = synchronized(cacheLock) {
+        providerCache[sourceId]?.configKey
+    }
+
+    private fun collectExcessJsProvidersLocked(keepId: String): List<Closeable> {
         val jsEntries = providerCache.entries
             .filter { it.value.isJsPlugin && it.key != keepId }
             .sortedBy { it.value.lastUsedAtMs }
-        val excessCount = (jsEntries.size + 1) - MAX_CACHED_JS_PROVIDERS
-        if (excessCount <= 0) return
+        val excessCount = (jsEntries.size + 1) - maxCachedJsProviders
+        if (excessCount <= 0) return emptyList()
+        val evicted = mutableListOf<Closeable>()
         for (entry in jsEntries.take(excessCount)) {
+            val jsProvider = entry.value.provider as? JsPluginProvider
+            if (jsProvider != null && jsProvider.hasActiveEvaluations()) continue
             if (providerCache.remove(entry.key, entry.value)) {
-                runCatching { (entry.value.provider as? Closeable)?.close() }
+                (entry.value.provider as? Closeable)?.let { evicted += it }
             }
         }
+        return evicted
     }
 
     private fun createBuiltInProvider(sourceId: String): MediaProvider? = when (sourceId) {
@@ -1165,7 +1215,22 @@ class SourceManager(
         const val PENDING_SCHEDULE_SOURCE_ID = "schedule_pending"
         const val MAX_REPO_INDEX_BYTES = 2 * 1024 * 1024
         const val MAX_PLUGIN_BYTES = 512 * 1024
-        private const val MAX_CACHED_JS_PROVIDERS = 12
+
+        internal fun computeProviderConfigKey(
+            driverType: SourceDriverType,
+            version: String,
+            rawConfig: String?
+        ): String {
+            val raw = rawConfig.orEmpty()
+            val configHash = if (raw.isEmpty()) {
+                "empty"
+            } else {
+                val digest = MessageDigest.getInstance("SHA-256")
+                    .digest(raw.toByteArray(Charsets.UTF_8))
+                digest.joinToString("") { "%02x".format(it) }
+            }
+            return "$driverType:$version:${raw.length}:$configHash"
+        }
 
         private val json = Json {
             ignoreUnknownKeys = true

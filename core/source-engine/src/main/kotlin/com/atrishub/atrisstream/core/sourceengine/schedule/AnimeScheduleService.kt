@@ -7,6 +7,8 @@ import com.atrishub.atrisstream.core.model.AnimeSeason
 import com.atrishub.atrisstream.core.model.ExternalIds
 import com.atrishub.atrisstream.core.model.WatchlistItem
 import com.atrishub.atrisstream.core.network.AtrisNetworkClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -400,7 +402,7 @@ class AnimeScheduleService(
     internal suspend fun fetchLiveChartSeasonal(season: AnimeSeason, year: Int): List<AnimeScheduleItem> {
         val slug = "${season.name.lowercase(Locale.ROOT)}-$year"
         val html = networkClient.getText("$LIVECHART_URL/$slug/tv", LIVECHART_HEADERS)
-        return parseLiveChartSeasonalHtml(html, season, year)
+        return withContext(Dispatchers.Default) { parseLiveChartSeasonalHtml(html, season, year) }
     }
 
     internal fun parseLiveChartSeasonalHtml(
@@ -477,7 +479,7 @@ class AnimeScheduleService(
 
     internal suspend fun fetchLiveChartWeekly(): List<AnimeScheduleItem> {
         val html = networkClient.getText("$LIVECHART_URL/schedule", LIVECHART_HEADERS)
-        return parseLiveChartWeeklyHtml(html)
+        return withContext(Dispatchers.Default) { parseLiveChartWeeklyHtml(html) }
     }
 
     internal fun parseLiveChartWeeklyHtml(html: String): List<AnimeScheduleItem> {

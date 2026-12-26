@@ -30,7 +30,7 @@ import com.atrishub.atrisstream.core.database.entity.WatchlistEntity
         MediaSourceLinkEntity::class,
         AnimeScheduleCacheEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AtrisDatabase : RoomDatabase() {
@@ -176,6 +176,23 @@ abstract class AtrisDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_watch_progress_sourceId_mediaId_updatedAt ON watch_progress(sourceId, mediaId, updatedAt)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_watch_progress_canonicalId ON watch_progress(canonicalId)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_watchlist_canonicalId ON watchlist(canonicalId)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_watchlist_addedAt ON watchlist(addedAt)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AtrisDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -183,7 +200,7 @@ abstract class AtrisDatabase : RoomDatabase() {
                     AtrisDatabase::class.java,
                     "atris_stream.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { instance = it }
             }

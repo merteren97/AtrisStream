@@ -21,6 +21,8 @@ import com.atrishub.atrisstream.core.sourceengine.flixcloud.SvelteKitDevalueDeco
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -164,22 +166,25 @@ class ReAnimeProvider(
         val flixBody = networkClient.getText(flixUrl, SITE_HEADERS)
         val servers = extractFlixServers(flixBody)
         if (servers.isNotEmpty()) {
+            val semaphore = Semaphore(3)
             val results = servers.map { srv ->
                 async {
-                    runCatching {
-                        val extracted = flixCloudExtractor.extract(
-                            embedUrl = srv.dataLink,
-                            serverName = "ReAnime • ${srv.serverName} (${srv.dataType})",
-                            referer = "$SITE_URL/watch/$mediaId?ep=$epNum"
-                        )
-                        val taggedStreams = extracted.streams.map { s ->
-                            s.copy(
+                    semaphore.withPermit {
+                        runCatching {
+                            val extracted = flixCloudExtractor.extract(
+                                embedUrl = srv.dataLink,
                                 serverName = "ReAnime • ${srv.serverName} (${srv.dataType})",
-                                audioLang = srv.dataType
+                                referer = "$SITE_URL/watch/$mediaId?ep=$epNum"
                             )
-                        }
-                        taggedStreams to extracted.subtitles
-                    }.getOrNull()
+                            val taggedStreams = extracted.streams.map { s ->
+                                s.copy(
+                                    serverName = "ReAnime • ${srv.serverName} (${srv.dataType})",
+                                    audioLang = srv.dataType
+                                )
+                            }
+                            taggedStreams to extracted.subtitles
+                        }.getOrNull()
+                    }
                 }
             }.awaitAll().filterNotNull()
 

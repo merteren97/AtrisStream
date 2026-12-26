@@ -17,7 +17,6 @@ import com.atrishub.atrisstream.core.sourceengine.SourceManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -42,7 +41,7 @@ class PlayerViewModel(
     private val sourceManager: SourceManager,
     private val repository: AtrisRepository,
     private val preferencesRepository: UserPreferencesRepository,
-    private val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val appScope: CoroutineScope
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(PlayerUiState(launchArgs = initialArgs))
@@ -265,7 +264,7 @@ class PlayerViewModel(
         private val sourceManager: SourceManager,
         private val repository: AtrisRepository,
         private val preferencesRepository: UserPreferencesRepository,
-        private val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val appScope: CoroutineScope
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =

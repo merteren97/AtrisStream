@@ -90,6 +90,10 @@ class UserPreferencesRepository(
         prefs[KEY_DEFAULT_REPO_SEEDED] ?: false
     }
 
+    val legacyBuiltInsMigrated: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_LEGACY_BUILTINS_MIGRATED] ?: false
+    }
+
     val tvHomeWatchNextEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_TV_HOME_WATCH_NEXT_ENABLED] ?: DEFAULT_TV_HOME_WATCH_NEXT_ENABLED
     }
@@ -213,6 +217,12 @@ class UserPreferencesRepository(
         }
     }
 
+    suspend fun setLegacyBuiltInsMigrated(migrated: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_LEGACY_BUILTINS_MIGRATED] = migrated
+        }
+    }
+
     suspend fun setTvHomeWatchNextEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[KEY_TV_HOME_WATCH_NEXT_ENABLED] = enabled
@@ -282,6 +292,7 @@ class UserPreferencesRepository(
         val KEY_DEFAULT_CATEGORY = stringPreferencesKey("default_category")
         val KEY_HAS_SEEN_CATEGORY_ORDER_HINT = booleanPreferencesKey("has_seen_category_order_hint")
         val KEY_DEFAULT_REPO_SEEDED = booleanPreferencesKey("default_repo_seeded")
+        val KEY_LEGACY_BUILTINS_MIGRATED = booleanPreferencesKey("legacy_builtins_migrated")
         val KEY_TV_HOME_WATCH_NEXT_ENABLED = booleanPreferencesKey("tv_home_watch_next_enabled")
         val KEY_TV_HOME_INCLUDE_WATCHLIST = booleanPreferencesKey("tv_home_include_watchlist")
         val KEY_PLAYER_LAYOUT = stringPreferencesKey("player_layout")

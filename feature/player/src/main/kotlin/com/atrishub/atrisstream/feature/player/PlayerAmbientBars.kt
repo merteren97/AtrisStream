@@ -1,6 +1,7 @@
 package com.atrishub.atrisstream.feature.player
 
-import android.graphics.BitmapFactory
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -14,10 +15,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import coil.size.Precision
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
@@ -83,10 +88,11 @@ fun PlayerAmbientBars(
         mutableStateOf(fallback)
     }
 
+    val context = LocalContext.current
     LaunchedEffect(artworkUrl, accentColor) {
         if (artworkUrl.isNullOrBlank()) return@LaunchedEffect
         val sampled = withContext(Dispatchers.IO) {
-            sampleArtworkPalette(okHttpClient, artworkUrl)
+            sampleArtworkPalette(context, artworkUrl)
         }
         if (sampled != null) {
             palette = sampled
@@ -152,69 +158,56 @@ private data class AmbientPalette(
     val end: Color
 )
 
-private fun sampleArtworkPalette(okHttpClient: OkHttpClient, url: String): AmbientPalette? {
+private suspend fun sampleArtworkPalette(
+    context: android.content.Context,
+    url: String
+): AmbientPalette? {
     return runCatching {
-        val request = Request.Builder().url(url).get().build()
-        okHttpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return@use null
-            val bytes = response.body?.bytes() ?: return@use null
-            if (bytes.isEmpty() || bytes.size > 2 * 1024 * 1024) return@use null
+        val request = ImageRequest.Builder(context)
+            .data(url)
+            .size(32, 32)
+            .precision(Precision.INEXACT)
+            .bitmapConfig(Bitmap.Config.RGB_565)
+            .allowHardware(false)
+            .build()
+        val result = context.imageLoader.execute(request)
+        val bitmap = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+            ?: return@runCatching null
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return@runCatching null
 
-            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
-            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return@use null
+        var leftR = 0L; var leftG = 0L; var leftB = 0L; var leftCount = 0
+        var rightR = 0L; var rightG = 0L; var rightB = 0L; var rightCount = 0
+        val midX = (w / 2).coerceAtLeast(1)
 
-            var sampleSize = 1
-            while (boundsOpts.outWidth / sampleSize > 32 || boundsOpts.outHeight / sampleSize > 32) {
-                sampleSize *= 2
-            }
-
-            val decodeOpts = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
-            }
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
-                ?: return@use null
-            try {
-                val w = bitmap.width
-                val h = bitmap.height
-                if (w <= 0 || h <= 0) return@use null
-
-                var leftR = 0L; var leftG = 0L; var leftB = 0L; var leftCount = 0
-                var rightR = 0L; var rightG = 0L; var rightB = 0L; var rightCount = 0
-                val midX = (w / 2).coerceAtLeast(1)
-
-                for (y in 0 until h) {
-                    for (x in 0 until w) {
-                        val px = bitmap.getPixel(x, y)
-                        val r = (px shr 16) and 0xFF
-                        val g = (px shr 8) and 0xFF
-                        val b = px and 0xFF
-                        if (x < midX) {
-                            leftR += r; leftG += g; leftB += b; leftCount++
-                        } else {
-                            rightR += r; rightG += g; rightB += b; rightCount++
-                        }
-                    }
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val px = bitmap.getPixel(x, y)
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                if (x < midX) {
+                    leftR += r; leftG += g; leftB += b; leftCount++
+                } else {
+                    rightR += r; rightG += g; rightB += b; rightCount++
                 }
-                if (leftCount == 0 || rightCount == 0) return@use null
-
-                val startColor = Color(
-                    red = (leftR.toFloat() / leftCount).roundToInt().coerceIn(0, 255),
-                    green = (leftG.toFloat() / leftCount).roundToInt().coerceIn(0, 255),
-                    blue = (leftB.toFloat() / leftCount).roundToInt().coerceIn(0, 255),
-                    alpha = 88
-                )
-                val endColor = Color(
-                    red = (rightR.toFloat() / rightCount).roundToInt().coerceIn(0, 255),
-                    green = (rightG.toFloat() / rightCount).roundToInt().coerceIn(0, 255),
-                    blue = (rightB.toFloat() / rightCount).roundToInt().coerceIn(0, 255),
-                    alpha = 88
-                )
-                AmbientPalette(start = startColor, end = endColor)
-            } finally {
-                bitmap.recycle()
             }
         }
+        if (leftCount == 0 || rightCount == 0) return@runCatching null
+
+        val startColor = Color(
+            red = (leftR.toFloat() / leftCount).roundToInt().coerceIn(0, 255),
+            green = (leftG.toFloat() / leftCount).roundToInt().coerceIn(0, 255),
+            blue = (leftB.toFloat() / leftCount).roundToInt().coerceIn(0, 255),
+            alpha = 88
+        )
+        val endColor = Color(
+            red = (rightR.toFloat() / rightCount).roundToInt().coerceIn(0, 255),
+            green = (rightG.toFloat() / rightCount).roundToInt().coerceIn(0, 255),
+            blue = (rightB.toFloat() / rightCount).roundToInt().coerceIn(0, 255),
+            alpha = 88
+        )
+        AmbientPalette(start = startColor, end = endColor)
     }.getOrNull()
 }

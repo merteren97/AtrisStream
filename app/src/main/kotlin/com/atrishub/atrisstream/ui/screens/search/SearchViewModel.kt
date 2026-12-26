@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 data class SearchResultGroup(
     val sourceId: String,
@@ -31,12 +33,14 @@ data class SearchUiState(
 )
 
 class SearchViewModel(
-    private val sourceManager: SourceManager
+    private val sourceManager: SourceManager,
+    private val isLowRamDevice: Boolean = false
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SearchUiState())
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
 
+    private val searchSemaphore = Semaphore(if (isLowRamDevice) 2 else 3)
     private var searchJob: Job? = null
 
     fun onQueryChanged(newQuery: String) {
@@ -61,15 +65,17 @@ class SearchViewModel(
                 coroutineScope {
                     providers.map { provider ->
                         async {
-                            val result = runCatching { provider.search(activeQuery, page = 1) }
-                                .onFailure { if (it is CancellationException) throw it }
-                                .getOrNull()
-                            SearchResultGroup(
-                                sourceId = provider.manifest.id,
-                                sourceName = provider.manifest.name,
-                                items = result?.items.orEmpty()
-                                    .distinctBy { "${it.sourceId}_${it.type.name}_${it.id}" }
-                            )
+                            searchSemaphore.withPermit {
+                                val result = runCatching { provider.search(activeQuery, page = 1) }
+                                    .onFailure { if (it is CancellationException) throw it }
+                                    .getOrNull()
+                                SearchResultGroup(
+                                    sourceId = provider.manifest.id,
+                                    sourceName = provider.manifest.name,
+                                    items = result?.items.orEmpty()
+                                        .distinctBy { "${it.sourceId}_${it.type.name}_${it.id}" }
+                                )
+                            }
                         }
                     }.awaitAll()
                 }.filter { it.items.isNotEmpty() }
@@ -89,9 +95,12 @@ class SearchViewModel(
         }
     }
 
-    class Factory(private val sourceManager: SourceManager) : ViewModelProvider.Factory {
+    class Factory(
+        private val sourceManager: SourceManager,
+        private val isLowRamDevice: Boolean = false
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            SearchViewModel(sourceManager) as T
+            SearchViewModel(sourceManager, isLowRamDevice) as T
     }
 }

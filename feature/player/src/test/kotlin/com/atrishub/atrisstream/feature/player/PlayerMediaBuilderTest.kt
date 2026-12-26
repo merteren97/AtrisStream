@@ -9,6 +9,7 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.buffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -144,5 +145,68 @@ class PlayerMediaBuilderTest {
         val keyResp = client.newCall(Request.Builder().url("https://cdn.example.com/aes.key").build()).execute()
         assertEquals("application/octet-stream", keyResp.header("Content-Type"))
         assertArrayEquals(keyBytes, keyResp.body?.bytes())
+    }
+
+    @Test
+    fun `PlaylistTransformInterceptor skips buffering 2MB body for binary non-playlist payloads`() {
+        val payloadSize = 512 * 1024
+        var bytesRead = 0L
+
+        val countingBody = object : okhttp3.ResponseBody() {
+            override fun contentType() = "application/octet-stream".toMediaType()
+            override fun contentLength() = payloadSize.toLong()
+            override fun source(): okio.BufferedSource {
+                val source = object : okio.Source {
+                    private var pos = 0L
+                    override fun read(sink: okio.Buffer, byteCount: Long): Long {
+                        val remaining = payloadSize - pos
+                        if (remaining <= 0L) return -1L
+                        val toRead = minOf(byteCount, remaining).toInt()
+                        val chunk = ByteArray(toRead) { idx ->
+                            when (idx % 4) {
+                                0 -> 0x47.toByte()
+                                1 -> 0x00.toByte()
+                                2 -> 0xFF.toByte()
+                                else -> 0x10.toByte()
+                            }
+                        }
+                        sink.write(chunk)
+                        pos += toRead
+                        bytesRead += toRead
+                        return toRead.toLong()
+                    }
+                    override fun timeout() = okio.Timeout.NONE
+                    override fun close() {}
+                }
+                return source.buffer()
+            }
+        }
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(PlayerMediaBuilder.PlaylistTransformInterceptor())
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("Content-Type", "application/octet-stream")
+                    .body(countingBody)
+                    .build()
+            }
+            .build()
+
+        val resp = client.newCall(Request.Builder().url("https://cdn.example.com/chunk").build()).execute()
+        assertEquals(200, resp.code)
+        assertTrue("Expected <= 16KB read, got $bytesRead", bytesRead <= 16_384L)
+        resp.close()
+    }
+
+    @Test
+    fun `getOrCreatePlaybackClient reuses cached client per base OkHttpClient`() {
+        val base = OkHttpClient()
+        val first = PlayerMediaBuilder.getOrCreatePlaybackClient(base)
+        val second = PlayerMediaBuilder.getOrCreatePlaybackClient(base)
+        assertTrue("Expected same cached playback client instance", first === second)
     }
 }

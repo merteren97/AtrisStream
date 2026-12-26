@@ -57,6 +57,11 @@ internal class PlaylistXorDecryptInterceptor : Interceptor {
             return response
         }
 
+        val headBytes = response.peekBody(PEEK_HEADER_BYTES).bytes()
+        if (!looksLikePlaylistOrBase64(headBytes)) {
+            return response
+        }
+
         val rawBody = response.peekBody(MAX_DECRYPT_PLAYLIST_BYTES).string()
         val decrypted = maybeDecryptHlsPlaylist(rawBody, xorKeyB64)
         if (!decrypted.trimStart().startsWith("#EXTM3U")) {
@@ -75,7 +80,27 @@ internal class PlaylistXorDecryptInterceptor : Interceptor {
     companion object {
         const val XOR_KEY_HEADER = "X-Atris-Playlist-Xor-Key"
         private const val INTERNAL_HEADER_PREFIX = "x-atris-"
+        private const val PEEK_HEADER_BYTES = 128L
         private const val MAX_DECRYPT_PLAYLIST_BYTES = 2 * 1024 * 1024L
+
+        internal fun looksLikePlaylistOrBase64(head: ByteArray): Boolean {
+            if (head.isEmpty()) return false
+            val prefix = String(head, StandardCharsets.US_ASCII)
+            if (prefix.trimStart().startsWith("#EXTM3U")) return true
+            var nonWhitespace = 0
+            for (b in head) {
+                val c = b.toInt() and 0xFF
+                val isWhitespace = c == ' '.code || c == '\t'.code || c == '\r'.code || c == '\n'.code
+                if (isWhitespace) continue
+                val isBase64Char = (c in 'A'.code..'Z'.code) ||
+                    (c in 'a'.code..'z'.code) ||
+                    (c in '0'.code..'9'.code) ||
+                    c == '+'.code || c == '/'.code || c == '-'.code || c == '_'.code || c == '='.code
+                if (!isBase64Char) return false
+                nonWhitespace++
+            }
+            return nonWhitespace >= 4
+        }
 
         private val EXCLUDED_EXTENSIONS = listOf(
             ".ts", ".m4s", ".mp4", ".aac",

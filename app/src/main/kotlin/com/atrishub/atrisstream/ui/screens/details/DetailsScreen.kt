@@ -88,6 +88,7 @@ private data class MainCtaTarget(
 @Composable
 fun DetailsScreen(
     viewModel: DetailsViewModel,
+    isLowRamDevice: Boolean = false,
     onPlay: (PlayerLaunchArgs) -> Unit,
     onBack: () -> Unit
 ) {
@@ -136,6 +137,7 @@ fun DetailsScreen(
                     details = details,
                     state = state,
                     isSaved = isSaved,
+                    isLowRamDevice = isLowRamDevice,
                     mainCta = mainCta,
                     onToggleWatchlist = { viewModel.toggleWatchlist() },
                     onOpenSourceSwitcher = { viewModel.openSourceSwitcher() },
@@ -277,6 +279,7 @@ private fun DetailsContent(
     details: MediaDetails,
     state: DetailsUiState,
     isSaved: Boolean,
+    isLowRamDevice: Boolean = false,
     mainCta: MainCtaTarget,
     onToggleWatchlist: () -> Unit,
     onOpenSourceSwitcher: () -> Unit,
@@ -298,10 +301,12 @@ private fun DetailsContent(
         // Full-bleed backdrop
         val backdrop = details.backdropUrl ?: details.posterUrl
         if (!backdrop.isNullOrBlank()) {
-            val backdropRequest = remember(backdrop) {
+            val targetW = if (isLowRamDevice) 640 else 960
+            val targetH = if (isLowRamDevice) 360 else 540
+            val backdropRequest = remember(backdrop, targetW, targetH) {
                 ImageRequest.Builder(context)
                     .data(backdrop)
-                    .size(960, 540)
+                    .size(targetW, targetH)
                     .precision(Precision.INEXACT)
                     .build()
             }

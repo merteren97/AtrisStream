@@ -26,12 +26,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,13 +96,13 @@ fun AtrisApp(
     val isPlayerRoute = currentRoute?.startsWith("player/") == true
     val isDetailsRoute = currentRoute?.startsWith("details/") == true
     val showNavRail = !isPlayerRoute && !isDetailsRoute
-    val updateState by container.updateManager.state.collectAsState()
-    val sourceRepositories by container.sourceManager.observeSourceRepositories().collectAsState(initial = emptyList())
-    val allSources by container.sourceManager.observeSources().collectAsState(initial = emptyList())
+    val updateState by container.updateManager.state.collectAsStateWithLifecycle()
+    val sourceRepositories by container.sourceManager.observeSourceRepositories().collectAsStateWithLifecycle(initialValue = emptyList())
+    val allSources by container.sourceManager.observeSources().collectAsStateWithLifecycle(initialValue = emptyList())
     val enabledSources = remember(allSources) { allSources.filter { it.enabled } }
-    val customCategoryOrder by container.preferencesRepository.categoryOrder.collectAsState(initial = null)
-    val defaultCategory by container.preferencesRepository.defaultCategory.collectAsState(initial = null)
-    val hasSeenCategoryOrderHint by container.preferencesRepository.hasSeenCategoryOrderHint.collectAsState(initial = true)
+    val customCategoryOrder by container.preferencesRepository.categoryOrder.collectAsStateWithLifecycle(initialValue = null)
+    val defaultCategory by container.preferencesRepository.defaultCategory.collectAsStateWithLifecycle(initialValue = null)
+    val hasSeenCategoryOrderHint by container.preferencesRepository.hasSeenCategoryOrderHint.collectAsStateWithLifecycle(initialValue = true)
     val effectiveCategoryOrder = remember(enabledSources, customCategoryOrder) {
         CategoryOrderPolicy.resolveOrder(enabledSources, customCategoryOrder)
     }
@@ -111,24 +111,31 @@ fun AtrisApp(
     }
     val scope = rememberCoroutineScope()
 
-    var appliedDefaultCategory by remember { mutableStateOf(false) }
-    LaunchedEffect(defaultCategory) {
-        if (!appliedDefaultCategory && defaultCategory != null) {
-            appliedDefaultCategory = true
-            val targetRoute = when (defaultCategory) {
+    var defaultCategoryResolved by remember { mutableStateOf(pendingDeepLink != null) }
+    var resolvedStartDestination by remember { mutableStateOf(Screen.Home.route) }
+    LaunchedEffect(defaultCategory, pendingDeepLink) {
+        if (!defaultCategoryResolved) {
+            if (pendingDeepLink != null) {
+                resolvedStartDestination = Screen.Home.route
+                defaultCategoryResolved = true
+                return@LaunchedEffect
+            }
+            val pref = defaultCategory ?: return@LaunchedEffect
+            resolvedStartDestination = when (pref) {
                 "MOVIE" -> Screen.Movies.route
                 "TV" -> Screen.Series.route
                 "ANIME" -> Screen.Anime.route
-                else -> null
+                else -> Screen.Home.route
             }
-            if (targetRoute != null && currentRoute == Screen.Home.route) {
-                val keepState = !container.isLowRamDevice
-                navController.navigate(targetRoute) {
-                    popUpTo(Screen.Home.route) { saveState = keepState }
-                    launchSingleTop = true
-                    restoreState = keepState
-                }
-            }
+            defaultCategoryResolved = true
+        }
+    }
+    LaunchedEffect(Unit) {
+        // Fallback so UI never hangs if DataStore emits empty/null on first install
+        delay(250L)
+        if (!defaultCategoryResolved) {
+            resolvedStartDestination = Screen.Home.route
+            defaultCategoryResolved = true
         }
     }
 
@@ -144,9 +151,13 @@ fun AtrisApp(
         container.sourceManager.refreshAllSourceRepositories(staleThresholdMs = 15L * 60_000L)
     }
 
-    LaunchedEffect(pendingDeepLink) {
+    LaunchedEffect(pendingDeepLink, defaultCategoryResolved) {
         val target = pendingDeepLink ?: return@LaunchedEffect
-        appliedDefaultCategory = true
+        if (!defaultCategoryResolved) {
+            resolvedStartDestination = Screen.Home.route
+            defaultCategoryResolved = true
+            return@LaunchedEffect
+        }
         if (target.action == TvDeepLinkAction.PLAY && !target.title.isNullOrBlank()) {
             navController.navigate(
                 Screen.Player.createRoute(
@@ -184,36 +195,38 @@ fun AtrisApp(
                 .fillMaxSize()
                 .padding(start = if (showNavRail) 72.dp else 0.dp)
         ) {
-            NavHost(
-                navController = navController,
-                startDestination = Screen.Home.route
-            ) {
-                composable(Screen.Home.route) {
-                    val vm: HomeViewModel = viewModel(
-                        factory = HomeViewModel.Factory(
-                            container.sourceManager,
-                            container.repository,
-                            container.preferencesRepository
+            if (defaultCategoryResolved) {
+                NavHost(
+                    navController = navController,
+                    startDestination = resolvedStartDestination
+                ) {
+                    composable(Screen.Home.route) {
+                        val vm: HomeViewModel = viewModel(
+                            factory = HomeViewModel.Factory(
+                                container.sourceManager,
+                                container.repository,
+                                container.preferencesRepository
+                            )
                         )
-                    )
-                    HomeScreen(
-                        viewModel = vm,
-                        onOpenDetails = { sourceId, mediaId, type ->
-                            navController.navigate(Screen.Details.createRoute(sourceId, mediaId, type))
-                        },
-                        onPlayDirect = { args ->
-                            navController.navigate(Screen.Player.createRoute(args))
-                        },
-                        onNavigateToResources = {
-                            val keepState = !container.isLowRamDevice
-                            navController.navigate(Screen.Resources.route) {
-                                popUpTo(Screen.Home.route) { saveState = keepState }
-                                launchSingleTop = true
-                                restoreState = keepState
+                        HomeScreen(
+                            viewModel = vm,
+                            isLowRamDevice = container.isLowRamDevice,
+                            onOpenDetails = { sourceId, mediaId, type ->
+                                navController.navigate(Screen.Details.createRoute(sourceId, mediaId, type))
+                            },
+                            onPlayDirect = { args ->
+                                navController.navigate(Screen.Player.createRoute(args))
+                            },
+                            onNavigateToResources = {
+                                val keepState = !container.isLowRamDevice
+                                navController.navigate(Screen.Resources.route) {
+                                    popUpTo(Screen.Home.route) { saveState = keepState }
+                                    launchSingleTop = true
+                                    restoreState = keepState
+                                }
                             }
-                        }
-                    )
-                }
+                        )
+                    }
 
                 composable(Screen.Movies.route) {
                     val vm: BrowseViewModel = viewModel(
@@ -271,7 +284,10 @@ fun AtrisApp(
 
                 composable(Screen.Search.route) {
                     val vm: SearchViewModel = viewModel(
-                        factory = SearchViewModel.Factory(container.sourceManager)
+                        factory = SearchViewModel.Factory(
+                            sourceManager = container.sourceManager,
+                            isLowRamDevice = container.isLowRamDevice
+                        )
                     )
                     SearchScreen(
                         viewModel = vm,
@@ -345,6 +361,7 @@ fun AtrisApp(
                     )
                     DetailsScreen(
                         viewModel = vm,
+                        isLowRamDevice = container.isLowRamDevice,
                         onPlay = { args -> navController.navigate(Screen.Player.createRoute(args)) },
                         onBack = { navController.popBackStack() }
                     )
@@ -402,6 +419,7 @@ fun AtrisApp(
                         onBack = { navController.popBackStack() }
                     )
                 }
+            }
             }
         }
 

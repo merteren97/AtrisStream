@@ -6,6 +6,7 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.buffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -121,5 +122,67 @@ class PlaylistXorDecryptInterceptorTest {
                 .build()
         ).execute()
         assertArrayEquals(aesKeyBytes, keyResp.body?.bytes())
+    }
+
+    @Test
+    fun `skips buffering 2MB body for binary non-playlist payloads`() {
+        val keyBase64 = Base64.getEncoder().encodeToString("secret-key".toByteArray(StandardCharsets.UTF_8))
+        val payloadSize = 512 * 1024 // 512 KB binary segment disguised as octet-stream
+        var bytesRead = 0L
+
+        val countingBody = object : okhttp3.ResponseBody() {
+            override fun contentType() = "application/octet-stream".toMediaType()
+            override fun contentLength() = payloadSize.toLong()
+            override fun source(): okio.BufferedSource {
+                val source = object : okio.Source {
+                    private var pos = 0L
+                    override fun read(sink: okio.Buffer, byteCount: Long): Long {
+                        val remaining = payloadSize - pos
+                        if (remaining <= 0L) return -1L
+                        val toRead = minOf(byteCount, remaining).toInt()
+                        val chunk = ByteArray(toRead) { idx ->
+                            when (idx % 4) {
+                                0 -> 0x47.toByte() // MPEG-TS sync byte
+                                1 -> 0x00.toByte() // null byte (non-base64 binary)
+                                2 -> 0xFF.toByte() // high byte (non-base64 binary)
+                                else -> 0x10.toByte()
+                            }
+                        }
+                        sink.write(chunk)
+                        pos += toRead
+                        bytesRead += toRead
+                        return toRead.toLong()
+                    }
+                    override fun timeout() = okio.Timeout.NONE
+                    override fun close() {}
+                }
+                return source.buffer()
+            }
+        }
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(PlaylistXorDecryptInterceptor())
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("Content-Type", "application/octet-stream")
+                    .body(countingBody)
+                    .build()
+            }
+            .build()
+
+        val resp = client.newCall(
+            Request.Builder()
+                .url("https://cdn.example.com/disguised/segment")
+                .header(PlaylistXorDecryptInterceptor.XOR_KEY_HEADER, keyBase64)
+                .build()
+        ).execute()
+        assertEquals(200, resp.code)
+        // Must only peek a small header chunk (not read the entire 512 KB payload)
+        org.junit.Assert.assertTrue("Expected <= 16KB read, got $bytesRead", bytesRead <= 16_384L)
+        resp.close()
     }
 }

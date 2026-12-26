@@ -1,9 +1,16 @@
 package com.atrishub.atrisstream.core.database.entity
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "watch_progress")
+@Entity(
+    tableName = "watch_progress",
+    indices = [
+        Index(value = ["sourceId", "mediaId", "updatedAt"]),
+        Index(value = ["canonicalId"])
+    ]
+)
 data class WatchProgressEntity(
     @PrimaryKey val keyId: String,
     val sourceId: String,

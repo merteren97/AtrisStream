@@ -39,10 +39,17 @@ class AppContainer(context: Context) {
         }
     }
 
-    val networkClient: AtrisNetworkClient = AtrisNetworkClient(
-        cacheDir = appContext.cacheDir.resolve("http_cache"),
-        cacheSizeBytes = if (isLowRamDevice) 8L * 1024 * 1024 else 14L * 1024 * 1024
-    )
+    private val networkClientLazy = lazy {
+        AtrisNetworkClient(
+            cacheDir = appContext.cacheDir.resolve("http_cache"),
+            cacheSizeBytes = if (isLowRamDevice) 8L * 1024 * 1024 else 14L * 1024 * 1024
+        )
+    }
+
+    val networkClient: AtrisNetworkClient by networkClientLazy
+
+    val isNetworkClientInitialized: Boolean
+        get() = networkClientLazy.isInitialized()
 
     val database: AtrisDatabase = AtrisDatabase.getInstance(appContext)
 
@@ -50,31 +57,41 @@ class AppContainer(context: Context) {
 
     val preferencesRepository: UserPreferencesRepository = UserPreferencesRepository(appContext)
 
-    val sourceManager: SourceManager = SourceManager(
-        networkClient = networkClient,
-        repository = repository,
-        preferencesRepository = preferencesRepository
-    )
+    val sourceManager: SourceManager by lazy {
+        SourceManager(
+            networkClient = networkClient,
+            repository = repository,
+            preferencesRepository = preferencesRepository,
+            isLowRamDevice = isLowRamDevice
+        )
+    }
 
-    val imageLoader: ImageLoader = ImageLoader.Builder(appContext)
-        .okHttpClient(networkClient.baseClient)
-        .components {
-            add(BitmapFactoryDecoder.Factory(maxParallelism = if (isLowRamDevice) 2 else 4))
-        }
-        .memoryCache {
-            MemoryCache.Builder(appContext)
-                .maxSizePercent(if (isLowRamDevice) 0.09 else 0.12)
-                .build()
-        }
-        .diskCache {
-            DiskCache.Builder()
-                .directory(appContext.cacheDir.resolve("image_cache"))
-                .maxSizeBytes(if (isLowRamDevice) 48L * 1024 * 1024 else 64L * 1024 * 1024)
-                .build()
-        }
-        .allowRgb565(true)
-        .crossfade(false)
-        .build()
+    private val imageLoaderLazy = lazy {
+        ImageLoader.Builder(appContext)
+            .okHttpClient(networkClient.baseClient)
+            .components {
+                add(BitmapFactoryDecoder.Factory(maxParallelism = if (isLowRamDevice) 2 else 4))
+            }
+            .memoryCache {
+                MemoryCache.Builder(appContext)
+                    .maxSizePercent(if (isLowRamDevice) 0.09 else 0.12)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(appContext.cacheDir.resolve("image_cache"))
+                    .maxSizeBytes(if (isLowRamDevice) 48L * 1024 * 1024 else 64L * 1024 * 1024)
+                    .build()
+            }
+            .allowRgb565(true)
+            .crossfade(false)
+            .build()
+    }
+
+    val imageLoader: ImageLoader by imageLoaderLazy
+
+    val isImageLoaderInitialized: Boolean
+        get() = imageLoaderLazy.isInitialized()
 
     val updateManager: AppUpdateManager by lazy {
         AppUpdateManager(

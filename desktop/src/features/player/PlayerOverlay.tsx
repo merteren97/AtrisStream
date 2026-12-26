@@ -2,7 +2,18 @@
 import { PlayerControls, type Panel } from "./PlayerControls";
 import { AmbientBars } from "./AmbientBars";
 import { PlaybackSettings } from "./PlaybackSettings";
-import { audioChoice, preferAudio, preferredTrack, streamAudio } from "./audioPreference";
+import {
+  NATIVE_AUDIO_SWITCH_GUARD_MS,
+  audioChoice,
+  preferAudio,
+  preferredTrack,
+  resolveActiveNativeAudioIndex,
+  selectNativeAudioTrack,
+  shouldAutoApplyAudioPreference,
+  streamAudio,
+  type AppliedAudioPref,
+  type PendingAudioSwitch,
+} from "./audioPreference";
 import { createVideoSeek } from "../../../../shared/videoSeek";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -1386,7 +1397,14 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               sameAudioTracks(prev, audios) ? prev : audios
             );
             if (hls.audioTrack >= 0) {
-              setSelectedAudioIdx(hls.audioTrack);
+              const pending = pendingAudioSwitchRef.current;
+              const now = Date.now();
+              if (!pending || now >= pending.untilMs || hls.audioTrack === pending.targetIndex) {
+                if (pending && hls.audioTrack === pending.targetIndex) {
+                  pendingAudioSwitchRef.current = null;
+                }
+                setSelectedAudioIdx(hls.audioTrack);
+              }
             }
           };
 
@@ -1470,10 +1488,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
             if (nativeAudioTracks && nativeAudioTracks.length > 0) {
               const discoveredAudio: PlayerAudioTrack[] = [];
-              let activeIdx = 0;
               for (let i = 0; i < nativeAudioTracks.length; i++) {
                 const tr = nativeAudioTracks[i];
-                if (tr.enabled) activeIdx = i;
                 discoveredAudio.push({
                   id: tr.id || `native-audio-${i}`,
                   label: tr.label || tr.language || `Audio ${i + 1}`,
@@ -1485,7 +1501,20 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               setAudioTracks((prev) =>
                 sameAudioTracks(prev, discoveredAudio) ? prev : discoveredAudio
               );
-              setSelectedAudioIdx(activeIdx);
+              const activeIdx = resolveActiveNativeAudioIndex(
+                nativeAudioTracks,
+                pendingAudioSwitchRef.current,
+                Date.now()
+              );
+              if (activeIdx !== null) {
+                if (
+                  pendingAudioSwitchRef.current &&
+                  activeIdx === pendingAudioSwitchRef.current.targetIndex
+                ) {
+                  pendingAudioSwitchRef.current = null;
+                }
+                setSelectedAudioIdx(activeIdx);
+              }
             }
           };
 
@@ -1776,12 +1805,18 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   );
 
   const manualAudio = useRef<StreamSource | null>(null);
+  const appliedAudioPrefRef = useRef<AppliedAudioPref | null>(null);
+  const pendingAudioSwitchRef = useRef<PendingAudioSwitch | null>(null);
   const selectAudioTrack = useCallback((track: PlayerAudioTrack) => {
     setSelectedAudioIdx(track.index);
     if (track.source === "libmpv") {
       void api.mpvSelectAudio(track.index).catch(() => {});
       return;
     }
+    pendingAudioSwitchRef.current = {
+      targetIndex: track.index,
+      untilMs: Date.now() + NATIVE_AUDIO_SWITCH_GUARD_MS,
+    };
     if (track.source === "hls" && hlsRef.current) {
       hlsRef.current.audioTrack = track.index;
       return;
@@ -1789,22 +1824,36 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     const video = videoRef.current as
       | (HTMLVideoElement & { audioTracks?: NativeAudioTrackList })
       | null;
-    if (video?.audioTracks?.[track.index]) {
-      for (let i = 0; i < video.audioTracks.length; i++) {
-        video.audioTracks[i].enabled = i === track.index;
-      }
+    if (video?.audioTracks) {
+      selectNativeAudioTrack(video.audioTracks, track.index);
     }
   }, []);
 
   useEffect(() => {
     manualAudio.current = null;
+    appliedAudioPrefRef.current = null;
+    pendingAudioSwitchRef.current = null;
   }, [activeStream, useLibmpv, forceHlsJs, proxyEpoch]);
 
   useEffect(() => {
-    if (!activeStream || manualAudio.current === activeStream || audioTracks.length < 2) return;
+    if (
+      !shouldAutoApplyAudioPreference(
+        activeStream,
+        manualAudio.current,
+        audioTracks.length,
+        prefs.preferredAudioLang,
+        appliedAudioPrefRef.current
+      )
+    ) {
+      return;
+    }
+    appliedAudioPrefRef.current = {
+      stream: activeStream,
+      pref: prefs.preferredAudioLang,
+    };
     const track = preferredTrack(audioTracks, prefs.preferredAudioLang, anime);
     if (track && track.index !== selectedAudioIdx) selectAudioTrack(track);
-  }, [audioTracks, selectedAudioIdx, prefs.preferredAudioLang, anime, activeStream, selectAudioTrack]);
+  }, [audioTracks, prefs.preferredAudioLang, anime, activeStream, selectAudioTrack]);
 
   function changePlaybackOptions(patch: Partial<AppPreferences>) {
     if (patch.autoPlayNext !== undefined) autoNext.current = patch.autoPlayNext;
@@ -1812,6 +1861,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       manualAudio.current = null;
       const choice = patch.preferredAudioLang;
       const match = preferredTrack(audioTracks, choice, anime);
+      if (match || audioTracks.length >= 2) {
+        appliedAudioPrefRef.current = activeStream
+          ? { stream: activeStream, pref: choice }
+          : null;
+      }
       if (!match) {
         const options = streams.map((s, index) => ({ ...streamAudio(s), index }));
         const source = preferredTrack(options, choice, anime);

@@ -1,5 +1,7 @@
 package com.atrishub.atrisstream.core.database.mapper
 
+import com.atrishub.atrisstream.core.database.dao.InstalledSourceMetadata
+import com.atrishub.atrisstream.core.database.dao.SourceRepositoryMetadata
 import com.atrishub.atrisstream.core.database.entity.CanonicalMediaEntity
 import com.atrishub.atrisstream.core.database.entity.InstalledSourceEntity
 import com.atrishub.atrisstream.core.database.entity.MediaSourceLinkEntity
@@ -40,6 +42,39 @@ fun InstalledSourceEntity.toModel(): InstalledSource = InstalledSource(
     sha256 = sha256,
     status = status,
     playbackMode = playbackMode
+)
+
+fun InstalledSourceMetadata.toModel(): InstalledSource = InstalledSource(
+    id = id,
+    name = name,
+    version = version,
+    baseUrl = baseUrl,
+    manifestUrl = manifestUrl,
+    driverType = runCatching { SourceDriverType.valueOf(driverType) }
+        .getOrDefault(SourceDriverType.JSON_MANIFEST),
+    enabled = enabled,
+    isBuiltIn = isBuiltIn,
+    supportedTypes = runCatching { mapperJson.decodeFromString<List<MediaType>>(supportedTypesJson) }
+        .getOrDefault(listOf(MediaType.MOVIE, MediaType.TV)),
+    languages = runCatching { mapperJson.decodeFromString<List<String>>(languagesJson) }
+        .getOrDefault(listOf("en")),
+    rawConfig = null,
+    addedAt = addedAt,
+    repoUrl = repoUrl,
+    sha256 = sha256,
+    status = status,
+    playbackMode = playbackMode
+)
+
+fun SourceRepositoryMetadata.toModel(): SourceRepository = SourceRepository(
+    url = url,
+    name = name,
+    description = description,
+    homepage = homepage,
+    version = version,
+    addedAt = addedAt,
+    lastSyncedAt = lastSyncedAt,
+    lastError = lastError
 )
 
 fun InstalledSource.toEntity(): InstalledSourceEntity = InstalledSourceEntity(

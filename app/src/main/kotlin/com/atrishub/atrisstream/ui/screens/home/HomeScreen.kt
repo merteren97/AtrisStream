@@ -77,6 +77,7 @@ import com.atrishub.atrisstream.ui.theme.TvSectionRow
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
+    isLowRamDevice: Boolean = false,
     onOpenDetails: (sourceId: String, mediaId: String, type: MediaType) -> Unit,
     onPlayDirect: (PlayerLaunchArgs) -> Unit,
     onNavigateToResources: () -> Unit = {}
@@ -186,6 +187,7 @@ fun HomeScreen(
             item(key = "hero_banner") {
                 HeroSpotlightBanner(
                     item = featured,
+                    isLowRamDevice = isLowRamDevice,
                     onPlay = {
                         onPlayDirect(
                             PlayerLaunchArgs(
@@ -373,6 +375,7 @@ private fun ContinueWatchingActionDialog(
 @Composable
 private fun HeroSpotlightBanner(
     item: MediaCard,
+    isLowRamDevice: Boolean = false,
     onPlay: () -> Unit,
     onDetails: () -> Unit,
     modifier: Modifier = Modifier
@@ -388,10 +391,12 @@ private fun HeroSpotlightBanner(
     ) {
         val imageUrl = item.backdropUrl ?: item.posterUrl
         if (!imageUrl.isNullOrBlank()) {
-            val imageRequest = remember(imageUrl) {
+            val targetW = if (isLowRamDevice) 640 else 960
+            val targetH = if (isLowRamDevice) 360 else 540
+            val imageRequest = remember(imageUrl, targetW, targetH) {
                 ImageRequest.Builder(context)
                     .data(imageUrl)
-                    .size(960, 540)
+                    .size(targetW, targetH)
                     .precision(Precision.INEXACT)
                     .build()
             }

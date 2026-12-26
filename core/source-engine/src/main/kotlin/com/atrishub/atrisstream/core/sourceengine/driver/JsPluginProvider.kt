@@ -14,6 +14,8 @@ import com.atrishub.atrisstream.core.model.ProviderManifest
 import com.atrishub.atrisstream.core.model.StreamResult
 import com.atrishub.atrisstream.core.network.AtrisNetworkClient
 import com.atrishub.atrisstream.core.network.HttpResponseData
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -24,7 +26,9 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.Closeable
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Host HTTP bridge exposed to sandboxed QuickJS plugins as `atrisHttp`.
@@ -52,8 +56,12 @@ class JsPluginProvider(
     private val jsDispatcher = executor.asCoroutineDispatcher()
 
     private var quickJs: QuickJs? = null
+    private val lifecycleLock = Any()
     private val closed = AtomicBoolean(false)
+    private val activeEvaluations = AtomicInteger(0)
     private val cachedBrowsePresets: List<BrowsePreset> by lazy { extractBrowsePresets(script) }
+
+    internal fun hasActiveEvaluations(): Boolean = activeEvaluations.get() > 0
 
     internal val bridge: AtrisHttpBridge = object : AtrisHttpBridge {
         override fun get(url: String, headersJson: String?): String = runBlocking {
@@ -101,7 +109,7 @@ class JsPluginProvider(
 
     override suspend fun getHome(): List<HomeSection> {
         val raw = evalString("(function(){ var r = getHome(); return typeof r === 'string' ? r : JSON.stringify(r); })()")
-        return json.decodeFromString(raw)
+        return withContext(Dispatchers.Default) { json.decodeFromString(raw) }
     }
 
     override fun getBrowsePresets(type: MediaType): List<BrowsePreset> {
@@ -118,35 +126,35 @@ class JsPluginProvider(
         val raw = evalString(
             "(function(){ var r = browse(${quoteJs(type.name)}, $page, $filterJson); return typeof r === 'string' ? r : JSON.stringify(r); })()"
         )
-        return json.decodeFromString(raw)
+        return withContext(Dispatchers.Default) { json.decodeFromString(raw) }
     }
 
     override suspend fun browse(type: MediaType, page: Int): PagedResult<MediaCard> {
         val raw = evalString(
             "(function(){ var r = browse(${quoteJs(type.name)}, $page); return typeof r === 'string' ? r : JSON.stringify(r); })()"
         )
-        return json.decodeFromString(raw)
+        return withContext(Dispatchers.Default) { json.decodeFromString(raw) }
     }
 
     override suspend fun search(query: String, page: Int): PagedResult<MediaCard> {
         val raw = evalString(
             "(function(){ var r = search(${quoteJs(query)}, $page); return typeof r === 'string' ? r : JSON.stringify(r); })()"
         )
-        return json.decodeFromString(raw)
+        return withContext(Dispatchers.Default) { json.decodeFromString(raw) }
     }
 
     override suspend fun getDetails(id: String, type: MediaType): MediaDetails {
         val raw = evalString(
             "(function(){ var r = getDetails(${quoteJs(id)}, ${quoteJs(type.name)}); return typeof r === 'string' ? r : JSON.stringify(r); })()"
         )
-        return json.decodeFromString(raw)
+        return withContext(Dispatchers.Default) { json.decodeFromString(raw) }
     }
 
     override suspend fun getEpisodes(id: String, season: Int): List<Episode> {
         val raw = evalString(
             "(function(){ var r = getEpisodes(${quoteJs(id)}, $season); return typeof r === 'string' ? r : JSON.stringify(r); })()"
         )
-        return json.decodeFromString(raw)
+        return withContext(Dispatchers.Default) { json.decodeFromString(raw) }
     }
 
     override suspend fun getStreams(
@@ -160,15 +168,29 @@ class JsPluginProvider(
         val raw = evalString(
             "(function(){ var r = getStreams(${quoteJs(mediaId)}, ${quoteJs(type.name)}, $seasonArg, $episodeArg); return typeof r === 'string' ? r : JSON.stringify(r); })()"
         )
-        return json.decodeFromString(raw)
+        return withContext(Dispatchers.Default) { json.decodeFromString(raw) }
     }
 
     private suspend fun evalString(expression: String): String {
-        check(!closed.get()) { "JsPluginProvider(${manifest.id}) is closed" }
-        return withContext(jsDispatcher) {
-            val runtime = ensureRuntime()
-            val result = runtime.evaluate(expression)
-            result?.toString() ?: throw IllegalStateException("QuickJS returned null for $expression")
+        synchronized(lifecycleLock) {
+            if (closed.get() || executor.isShutdown) {
+                throw CancellationException("JsPluginProvider(${manifest.id}) is closed")
+            }
+            activeEvaluations.incrementAndGet()
+        }
+        return try {
+            withContext(jsDispatcher) {
+                if (closed.get()) {
+                    throw CancellationException("JsPluginProvider(${manifest.id}) is closed")
+                }
+                val runtime = ensureRuntime()
+                val result = runtime.evaluate(expression)
+                result?.toString() ?: throw IllegalStateException("QuickJS returned null for $expression")
+            }
+        } catch (e: RejectedExecutionException) {
+            throw CancellationException("JsPluginProvider(${manifest.id}) executor shut down", e)
+        } finally {
+            activeEvaluations.decrementAndGet()
         }
     }
 
@@ -183,14 +205,18 @@ class JsPluginProvider(
     }
 
     override fun close() {
-        if (!closed.compareAndSet(false, true)) return
-        runCatching {
-            executor.execute {
-                runCatching { quickJs?.close() }
-                quickJs = null
+        synchronized(lifecycleLock) {
+            if (!closed.compareAndSet(false, true)) return
+            if (!executor.isShutdown) {
+                runCatching {
+                    executor.execute {
+                        runCatching { quickJs?.close() }
+                        quickJs = null
+                    }
+                }
+                executor.shutdown()
             }
         }
-        executor.shutdown()
     }
 
     private fun resolvePostContentType(

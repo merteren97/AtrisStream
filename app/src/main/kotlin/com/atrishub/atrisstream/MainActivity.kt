@@ -6,11 +6,11 @@ import android.os.StrictMode
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.atrishub.atrisstream.BuildConfig
@@ -37,7 +37,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         window.decorView.removeCallbacks(startLanRunnable)
-        window.decorView.post(startLanRunnable)
+        window.decorView.postDelayed(startLanRunnable, LAN_SERVER_START_DELAY_MS)
     }
 
     override fun onStop() {
@@ -72,9 +72,9 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            val appLanguage by container.preferencesRepository.appLanguage.collectAsState(initial = "system")
-            val accentTheme by container.preferencesRepository.accentTheme.collectAsState(initial = "cyan")
-            val deepLinkTarget by pendingDeepLink.collectAsState()
+            val appLanguage by container.preferencesRepository.appLanguage.collectAsStateWithLifecycle(initialValue = "system")
+            val accentTheme by container.preferencesRepository.accentTheme.collectAsStateWithLifecycle(initialValue = "cyan")
+            val deepLinkTarget by pendingDeepLink.collectAsStateWithLifecycle()
             val localizedContext = remember(appLanguage, this) {
                 LocaleHelper.localizedContext(this, appLanguage)
             }
@@ -97,5 +97,9 @@ class MainActivity : ComponentActivity() {
         TvDeepLink.parseUri(intent.dataString)?.let { target ->
             pendingDeepLink.value = target
         }
+    }
+
+    companion object {
+        private const val LAN_SERVER_START_DELAY_MS = 2_800L
     }
 }
