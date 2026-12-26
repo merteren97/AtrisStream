@@ -98,7 +98,7 @@ pub fn run() {
                 sources,
                 proxy,
                 mpv,
-                sync_server,
+                sync_server: tokio::sync::Mutex::new(sync_server),
             });
 
             if let Some(main_window) = app.get_webview_window("main") {
@@ -188,6 +188,8 @@ pub fn run() {
             commands::sync_with_tv,
             commands::send_source_url_to_tv,
             commands::get_sync_server_info,
+            commands::start_sync_server,
+            commands::stop_sync_server,
             commands::regenerate_sync_pin,
             commands::sync_all_paired_devices,
             commands::export_backup_json,

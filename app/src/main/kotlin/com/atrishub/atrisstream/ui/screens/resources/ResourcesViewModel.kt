@@ -69,6 +69,17 @@ class ResourcesViewModel(
 
     fun setLanSetupVisible(visible: Boolean) {
         lanPasteServer.setupVisible = visible
+        if (visible) {
+            lanPasteServer.startIfEnabled()
+        } else {
+            lanPasteServer.requestStop(debounceMs = 500L)
+        }
+    }
+
+    override fun onCleared() {
+        lanPasteServer.setupVisible = false
+        lanPasteServer.requestStop(debounceMs = 500L)
+        super.onCleared()
     }
 
     fun regenerateLanPin() {

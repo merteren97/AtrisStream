@@ -10,5 +10,5 @@ pub struct AppState {
     pub sources: Arc<SourceManager>,
     pub proxy: StreamProxyServer,
     pub mpv: Arc<MpvController>,
-    pub sync_server: Option<LocalSyncServer>,
+    pub sync_server: tokio::sync::Mutex<Option<LocalSyncServer>>,
 }

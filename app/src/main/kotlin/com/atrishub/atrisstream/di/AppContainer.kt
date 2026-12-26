@@ -100,7 +100,7 @@ class AppContainer(context: Context) {
         )
     }
 
-    val lanPasteServer: LanPasteServer by lazy {
+    private val lanPasteServerLazy = lazy {
         LanPasteServer(
             sourceManager = sourceManager,
             repository = repository,
@@ -111,6 +111,11 @@ class AppContainer(context: Context) {
             isLowRamDevice = isLowRamDevice
         )
     }
+
+    val lanPasteServer: LanPasteServer by lanPasteServerLazy
+
+    val isLanPasteServerInitialized: Boolean
+        get() = lanPasteServerLazy.isInitialized()
 
     val tvHomeSyncManager: TvHomeSyncManager by lazy {
         TvHomeSyncManager(

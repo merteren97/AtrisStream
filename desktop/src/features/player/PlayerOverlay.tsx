@@ -384,6 +384,12 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       libmpvRuntimeFailed) &&
     !fallbackDismissed;
 
+  // Defensive: ensure iOS on-demand LAN sync / mDNS server is stopped while playing video
+  useEffect(() => {
+    if (!iosRuntime) return;
+    void api.stopSyncServer().catch(() => {});
+  }, [iosRuntime]);
+
   // Toggle html.mpv-active so WebView2 reveals the underlying native video surface
   useEffect(() => {
     if (useLibmpv) {

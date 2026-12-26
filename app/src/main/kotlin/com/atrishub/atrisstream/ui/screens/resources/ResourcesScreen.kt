@@ -117,6 +117,16 @@ fun ResourcesScreen(viewModel: ResourcesViewModel) {
             hasAutoSwitchedToRepos = true
         }
     }
+    DisposableEffect(activeTab, viewModel) {
+        if (activeTab == ResourceTab.LAN_SYNC) {
+            viewModel.setLanSetupVisible(true)
+        }
+        onDispose {
+            if (activeTab == ResourceTab.LAN_SYNC) {
+                viewModel.setLanSetupVisible(false)
+            }
+        }
+    }
     var showAddDialog by remember { mutableStateOf(false) }
     var addDialogRepoOnly by remember { mutableStateOf(false) }
     var selectedFilter by remember { mutableStateOf(ResourceCategoryFilter.ALL) }
@@ -441,10 +451,6 @@ fun ResourcesScreen(viewModel: ResourcesViewModel) {
 
             ResourceTab.LAN_SYNC -> {
                 item(key = "lan_server") {
-                    DisposableEffect(viewModel) {
-                        viewModel.setLanSetupVisible(true)
-                        onDispose { viewModel.setLanSetupVisible(false) }
-                    }
                     LanPasteCard(
                         isRunning = isLanRunning,
                         isEnabled = isLanEnabled,

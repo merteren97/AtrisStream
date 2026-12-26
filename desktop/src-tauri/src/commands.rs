@@ -1257,21 +1257,28 @@ pub async fn send_source_url_to_tv(
     atris_sync::send_source_url_to_tv(&host, port, &url).await
 }
 
+fn resolve_local_device_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "AtrisStream".to_string())
+}
+
 #[tauri::command]
 pub async fn get_sync_server_info(
     app_handle: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<LocalSyncServerInfo, String> {
-    if let Some(ref server) = state.sync_server {
+    let guard = state.sync_server.lock().await;
+    if let Some(ref server) = *guard {
         return Ok(server.info());
     }
 
-    let device_name = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "AtrisStream".to_string());
     Ok(LocalSyncServerInfo {
         running: false,
-        device_name,
+        device_name: resolve_local_device_name(),
         host: String::new(),
         hosts: Vec::new(),
         port: 0,
@@ -1281,11 +1288,55 @@ pub async fn get_sync_server_info(
 }
 
 #[tauri::command]
+pub async fn start_sync_server(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<LocalSyncServerInfo, String> {
+    let mut guard = state.sync_server.lock().await;
+    if let Some(ref server) = *guard {
+        return Ok(server.info());
+    }
+
+    let sources_for_sync = Arc::clone(&state.sources);
+    let on_add_source: atris_sync::AddSourceCallback = Arc::new(move |url: String| {
+        let sources = Arc::clone(&sources_for_sync);
+        Box::pin(async move {
+            sources
+                .add_source_from_url(&url)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+    });
+
+    let server = atris_sync::LocalSyncServer::start(
+        Arc::clone(&state.storage),
+        resolve_local_device_name(),
+        app_handle.package_info().version.to_string(),
+        Some(on_add_source),
+    )
+    .await
+    .map_err(|e| format!("Failed to start local sync server: {e}"))?;
+    let info = server.info();
+    *guard = Some(server);
+    Ok(info)
+}
+
+#[tauri::command]
+pub async fn stop_sync_server(state: State<'_, AppState>) -> Result<(), String> {
+    let mut guard = state.sync_server.lock().await;
+    if let Some(server) = guard.take() {
+        server.shutdown();
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn regenerate_sync_pin(
     state: State<'_, AppState>,
 ) -> Result<LocalSyncServerInfo, String> {
-    state
-        .sync_server
+    let guard = state.sync_server.lock().await;
+    guard
         .as_ref()
         .map(|server| server.regenerate_pin())
         .ok_or_else(|| "Local sync server is not running".to_string())

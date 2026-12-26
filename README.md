@@ -4,7 +4,7 @@
 
 # AtrisStream
 
-**Open-Source Multi-Platform Streaming Player & Hybrid Dynamic Source Engine (`v0.2.33`)**
+**Open-Source Multi-Platform Streaming Player & Hybrid Dynamic Source Engine (`v0.2.34`)**
 
 [![Android TV CI](https://github.com/merteren97/AtrisStream/actions/workflows/android-ci.yml/badge.svg)](https://github.com/merteren97/AtrisStream/actions/workflows/android-ci.yml)
 [![Desktop CI](https://github.com/merteren97/AtrisStream/actions/workflows/desktop-ci.yml/badge.svg)](https://github.com/merteren97/AtrisStream/actions/workflows/desktop-ci.yml)
@@ -42,7 +42,7 @@ Prebuilt artifacts for all 5 platforms are automatically built via GitHub Action
 
 ---
 
-## Key Highlights (`v0.2.33`)
+## Key Highlights (`v0.2.34`)
 
 ### V4 Prism Design & 6 Dynamic Accent Themes
 - Unified **V4 Prism** visual language across **Android TV**, **LG webOS TV**, **Desktop**, and **Mobile**.
@@ -152,7 +152,7 @@ AtrisStream/
 │           ├── atris-proxy/     # Local axum HTTP/HLS proxy, iOS AVPlayer bridge, XOR & SRT/ASS -> VTT
 │           └── atris-sync/      # mDNS (_atrisstream._tcp) discovery, 6-digit PIN & LAN APK push
 ├── webos/                       # LG webOS TV app (com.atrishub.atrisstream.webos, 1920x1080)
-│   ├── appinfo.json             # webOS app manifest (v0.2.33)
+│   ├── appinfo.json             # webOS app manifest (v0.2.34)
 │   ├── src/                     # React 19 + Vite 6 + Zustand + hls.js + D-pad spatialNav.ts
 │   ├── service-src/             # TypeScript Node 12 Luna Bus / HTTP RPC service (51 methods)
 │   ├── service-tests/           # Node service unit tests (node --test service-tests/*.test.mjs)

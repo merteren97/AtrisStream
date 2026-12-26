@@ -28,21 +28,12 @@ import kotlinx.coroutines.launch
  */
 class MainActivity : ComponentActivity() {
     private val pendingDeepLink = MutableStateFlow<TvDeepLinkTarget?>(null)
-    private val startLanRunnable = Runnable {
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-            (application as AtrisApplication).container.lanPasteServer.startIfEnabled()
-        }
-    }
-
-    override fun onStart() {
-        super.onStart()
-        window.decorView.removeCallbacks(startLanRunnable)
-        window.decorView.postDelayed(startLanRunnable, LAN_SERVER_START_DELAY_MS)
-    }
 
     override fun onStop() {
-        window.decorView.removeCallbacks(startLanRunnable)
-        (application as AtrisApplication).container.lanPasteServer.requestStop(debounceMs = 1500L)
+        val container = (application as AtrisApplication).container
+        if (container.isLanPasteServerInitialized) {
+            container.lanPasteServer.requestStop(debounceMs = 1500L)
+        }
         super.onStop()
     }
 
@@ -97,9 +88,5 @@ class MainActivity : ComponentActivity() {
         TvDeepLink.parseUri(intent.dataString)?.let { target ->
             pendingDeepLink.value = target
         }
-    }
-
-    companion object {
-        private const val LAN_SERVER_START_DELAY_MS = 2_800L
     }
 }

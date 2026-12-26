@@ -32,6 +32,7 @@ import {
 import { usePreferences } from "../hooks/usePreferences";
 import { useSourceUpdates } from "../hooks/useSourceUpdates";
 import { getDevicePlatformInfo } from "../lib/devicePlatform";
+import { isIOSRuntime } from "../lib/platform";
 import { api } from "../lib/tauri";
 import { useAppStore } from "../store/appStore";
 import type {
@@ -201,11 +202,52 @@ export function ResourcesPage() {
     queryFn: api.getPairedDevices,
   });
 
-  const { data: syncServerInfo, refetch: refetchSyncServerInfo } = useQuery({
+  const iosRuntime = isIOSRuntime();
+  const [startingIosSyncServer, setStartingIosSyncServer] = useState(false);
+  const { data: syncServerInfo } = useQuery({
     queryKey: ["syncServerInfo"],
     queryFn: api.getSyncServerInfo,
-    enabled: activeTab === "sync",
+    enabled: activeTab === "sync" && !iosRuntime,
   });
+
+  const startSyncServerMutation = useMutation({
+    mutationFn: api.startSyncServer,
+    onSuccess: (info) => {
+      queryClient.setQueryData(["syncServerInfo"], info);
+    },
+  });
+
+  // On iOS, run LocalSyncServer + mDNS strictly on-demand while the Sync tab is visible
+  // to avoid background thermal/battery overhead during browsing and video playback.
+  useEffect(() => {
+    if (!iosRuntime || activeTab !== "sync") {
+      setStartingIosSyncServer(false);
+      return;
+    }
+    let cancelled = false;
+    setStartingIosSyncServer(true);
+    void api
+      .startSyncServer()
+      .then((info) => {
+        if (cancelled) {
+          void api.stopSyncServer().catch(() => {});
+          return;
+        }
+        queryClient.setQueryData(["syncServerInfo"], info);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setStartingIosSyncServer(false);
+      });
+    return () => {
+      cancelled = true;
+      setStartingIosSyncServer(false);
+      void api.stopSyncServer().catch(() => {});
+      queryClient.setQueryData(["syncServerInfo"], (prev: unknown) =>
+        prev && typeof prev === "object" ? { ...prev, running: false } : prev
+      );
+    };
+  }, [iosRuntime, activeTab, queryClient]);
 
   const repoNameByUrl = useMemo(() => {
     const map = new Map<string, string>();
@@ -1713,13 +1755,19 @@ export function ResourcesPage() {
                   </button>
                 </div>
               </div>
+            ) : startingIosSyncServer || startSyncServerMutation.isPending ? (
+              <div className="flex items-center gap-2.5 rounded-xl border border-white/[0.08] bg-[#0B0C10] p-3.5 text-xs text-[#8B95A7]">
+                <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-ice)]" />
+                <span>{t.resources.syncServerStarting}</span>
+              </div>
             ) : (
               <div className="flex items-center justify-between rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-200">
                 <span>{t.resources.syncServerOffline}</span>
                 <button
                   type="button"
-                  onClick={() => void refetchSyncServerInfo()}
-                  className="rounded-lg border border-amber-400/40 px-2.5 py-1 font-semibold hover:bg-amber-400/10"
+                  disabled={startSyncServerMutation.isPending}
+                  onClick={() => void startSyncServerMutation.mutate()}
+                  className="rounded-lg border border-amber-400/40 px-2.5 py-1 font-semibold hover:bg-amber-400/10 disabled:opacity-60"
                 >
                   {t.common.retry}
                 </button>

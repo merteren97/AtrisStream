@@ -1338,6 +1338,16 @@ export const mockApi = {
     pin: "000000",
     version: "1.0.0",
   }),
+  startSyncServer: async (): Promise<LocalSyncServerInfo> => ({
+    running: true,
+    deviceName: "Browser Preview",
+    host: "127.0.0.1",
+    hosts: ["127.0.0.1"],
+    port: 8787,
+    pin: "123456",
+    version: "1.0.0",
+  }),
+  stopSyncServer: async (): Promise<void> => {},
   regenerateSyncPin: async (): Promise<LocalSyncServerInfo> => ({
     running: false,
     deviceName: "Browser Preview",

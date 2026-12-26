@@ -583,6 +583,14 @@ export const api = {
     isTauriRuntime()
       ? invoke<LocalSyncServerInfo>("get_sync_server_info")
       : mockApi.getSyncServerInfo(),
+  startSyncServer: () =>
+    isTauriRuntime()
+      ? invoke<LocalSyncServerInfo>("start_sync_server")
+      : mockApi.startSyncServer(),
+  stopSyncServer: () =>
+    isTauriRuntime()
+      ? invoke<void>("stop_sync_server")
+      : mockApi.stopSyncServer(),
   regenerateSyncPin: () =>
     isTauriRuntime()
       ? invoke<LocalSyncServerInfo>("regenerate_sync_pin")
