@@ -150,6 +150,7 @@ struct RegisteredSubtitle {
     url: String,
     inline_content: Option<String>,
     headers: HashMap<String, String>,
+    fallback_headers: Option<HashMap<String, String>>,
     format: SubtitleFormat,
 }
 
@@ -502,10 +503,21 @@ impl StreamProxyServer {
         headers: HashMap<String, String>,
         format: SubtitleFormat,
     ) -> String {
+        self.register_subtitle_with_fallback(url, headers, None, format)
+    }
+
+    pub fn register_subtitle_with_fallback(
+        &self,
+        url: String,
+        headers: HashMap<String, String>,
+        fallback_headers: Option<HashMap<String, String>>,
+        format: SubtitleFormat,
+    ) -> String {
         self.insert_registered_subtitle(RegisteredSubtitle {
             url,
             inline_content: None,
             headers,
+            fallback_headers,
             format,
         })
     }
@@ -515,6 +527,7 @@ impl StreamProxyServer {
             url: String::new(),
             inline_content: Some(content),
             headers: HashMap::new(),
+            fallback_headers: None,
             format,
         })
     }
@@ -573,7 +586,7 @@ impl StreamProxyServer {
                         &self.state,
                         &entry.url,
                         &entry.headers,
-                        fallback_headers,
+                        fallback_headers.or(entry.fallback_headers.as_ref()),
                         &entry.format,
                     )
                     .await
@@ -1174,6 +1187,43 @@ async fn proxy_media_url(
             });
     }
 
+    // Disguised HLS segments (e.g. FlixCloud / Vumeto `*.png`/`*.jpg` served as `image/*`)
+    // may be either MPEG-TS (`0x47`) or fMP4 (`ftyp`/`styp`/`moof`/`moov`/`sidx`).
+    // Peek the first chunk to emit the accurate video Content-Type without buffering.
+    let is_disguised_image_media = status.is_success()
+        && !is_vtt_asset
+        && content_type
+            .as_deref()
+            .is_some_and(|ct| ct.trim().to_ascii_lowercase().starts_with("image/"));
+
+    if is_disguised_image_media {
+        let mut upstream = resp.bytes_stream();
+        match upstream.next().await {
+            Some(Ok(first_chunk)) => {
+                let sniffed_ct =
+                    sniff_disguised_media_content_type(&first_chunk).unwrap_or("video/mp2t");
+                builder = builder.header(header::CONTENT_TYPE, sniffed_ct);
+                state.metrics.record_media_response();
+                let chained = stream::once(async move { Ok::<_, reqwest::Error>(first_chunk) })
+                    .chain(upstream);
+                return build_streamed_media_response(builder, chained, &state.metrics);
+            }
+            Some(Err(e)) => {
+                state.metrics.record_upstream_error();
+                return cors_error_response(
+                    StatusCode::BAD_GATEWAY,
+                    format!("Upstream stream error: {e}"),
+                );
+            }
+            None => {
+                state.metrics.record_media_response();
+                return builder.body(Body::empty()).unwrap_or_else(|_| {
+                    cors_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Response build error")
+                });
+            }
+        }
+    }
+
     // Some providers (e.g. TRAnimeİzle `/w/<token>` and `/w/<token>/v0`) serve HLS
     // playlists with `Content-Type: application/octet-stream` and no `.m3u8` suffix.
     // Peek the first chunk and rewrite as HLS when it starts with `#EXTM3U`, while
@@ -1307,6 +1357,16 @@ fn build_rewritten_hls_response(
     builder
         .body(Body::from(rewritten))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn sniff_disguised_media_content_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 8 && matches!(&bytes[4..8], b"ftyp" | b"styp" | b"moof" | b"moov" | b"sidx") {
+        Some("video/mp4")
+    } else if bytes.first() == Some(&0x47) {
+        Some("video/mp2t")
+    } else {
+        None
+    }
 }
 
 fn normalize_media_content_type(content_type: &str) -> &str {
@@ -1698,7 +1758,12 @@ async fn handle_subtitle(
         ) {
             return cors_error_response(status, msg);
         }
-        let cache_key = build_subtitle_cache_key(&entry.url, &entry.headers, None, &entry.format);
+        let cache_key = build_subtitle_cache_key(
+            &entry.url,
+            &entry.headers,
+            entry.fallback_headers.as_ref(),
+            &entry.format,
+        );
         let cached = state
             .subtitle_cache
             .write()
@@ -1736,7 +1801,7 @@ async fn handle_subtitle(
                 &state,
                 &entry.url,
                 &entry.headers,
-                None,
+                entry.fallback_headers.as_ref(),
                 &entry.format,
             )
             .await
@@ -1749,7 +1814,7 @@ async fn handle_subtitle(
                 &state,
                 &entry.url,
                 &entry.headers,
-                None,
+                entry.fallback_headers.as_ref(),
                 &entry.format,
             )
             .await
@@ -3415,5 +3480,34 @@ audio/index.m3u8
 
         assert_eq!(*methods.lock().unwrap(), vec!["HEAD", "GET"]);
         let _ = server.await;
+    }
+
+    #[test]
+    fn sniffs_disguised_fmp4_and_mpegts_media_content_types() {
+        assert_eq!(
+            sniff_disguised_media_content_type(b"\x00\x00\x00\x18ftypisom"),
+            Some("video/mp4")
+        );
+        assert_eq!(
+            sniff_disguised_media_content_type(b"\x00\x00\x00\x18stypmsdh"),
+            Some("video/mp4")
+        );
+        assert_eq!(
+            sniff_disguised_media_content_type(b"\x00\x00\x00\x10moof\x00\x00"),
+            Some("video/mp4")
+        );
+        assert_eq!(
+            sniff_disguised_media_content_type(b"\x00\x00\x00\x10moov\x00\x00"),
+            Some("video/mp4")
+        );
+        assert_eq!(
+            sniff_disguised_media_content_type(b"\x00\x00\x00\x10sidx\x00\x00"),
+            Some("video/mp4")
+        );
+        assert_eq!(
+            sniff_disguised_media_content_type(&[0x47, 0x40, 0x11, 0x10]),
+            Some("video/mp2t")
+        );
+        assert_eq!(sniff_disguised_media_content_type(b"\x89PNG\r\n\x1a\n"), None);
     }
 }

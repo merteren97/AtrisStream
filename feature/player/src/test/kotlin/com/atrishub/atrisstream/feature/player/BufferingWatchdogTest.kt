@@ -5,7 +5,9 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -74,5 +76,16 @@ class BufferingWatchdogTest {
         assertEquals(2, AtrisPlayerState.nextFallbackServerIndex(1, 3, setOf(0, 1)))
         assertEquals(0, AtrisPlayerState.nextFallbackServerIndex(1, 3, setOf(1, 2)))
         assertNull(AtrisPlayerState.nextFallbackServerIndex(2, 3, setOf(0, 1, 2)))
+    }
+
+    @Test
+    fun `shouldAutoFallbackOnHttpCode allows 403 404 and server errors only`() {
+        assertTrue(AtrisPlayerState.shouldAutoFallbackOnHttpCode(403))
+        assertTrue(AtrisPlayerState.shouldAutoFallbackOnHttpCode(404))
+        assertTrue(AtrisPlayerState.shouldAutoFallbackOnHttpCode(410))
+        assertTrue(AtrisPlayerState.shouldAutoFallbackOnHttpCode(429))
+        assertTrue(AtrisPlayerState.shouldAutoFallbackOnHttpCode(502))
+        assertFalse(AtrisPlayerState.shouldAutoFallbackOnHttpCode(200))
+        assertFalse(AtrisPlayerState.shouldAutoFallbackOnHttpCode(400))
     }
 }

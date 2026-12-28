@@ -413,6 +413,27 @@ pub struct MpvAudioTrack {
     pub original: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MpvSubtitleTrack {
+    pub id: i64,
+    pub title: Option<String>,
+    pub lang: Option<String>,
+    pub selected: bool,
+    #[serde(default)]
+    pub external: bool,
+    #[serde(default)]
+    pub external_filename: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MpvSubtitleError {
+    pub url: String,
+    pub label: String,
+    pub code: i32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MpvPlaybackState {
@@ -427,6 +448,8 @@ pub struct MpvPlaybackState {
     pub error: Option<String>,
     #[serde(default)]
     pub audio_tracks: Vec<MpvAudioTrack>,
+    #[serde(default)]
+    pub sub_tracks: Vec<MpvSubtitleTrack>,
 }
 
 impl Default for MpvPlaybackState {
@@ -442,6 +465,7 @@ impl Default for MpvPlaybackState {
             eof_reached: false,
             error: None,
             audio_tracks: Vec::new(),
+            sub_tracks: Vec::new(),
         }
     }
 }
@@ -535,6 +559,9 @@ impl MpvController {
             if !formatted_headers.is_empty() {
                 let _ = api.set_option_string_list(ctx, "http-header-fields", &formatted_headers);
             }
+            // Allow disguised HLS segment extensions (.png/.jpg from vumeto/bingr/flixcloud).
+            // Best-effort so older libmpv builds never fail initialization.
+            let _ = api.set_option_str(ctx, "demuxer-lavf-o", "allowed_extensions=ALL");
 
             if let Some(pos_ms) = resume_position_ms.filter(|&ms| ms > 0) {
                 let start_sec = format!("+{:.3}", pos_ms as f64 / 1000.0);
@@ -579,6 +606,7 @@ impl MpvController {
                 eof_reached: false,
                 error: None,
                 audio_tracks: Vec::new(),
+                sub_tracks: Vec::new(),
             };
             let _ = app_handle.emit("mpv-state", st.clone());
         }
@@ -606,16 +634,26 @@ impl MpvController {
             let mut seen_duration = false;
             let mut recovery_attempts: u8 = 0;
             let mut last_recovery_at = Instant::now();
+            let mut in_flight_sub: Option<(String, String)> = None;
             // One outstanding command preserves track order without blocking timing events.
-            let mut add_next_subtitle = || {
+            let mut add_next_subtitle = |slot: &mut Option<(String, String)>| {
                 for sub in pending_subtitles.by_ref() {
                     let args = ["sub-add", &sub.url, "auto", &sub.label, &sub.language];
                     if thread_api
                         .dispatch(ctx_ptr, &args, Some(SUBTITLE_REPLY))
                         .is_ok()
                     {
+                        *slot = Some((sub.url, sub.label));
                         break;
                     }
+                    let _ = app_handle.emit(
+                        "mpv-subtitle-error",
+                        MpvSubtitleError {
+                            url: sub.url,
+                            label: sub.label,
+                            code: -1,
+                        },
+                    );
                 }
             };
 
@@ -652,12 +690,24 @@ impl MpvController {
                             let _ = app_handle.emit("mpv-state", st.clone());
                         }
 
-                        add_next_subtitle();
+                        add_next_subtitle(&mut in_flight_sub);
                     }
                     MPV_EVENT_COMMAND_REPLY
                         if file_loaded && ev.reply_userdata == SUBTITLE_REPLY =>
                     {
-                        add_next_subtitle();
+                        if let Some((url, label)) = in_flight_sub.take() {
+                            if ev.error < 0 {
+                                let _ = app_handle.emit(
+                                    "mpv-subtitle-error",
+                                    MpvSubtitleError {
+                                        url,
+                                        label,
+                                        code: ev.error,
+                                    },
+                                );
+                            }
+                        }
+                        add_next_subtitle(&mut in_flight_sub);
                     }
                     MPV_EVENT_COMMAND_REPLY if ev.reply_userdata == AMBIENT_REPLY => {
                         ambient_pending = false;
@@ -744,9 +794,14 @@ impl MpvController {
                                     }
                                     ("track-list", MPV_FORMAT_NODE) => {
                                         let node = unsafe { &*prop.data.cast::<MpvNode>() };
-                                        let tracks = unsafe { parse_audio_tracks_from_node(node) };
-                                        if st.audio_tracks != tracks {
-                                            st.audio_tracks = tracks;
+                                        let (audio_tracks, sub_tracks) =
+                                            unsafe { parse_tracks_from_node(node) };
+                                        if st.audio_tracks != audio_tracks {
+                                            st.audio_tracks = audio_tracks;
+                                            changed = true;
+                                        }
+                                        if st.sub_tracks != sub_tracks {
+                                            st.sub_tracks = sub_tracks;
                                             changed = true;
                                         }
                                     }
@@ -901,10 +956,22 @@ impl MpvController {
         sess.api.set_property_str(sess.handle.0, "aid", &val)
     }
 
-    pub fn add_subtitle(&self, url: &str) -> Result<(), String> {
+    pub fn add_subtitle(
+        &self,
+        url: &str,
+        label: Option<&str>,
+        lang: Option<&str>,
+    ) -> Result<(), String> {
         let guard = self.session.lock().map_err(|_| "Session lock poisoned")?;
         let sess = guard.as_ref().ok_or("No active mpv session")?;
-        sess.api.command(sess.handle.0, &["sub-add", url, "select"])
+        match (label, lang) {
+            (Some(title), Some(l)) => {
+                sess.api
+                    .command(sess.handle.0, &["sub-add", url, "auto", title, l])
+            }
+            (Some(title), None) => sess.api.command(sess.handle.0, &["sub-add", url, "auto", title]),
+            _ => sess.api.command(sess.handle.0, &["sub-add", url, "auto"]),
+        }
     }
 
     pub fn set_sub_delay(&self, delay_secs: f64) -> Result<(), String> {
@@ -1140,16 +1207,17 @@ fn subtitle_appearance_properties(appearance: &SubtitleAppearance) -> Vec<(&'sta
     ]
 }
 
-unsafe fn parse_audio_tracks_from_node(node: &MpvNode) -> Vec<MpvAudioTrack> {
+unsafe fn parse_tracks_from_node(node: &MpvNode) -> (Vec<MpvAudioTrack>, Vec<MpvSubtitleTrack>) {
     if node.format != MPV_FORMAT_NODE_ARRAY || node.u.list.is_null() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let list = &*node.u.list;
     if list.num <= 0 || list.values.is_null() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
 
-    let mut tracks = Vec::new();
+    let mut audio_tracks = Vec::new();
+    let mut sub_tracks = Vec::new();
     let count = list.num as usize;
     for i in 0..count {
         let item = &*list.values.add(i);
@@ -1167,6 +1235,8 @@ unsafe fn parse_audio_tracks_from_node(node: &MpvNode) -> Vec<MpvAudioTrack> {
         let mut lang: Option<String> = None;
         let mut selected = false;
         let mut original = false;
+        let mut external = false;
+        let mut external_filename: Option<String> = None;
 
         let map_count = map.num as usize;
         for j in 0..map_count {
@@ -1201,23 +1271,52 @@ unsafe fn parse_audio_tracks_from_node(node: &MpvNode) -> Vec<MpvAudioTrack> {
                 "selected" if val.format == MPV_FORMAT_FLAG => {
                     selected = val.u.flag != 0;
                 }
+                "external" if val.format == MPV_FORMAT_FLAG => {
+                    external = val.u.flag != 0;
+                }
+                "external-filename" if val.format == MPV_FORMAT_STRING && !val.u.string.is_null() => {
+                    let s = CStr::from_ptr(val.u.string).to_string_lossy().into_owned();
+                    if !s.trim().is_empty() {
+                        external_filename = Some(s);
+                    }
+                }
                 _ => {}
             }
         }
 
-        if track_type.as_deref() == Some("audio") {
-            if let Some(track_id) = id {
-                tracks.push(MpvAudioTrack {
-                    id: track_id,
-                    title,
-                    lang,
-                    selected,
-                    original,
-                });
+        match track_type.as_deref() {
+            Some("audio") => {
+                if let Some(track_id) = id {
+                    audio_tracks.push(MpvAudioTrack {
+                        id: track_id,
+                        title,
+                        lang,
+                        selected,
+                        original,
+                    });
+                }
             }
+            Some("sub") => {
+                if let Some(track_id) = id {
+                    sub_tracks.push(MpvSubtitleTrack {
+                        id: track_id,
+                        title,
+                        lang,
+                        selected,
+                        external,
+                        external_filename,
+                    });
+                }
+            }
+            _ => {}
         }
     }
-    tracks
+    (audio_tracks, sub_tracks)
+}
+
+#[cfg(test)]
+unsafe fn parse_audio_tracks_from_node(node: &MpvNode) -> Vec<MpvAudioTrack> {
+    parse_tracks_from_node(node).0
 }
 
 #[cfg(test)]

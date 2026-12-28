@@ -362,6 +362,21 @@ export interface MpvAudioTrack {
   selected: boolean;
 }
 
+export interface MpvSubtitleTrack {
+  id: number;
+  title?: string | null;
+  lang?: string | null;
+  selected: boolean;
+  external?: boolean;
+  externalFilename?: string | null;
+}
+
+export interface MpvSubtitleError {
+  url: string;
+  label: string;
+  code: number;
+}
+
 export interface MpvPlaybackState {
   active?: boolean;
   paused: boolean;
@@ -373,6 +388,7 @@ export interface MpvPlaybackState {
   eofReached: boolean;
   activeSubtitleId?: number | null;
   audioTracks?: MpvAudioTrack[];
+  subTracks?: MpvSubtitleTrack[];
   error?: string | null;
 }
 

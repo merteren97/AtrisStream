@@ -51,6 +51,7 @@ import { api } from "../../lib/tauri";
 import { useAppStore } from "../../store/appStore";
 import type {
   MpvAudioTrack,
+  MpvSubtitleTrack,
   AppPreferences,
   PlayerSession,
   StreamSource,
@@ -327,11 +328,16 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     moved: boolean;
   } | null>(null);
   const mpvRegisteredSubUrlsRef = useRef<Set<string>>(new Set());
+  const mpvProxyUrlMapRef = useRef<Map<string, string>>(new Map());
+  const mpvProxyToOrigMapRef = useRef<Map<string, string>>(new Map());
   const mpvLoadedRef = useRef(false);
+  const [mpvSubTracks, setMpvSubTracks] = useState<MpvSubtitleTrack[]>([]);
   const pendingSelectSubIdxRef = useRef<number | null>(null);
   const userSelectedSubRef = useRef(false);
   const subtitleAppearanceRef = useRef(prefs.subtitleAppearance);
   subtitleAppearanceRef.current = prefs.subtitleAppearance;
+  const preferredSubtitleLangRef = useRef(prefs.preferredSubtitleLang);
+  preferredSubtitleLangRef.current = prefs.preferredSubtitleLang;
   const manualOrientationLockUntilRef = useRef(0);
   const orientationSettleTimerRef = useRef<number | null>(null);
 
@@ -518,6 +524,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         session.seasonNumber,
         session.episodeNumber
       ),
+    retry: false,
   });
 
   // Keep the current stream stable when remembering a manual track change.
@@ -1083,10 +1090,28 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     if (!useLibmpv || !activeStream) return;
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    const initialSubs = [...allSubtitlesRef.current];
+    let unlistenSubErr: (() => void) | undefined;
+    const initialSubs = [...allSubtitlesRef.current].filter(
+      (s) => !s.embeddedSource
+    );
     mpvLoadedRef.current = false;
     let lastAudio: MpvAudioTrack[] | undefined;
+    let lastSubs: MpvSubtitleTrack[] | undefined;
     mpvRegisteredSubUrlsRef.current = new Set(initialSubs.map((s) => s.url));
+    mpvProxyUrlMapRef.current.clear();
+    mpvProxyToOrigMapRef.current.clear();
+    setMpvSubTracks([]);
+    setNativeSubTracks([]);
+
+    const isLocalUrl = (u: string) => {
+      const lower = u.trim().toLowerCase();
+      return (
+        lower.startsWith("http://127.0.0.1:") ||
+        lower.startsWith("http://localhost:") ||
+        lower.startsWith("memory://") ||
+        lower.startsWith("blob:")
+      );
+    };
 
     (async () => {
       setBuffering(true);
@@ -1123,6 +1148,41 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               setSelectedAudioIdx(selected.id);
             }
           }
+          if (st.subTracks && (lastSubs?.length !== st.subTracks.length ||
+              st.subTracks.some((track, i) => {
+                const prev = lastSubs?.[i];
+                return !prev || prev.id !== track.id || prev.title !== track.title ||
+                  prev.lang !== track.lang || prev.selected !== track.selected ||
+                  prev.external !== track.external || prev.externalFilename !== track.externalFilename;
+              }))) {
+            lastSubs = st.subTracks;
+            setMpvSubTracks(st.subTracks);
+            const embedded: PlayerSubtitleTrack[] = st.subTracks
+              .filter((tr) => !tr.external)
+              .map((tr) => ({
+                id: `mpv-sub-${tr.id}`,
+                url: `mpv-sub://${tr.id}`,
+                language: tr.lang || "und",
+                label: tr.title || tr.lang || `Track ${tr.id}`,
+                format: "VTT",
+                headers: {},
+                isExternal: false,
+                embeddedSource: "native",
+                embeddedIndex: tr.id,
+              }));
+            setNativeSubTracks((prev) =>
+              prev.length === embedded.length &&
+              prev.every(
+                (t, idx) =>
+                  t.id === embedded[idx].id &&
+                  t.label === embedded[idx].label &&
+                  t.language === embedded[idx].language &&
+                  t.embeddedIndex === embedded[idx].embeddedIndex
+              )
+                ? prev
+                : embedded
+            );
+          }
           if (st.error) setErrorMsg(st.error);
           if (st.eofReached) {
             void finishEpisode();
@@ -1133,6 +1193,42 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           return;
         }
         unlisten = unlistenFn;
+
+        const unlistenSubErrFn = await api.onMpvSubtitleError((err) => {
+          if (cancelled) return;
+          const origUrl = mpvProxyToOrigMapRef.current.get(err.url) ?? err.url;
+          failedAutoSubUrlsRef.current.add(origUrl);
+          const currentIdx = selectedSubIdxRef.current;
+          const currentUrl =
+            (currentIdx !== null
+              ? allSubtitlesRef.current[currentIdx]?.url
+              : null) ?? selectedSubUrlRef.current;
+          const prefLang = preferredSubtitleLangRef.current;
+          if (
+            !userSelectedSubRef.current &&
+            currentUrl === origUrl &&
+            prefLang &&
+            prefLang !== "off"
+          ) {
+            const nextIdx = findBestAutoSubtitleIndex(
+              allSubtitlesRef.current,
+              prefLang,
+              failedAutoSubUrlsRef.current
+            );
+            if (nextIdx >= 0 && nextIdx !== currentIdx) {
+              setSelectedSubIdx(nextIdx);
+              return;
+            }
+          }
+          if (currentUrl === origUrl) {
+            setSubFetchError(`Subtitle load failed (${err.label || "track"})`);
+          }
+        });
+        if (cancelled) {
+          unlistenSubErrFn();
+          return;
+        }
+        unlistenSubErr = unlistenSubErrFn;
 
         const needsLocalProxy = Object.keys(activeStream.headers ?? {}).some((k) =>
           k.toLowerCase().startsWith("x-atris-")
@@ -1146,11 +1242,43 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           : activeStream.url;
         if (cancelled || exitingRef.current) return;
 
+        // Register all external subtitles through atris-proxy so libmpv gets proper
+        // per-track headers (with fallback retry), gzip/charset decoding, and UTF-8 WebVTT.
+        const proxiedSubs: SubtitleTrack[] = [];
+        for (const sub of initialSubs) {
+          if (cancelled || exitingRef.current) return;
+          if (!isLocalUrl(sub.url) && sub.url.startsWith("http")) {
+            try {
+              const proxyUrl = await api.registerProxySubtitle(
+                sub.url,
+                sub.headers ?? {},
+                sub.format,
+                activeStream.headers
+              );
+              mpvProxyUrlMapRef.current.set(sub.url, proxyUrl);
+              mpvProxyToOrigMapRef.current.set(proxyUrl, sub.url);
+              proxiedSubs.push({
+                ...sub,
+                url: proxyUrl,
+                headers: {},
+              });
+            } catch {
+              // Keep raw URL as last resort so commands.rs can retry registration
+              proxiedSubs.push(sub);
+            }
+          } else {
+            mpvProxyUrlMapRef.current.set(sub.url, sub.url);
+            mpvProxyToOrigMapRef.current.set(sub.url, sub.url);
+            proxiedSubs.push(sub);
+          }
+        }
+        if (cancelled || exitingRef.current) return;
+
         await api.mpvLoad({
           url: mpvStreamUrl,
           headers: needsLocalProxy ? {} : activeStream.headers,
           resumePositionMs: latestPosRef.current,
-          subtitles: initialSubs,
+          subtitles: proxiedSubs,
           subtitleAppearance: subtitleAppearanceRef.current,
           topInsetLogical: isFullscreenRef.current ? 0 : 36,
         });
@@ -1173,7 +1301,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       cancelled = true;
       mpvLoadedRef.current = false;
       mpvRegisteredSubUrlsRef.current.clear();
+      mpvProxyUrlMapRef.current.clear();
+      mpvProxyToOrigMapRef.current.clear();
       unlisten?.();
+      unlistenSubErr?.();
       api.mpvStop().catch(() => {});
     };
   }, [
@@ -1187,13 +1318,44 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const selectedSubIdxRef = useRef(selectedSubIdx);
   selectedSubIdxRef.current = selectedSubIdx;
 
-  // Sync selectedSubIdx with libmpv once mpvLoad completes
+  // Match logical subtitle track to actual libmpv track-list sid (never assume idx + 1)
+  const resolveMpvSid = useCallback(
+    (sub: PlayerSubtitleTrack | undefined): number | null => {
+      if (!sub) return null;
+      if (sub.embeddedSource === "native" && sub.embeddedIndex != null) {
+        return sub.embeddedIndex;
+      }
+      const proxyUrl = mpvProxyUrlMapRef.current.get(sub.url) ?? sub.url;
+      const matched = mpvSubTracks.find(
+        (tr) =>
+          tr.external &&
+          (tr.externalFilename === proxyUrl || tr.externalFilename === sub.url)
+      );
+      return matched ? matched.id : null;
+    },
+    [mpvSubTracks]
+  );
+
+  // Sync selectedSubIdx with libmpv reactively using real sid from track-list
   useEffect(() => {
     if (!useLibmpv || mpvReadyEpoch === 0) return;
-    if (pendingSelectSubIdxRef.current !== null) return;
-    const idx = selectedSubIdxRef.current;
-    void api.mpvSelectSubtitle(idx !== null ? idx + 1 : null).catch(() => {});
-  }, [useLibmpv, mpvReadyEpoch]);
+    if (selectedSubIdx === null) {
+      if (mpvSubTracks.some((tr) => tr.selected)) {
+        void api.mpvSelectSubtitle(null).catch(() => {});
+      }
+      return;
+    }
+    const sub = allSubtitles[selectedSubIdx];
+    selectedSubUrlRef.current = sub?.url ?? null;
+    const sid = resolveMpvSid(sub);
+    if (sid !== null) {
+      pendingSelectSubIdxRef.current = null;
+      const currentSelected = mpvSubTracks.find((tr) => tr.selected);
+      if (currentSelected?.id !== sid) {
+        void api.mpvSelectSubtitle(sid).catch(() => {});
+      }
+    }
+  }, [useLibmpv, mpvReadyEpoch, selectedSubIdx, allSubtitles, mpvSubTracks, resolveMpvSid]);
 
   // Live-update libmpv subtitle appearance without restarting playback
   useEffect(() => {
@@ -1203,7 +1365,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       .catch(() => {});
   }, [useLibmpv, prefs.subtitleAppearance]);
 
-  // Register newly added extraSubtitles with libmpv without duplicating tracks already passed to mpvLoad
+  // Register newly added extraSubtitles with libmpv through atris-proxy
   useEffect(() => {
     if (!useLibmpv || !activeStream || !mpvLoadedRef.current) return;
     const pending = extraSubtitles.filter(
@@ -1211,18 +1373,49 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     );
     if (pending.length === 0) return;
 
+    const isLocalUrl = (u: string) => {
+      const lower = u.trim().toLowerCase();
+      return (
+        lower.startsWith("http://127.0.0.1:") ||
+        lower.startsWith("http://localhost:") ||
+        lower.startsWith("memory://") ||
+        lower.startsWith("blob:")
+      );
+    };
+
     let cancelled = false;
     (async () => {
       for (const sub of pending) {
         if (cancelled) break;
         if (mpvRegisteredSubUrlsRef.current.has(sub.url)) continue;
         mpvRegisteredSubUrlsRef.current.add(sub.url);
-        await api.mpvAddSubtitle(sub.url, sub.headers ?? {}).catch(() => {});
-      }
-      if (!cancelled && pendingSelectSubIdxRef.current !== null) {
-        const targetIdx = pendingSelectSubIdxRef.current;
-        pendingSelectSubIdxRef.current = null;
-        await api.mpvSelectSubtitle(targetIdx + 1).catch(() => {});
+        let resolvedUrl = sub.url;
+        if (!isLocalUrl(sub.url) && sub.url.startsWith("http")) {
+          try {
+            resolvedUrl = await api.registerProxySubtitle(
+              sub.url,
+              sub.headers ?? {},
+              sub.format,
+              activeStream.headers
+            );
+            mpvProxyUrlMapRef.current.set(sub.url, resolvedUrl);
+            mpvProxyToOrigMapRef.current.set(resolvedUrl, sub.url);
+          } catch {
+            // Fall through so commands.rs can register defensively
+          }
+        } else {
+          mpvProxyUrlMapRef.current.set(sub.url, sub.url);
+          mpvProxyToOrigMapRef.current.set(sub.url, sub.url);
+        }
+        if (cancelled) break;
+        await api
+          .mpvAddSubtitle(resolvedUrl, sub.headers ?? {}, {
+            fallbackHeaders: activeStream.headers,
+            format: sub.format,
+            label: sub.label,
+            lang: sub.language,
+          })
+          .catch(() => {});
       }
     })();
 
@@ -2401,12 +2594,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           userSelectedSubRef.current = true;
           selectedSubUrlRef.current = firstMatch.url;
           setSelectedSubIdx(targetIdx);
-          if (useLibmpv) {
-            if (uniqueNew.some((s) => s.url === firstMatch.url)) {
-              pendingSelectSubIdxRef.current = targetIdx;
-            } else {
-              await api.mpvSelectSubtitle(targetIdx + 1).catch(() => {});
-            }
+          if (useLibmpv && uniqueNew.some((s) => s.url === firstMatch.url)) {
+            pendingSelectSubIdxRef.current = targetIdx;
           }
         }
       }
@@ -3007,9 +3196,6 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                           userSelectedSubRef.current = true;
                           selectedSubUrlRef.current = sub.url;
                           setSelectedSubIdx(idx);
-                          if (useLibmpv) {
-                            api.mpvSelectSubtitle(idx + 1).catch(() => {});
-                          }
                           if (prefs.rememberLastSubtitleLang !== false) {
                             const normalized =
                               normalizeSubtitleLang(sub.language) ||

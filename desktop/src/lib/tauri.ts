@@ -23,6 +23,7 @@ import type {
   MediaSourceLink,
   MediaType,
   MpvPlaybackState,
+  MpvSubtitleError,
   PagedResult,
   PairedDevice,
   PlayerCapabilities,
@@ -459,10 +460,16 @@ export const api = {
   registerProxySubtitle: (
     url: string,
     headers: Record<string, string>,
-    format: SubtitleFormat
+    format: SubtitleFormat,
+    fallbackHeaders?: Record<string, string> | null
   ) =>
     isTauriRuntime()
-      ? invoke<string>("register_proxy_subtitle", { url, headers, format })
+      ? invoke<string>("register_proxy_subtitle", {
+          url,
+          headers,
+          fallbackHeaders: fallbackHeaders ?? null,
+          format,
+        })
       : mockApi.registerProxySubtitle(url),
   fetchSubtitleVtt: (
     url: string,
@@ -527,9 +534,25 @@ export const api = {
     isTauriRuntime()
       ? invoke<void>("mpv_select_audio", { trackId })
       : mockApi.mpvSelectAudio(),
-  mpvAddSubtitle: (url: string, headers: Record<string, string>) =>
+  mpvAddSubtitle: (
+    url: string,
+    headers: Record<string, string>,
+    options?: {
+      fallbackHeaders?: Record<string, string> | null;
+      format?: SubtitleFormat;
+      label?: string;
+      lang?: string;
+    }
+  ) =>
     isTauriRuntime()
-      ? invoke<void>("mpv_add_subtitle", { url, headers })
+      ? invoke<void>("mpv_add_subtitle", {
+          url,
+          headers,
+          fallbackHeaders: options?.fallbackHeaders ?? null,
+          format: options?.format ?? null,
+          label: options?.label ?? null,
+          lang: options?.lang ?? null,
+        })
       : mockApi.mpvAddSubtitle(),
   mpvSetSubDelay: (delaySecs: number) =>
     isTauriRuntime()
@@ -552,6 +575,14 @@ export const api = {
   onMpvState: (handler: (state: MpvPlaybackState) => void): Promise<UnlistenFn> =>
     isTauriRuntime()
       ? listen<MpvPlaybackState>("mpv-state", (event) => handler(event.payload))
+      : Promise.resolve(() => {}),
+  onMpvSubtitleError: (
+    handler: (err: MpvSubtitleError) => void
+  ): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen<MpvSubtitleError>("mpv-subtitle-error", (event) =>
+          handler(event.payload)
+        )
       : Promise.resolve(() => {}),
 
   // LAN Device Sync & Backup

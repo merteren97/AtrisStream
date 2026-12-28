@@ -8,6 +8,7 @@ import com.atrishub.atrisstream.core.database.repository.AtrisRepository
 import com.atrishub.atrisstream.core.model.Episode
 import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.core.model.PlayerLaunchArgs
+import com.atrishub.atrisstream.core.model.StreamFormat
 import com.atrishub.atrisstream.core.model.StreamResult
 import com.atrishub.atrisstream.core.model.SubtitleAppearance
 import com.atrishub.atrisstream.core.model.SubtitleTrack
@@ -17,6 +18,10 @@ import com.atrishub.atrisstream.core.sourceengine.SourceManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -24,6 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 
 data class PlayerUiState(
     val launchArgs: PlayerLaunchArgs,
@@ -228,17 +234,25 @@ class PlayerViewModel(
                 val hasNext = episodeNum != null &&
                     seasonEpisodes.any { it.isReleased && it.episodeNumber > episodeNum }
 
-                val rawResult = provider.getStreams(
-                    mediaId = args.mediaId,
-                    type = args.type,
-                    season = args.seasonNumber,
-                    episode = args.episodeNumber
-                )
+                val rawResult = withTimeout(STREAM_FETCH_TIMEOUT_MS) {
+                    provider.getStreams(
+                        mediaId = args.mediaId,
+                        type = args.type,
+                        season = args.seasonNumber,
+                        episode = args.episodeNumber
+                    )
+                }
                 if (rawResult.streams.isEmpty()) {
                     error("No playable streams returned by source.")
                 }
-                val sniffedStreams = withContext(Dispatchers.IO) {
-                    rawResult.streams.map { sourceManager.sniffDisguisedHlsStream(it) }
+                val sniffedStreams = if (rawResult.streams.any { it.format == StreamFormat.UNKNOWN }) {
+                    coroutineScope {
+                        rawResult.streams.map { stream ->
+                            async(Dispatchers.IO) { sourceManager.sniffDisguisedHlsStream(stream) }
+                        }.awaitAll()
+                    }
+                } else {
+                    rawResult.streams
                 }
                 val result = rawResult.copy(streams = sniffedStreams)
                 result to hasNext
@@ -250,13 +264,23 @@ class PlayerViewModel(
                     hasNextEpisode = hasNext
                 )
             }.onFailure { throwable ->
-                if (throwable is CancellationException) throw throwable
+                if (throwable is CancellationException && throwable !is TimeoutCancellationException) {
+                    throw throwable
+                }
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
-                    error = throwable.message ?: "Failed to load stream"
+                    error = if (throwable is TimeoutCancellationException) {
+                        "Source timed out while loading streams. Please retry."
+                    } else {
+                        throwable.message ?: "Failed to load stream"
+                    }
                 )
             }
         }
+    }
+
+    companion object {
+        internal const val STREAM_FETCH_TIMEOUT_MS = 30_000L
     }
 
     class Factory(

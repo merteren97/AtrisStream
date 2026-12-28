@@ -908,12 +908,16 @@ pub async fn register_proxy_subtitle(
     state: State<'_, AppState>,
     url: String,
     headers: Option<HashMap<String, String>>,
+    fallback_headers: Option<HashMap<String, String>>,
     format: SubtitleFormat,
 ) -> Result<String, String> {
     state.proxy.ensure_alive().await?;
-    Ok(state
-        .proxy
-        .register_subtitle(url, headers.unwrap_or_default(), format))
+    Ok(state.proxy.register_subtitle_with_fallback(
+        url,
+        headers.unwrap_or_default(),
+        fallback_headers,
+        format,
+    ))
 }
 
 #[tauri::command]
@@ -956,6 +960,14 @@ pub async fn convert_inline_subtitle_vtt(
     atris_proxy::StreamProxyServer::convert_inline_subtitle_vtt(&content, format)
 }
 
+fn is_local_subtitle_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://127.0.0.1:")
+        || lower.starts_with("http://localhost:")
+        || lower.starts_with("memory://")
+        || lower.starts_with("blob:")
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn mpv_load(
@@ -973,7 +985,29 @@ pub async fn mpv_load(
     let appearance = subtitle_appearance.unwrap_or(prefs.subtitle_appearance);
     let mpv = Arc::clone(&state.mpv);
     let headers = headers.unwrap_or_default();
-    let subtitles = subtitles.unwrap_or_default();
+    let mut subtitles = subtitles.unwrap_or_default();
+    let needs_proxy = subtitles
+        .iter()
+        .any(|s| !is_local_subtitle_url(&s.url) && s.url.starts_with("http"));
+    if needs_proxy {
+        state.proxy.ensure_alive().await?;
+        let fallback = if headers.is_empty() {
+            None
+        } else {
+            Some(headers.clone())
+        };
+        for sub in &mut subtitles {
+            if !is_local_subtitle_url(&sub.url) && sub.url.starts_with("http") {
+                sub.url = state.proxy.register_subtitle_with_fallback(
+                    sub.url.clone(),
+                    sub.headers.clone(),
+                    fallback.clone(),
+                    sub.format.clone(),
+                );
+                sub.headers.clear();
+            }
+        }
+    }
     let top_inset = top_inset_logical.unwrap_or(36.0);
     let hw_dec = prefs.hardware_decoding;
     tokio::task::spawn_blocking(move || {
@@ -1044,13 +1078,31 @@ pub async fn mpv_select_audio(
         .select_audio(track_id.map(|id| id.to_string()))
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn mpv_add_subtitle(
     state: State<'_, AppState>,
     url: String,
-    _headers: Option<HashMap<String, String>>,
+    headers: Option<HashMap<String, String>>,
+    fallback_headers: Option<HashMap<String, String>>,
+    format: Option<SubtitleFormat>,
+    label: Option<String>,
+    lang: Option<String>,
 ) -> Result<(), String> {
-    state.mpv.add_subtitle(&url)
+    let resolved_url = if !is_local_subtitle_url(&url) && url.starts_with("http") {
+        state.proxy.ensure_alive().await?;
+        state.proxy.register_subtitle_with_fallback(
+            url,
+            headers.unwrap_or_default(),
+            fallback_headers,
+            format.unwrap_or(SubtitleFormat::VTT),
+        )
+    } else {
+        url
+    };
+    state
+        .mpv
+        .add_subtitle(&resolved_url, label.as_deref(), lang.as_deref())
 }
 
 #[tauri::command]

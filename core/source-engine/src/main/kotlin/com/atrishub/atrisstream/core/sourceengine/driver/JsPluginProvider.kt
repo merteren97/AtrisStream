@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -179,18 +180,23 @@ class JsPluginProvider(
             activeEvaluations.incrementAndGet()
         }
         return try {
-            withContext(jsDispatcher) {
-                if (closed.get()) {
-                    throw CancellationException("JsPluginProvider(${manifest.id}) is closed")
+            withTimeout(JS_EVAL_DEADLINE_MS) {
+                withContext(jsDispatcher) {
+                    try {
+                        if (closed.get()) {
+                            throw CancellationException("JsPluginProvider(${manifest.id}) is closed")
+                        }
+                        val runtime = ensureRuntime()
+                        val result = runtime.evaluate(expression)
+                        result?.toString() ?: throw IllegalStateException("QuickJS returned null for $expression")
+                    } finally {
+                        activeEvaluations.decrementAndGet()
+                    }
                 }
-                val runtime = ensureRuntime()
-                val result = runtime.evaluate(expression)
-                result?.toString() ?: throw IllegalStateException("QuickJS returned null for $expression")
             }
         } catch (e: RejectedExecutionException) {
-            throw CancellationException("JsPluginProvider(${manifest.id}) executor shut down", e)
-        } finally {
             activeEvaluations.decrementAndGet()
+            throw CancellationException("JsPluginProvider(${manifest.id}) executor shut down", e)
         }
     }
 
@@ -272,6 +278,8 @@ class JsPluginProvider(
     )
 
     companion object {
+        private const val JS_EVAL_DEADLINE_MS = 35_000L
+
         private val json = Json {
             ignoreUnknownKeys = true
             isLenient = true

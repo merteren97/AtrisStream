@@ -18,6 +18,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -224,6 +225,18 @@ class AtrisPlayerState(
 
         override fun onPlayerError(error: PlaybackException) {
             bufferingWatchdog.cancel()
+            val httpCode = findHttpResponseCode(error)
+            if (httpCode != null && shouldAutoFallbackOnHttpCode(httpCode)) {
+                val nextIndex = nextFallbackServerIndex(
+                    currentIndex = currentStreamIndex,
+                    totalCount = streams.size,
+                    triedIndices = triedStreamIndices
+                )
+                if (nextIndex != null) {
+                    switchServer(nextIndex)
+                    return
+                }
+            }
             isBuffering = false
             playbackError = error.localizedMessage ?: "Playback failed (${error.errorCodeName})"
         }
@@ -640,6 +653,22 @@ class AtrisPlayerState(
 
     companion object {
         internal const val BUFFERING_TIMEOUT_MS = 18_000L
+
+        internal fun shouldAutoFallbackOnHttpCode(code: Int): Boolean =
+            code == 403 || code == 404 || code == 410 || code == 429 || code in 500..599
+
+        internal fun findHttpResponseCode(error: Throwable?): Int? {
+            var current = error
+            var depth = 0
+            while (current != null && depth < 8) {
+                if (current is HttpDataSource.InvalidResponseCodeException) {
+                    return current.responseCode
+                }
+                current = current.cause
+                depth++
+            }
+            return null
+        }
 
         internal fun nextFallbackServerIndex(
             currentIndex: Int,
