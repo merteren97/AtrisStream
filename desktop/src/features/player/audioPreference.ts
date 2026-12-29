@@ -51,7 +51,7 @@ export type NativeAudioTrackListLike = {
 export type PendingAudioSwitch = { targetIndex: number; untilMs: number };
 export type AppliedAudioPref = { stream: unknown; pref: string };
 
-export const NATIVE_AUDIO_SWITCH_GUARD_MS = 1000;
+export const NATIVE_AUDIO_SWITCH_GUARD_MS = 2500;
 
 export function selectNativeAudioTrack(
   tracks: NativeAudioTrackListLike | null | undefined,

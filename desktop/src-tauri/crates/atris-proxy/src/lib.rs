@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 const MAX_REGISTRY_ENTRIES: usize = 256;
 const MAX_SUBTITLE_CACHE_ENTRIES: usize = 16;
+const MAX_DISGUISED_MIME_CACHE_ENTRIES: usize = 512;
 const SUBTITLE_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 const LIVENESS_CACHE_MS: u64 = 5_000;
 const MAX_SNIFFED_HLS_BYTES: usize = 2 * 1024 * 1024;
@@ -151,6 +152,7 @@ struct RegisteredSubtitle {
     inline_content: Option<String>,
     headers: HashMap<String, String>,
     fallback_headers: Option<HashMap<String, String>>,
+    fallback_urls: Vec<String>,
     format: SubtitleFormat,
 }
 
@@ -237,15 +239,45 @@ impl SubtitleCache {
     }
 }
 
+#[derive(Default)]
+struct DisguisedMimeCache {
+    items: HashMap<String, &'static str>,
+    order: VecDeque<String>,
+}
+
+impl DisguisedMimeCache {
+    fn get(&self, url: &str) -> Option<&'static str> {
+        self.items.get(url).copied()
+    }
+
+    fn insert(&mut self, url: String, mime: &'static str) {
+        if !self.items.contains_key(&url) {
+            self.order.push_back(url.clone());
+        }
+        self.items.insert(url, mime);
+        while self.items.len() > MAX_DISGUISED_MIME_CACHE_ENTRIES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.items.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+}
+
 fn build_subtitle_cache_key(
     url: &str,
     headers: &HashMap<String, String>,
     fallback_headers: Option<&HashMap<String, String>>,
+    fallback_urls: &[String],
     format: &SubtitleFormat,
 ) -> String {
-    let mut parts = Vec::with_capacity(headers.len() + 4);
+    let mut parts = Vec::with_capacity(headers.len() + fallback_urls.len() + 4);
     parts.push(format!("{format:?}"));
     parts.push(url.to_string());
+    for fb_url in fallback_urls {
+        parts.push(format!("u:{fb_url}"));
+    }
     let mut primary: Vec<(&str, &str)> = headers
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
@@ -274,6 +306,7 @@ struct ProxyState {
     streams: Arc<RwLock<Registry<RegisteredStream>>>,
     subtitles: Arc<RwLock<Registry<RegisteredSubtitle>>>,
     subtitle_cache: Arc<RwLock<SubtitleCache>>,
+    disguised_mime_cache: Arc<RwLock<DisguisedMimeCache>>,
     allow_loopback_upstream: Arc<AtomicBool>,
     metrics: Arc<ProxyMetrics>,
 }
@@ -336,6 +369,7 @@ impl StreamProxyServer {
             streams: Arc::new(RwLock::new(Registry::default())),
             subtitles: Arc::new(RwLock::new(Registry::default())),
             subtitle_cache: Arc::new(RwLock::new(SubtitleCache::default())),
+            disguised_mime_cache: Arc::new(RwLock::new(DisguisedMimeCache::default())),
             allow_loopback_upstream: Arc::new(AtomicBool::new(false)),
             metrics: Arc::new(ProxyMetrics::from_env()),
         };
@@ -513,11 +547,23 @@ impl StreamProxyServer {
         fallback_headers: Option<HashMap<String, String>>,
         format: SubtitleFormat,
     ) -> String {
+        self.register_subtitle_with_fallbacks(url, headers, fallback_headers, Vec::new(), format)
+    }
+
+    pub fn register_subtitle_with_fallbacks(
+        &self,
+        url: String,
+        headers: HashMap<String, String>,
+        fallback_headers: Option<HashMap<String, String>>,
+        fallback_urls: Vec<String>,
+        format: SubtitleFormat,
+    ) -> String {
         self.insert_registered_subtitle(RegisteredSubtitle {
             url,
             inline_content: None,
             headers,
             fallback_headers,
+            fallback_urls,
             format,
         })
     }
@@ -528,6 +574,7 @@ impl StreamProxyServer {
             inline_content: Some(content),
             headers: HashMap::new(),
             fallback_headers: None,
+            fallback_urls: Vec::new(),
             format,
         })
     }
@@ -545,7 +592,7 @@ impl StreamProxyServer {
         headers: &HashMap<String, String>,
         format: SubtitleFormat,
     ) -> Result<String, String> {
-        self.fetch_subtitle_vtt_with_fallback(url, headers, None, format)
+        self.fetch_subtitle_vtt_with_fallbacks(url, headers, None, &[], format)
             .await
     }
 
@@ -554,6 +601,18 @@ impl StreamProxyServer {
         url: &str,
         headers: &HashMap<String, String>,
         fallback_headers: Option<&HashMap<String, String>>,
+        format: SubtitleFormat,
+    ) -> Result<String, String> {
+        self.fetch_subtitle_vtt_with_fallbacks(url, headers, fallback_headers, &[], format)
+            .await
+    }
+
+    pub async fn fetch_subtitle_vtt_with_fallbacks(
+        &self,
+        url: &str,
+        headers: &HashMap<String, String>,
+        fallback_headers: Option<&HashMap<String, String>>,
+        fallback_urls: &[String],
         format: SubtitleFormat,
     ) -> Result<String, String> {
         if let Ok(parsed) = Url::parse(url) {
@@ -582,11 +641,17 @@ impl StreamProxyServer {
                         self.state.allow_loopback_upstream.load(Ordering::Acquire),
                     )
                     .map_err(|(_, msg)| msg)?;
+                    let effective_fallbacks = if fallback_urls.is_empty() {
+                        entry.fallback_urls.as_slice()
+                    } else {
+                        fallback_urls
+                    };
                     return fetch_and_convert_subtitle_upstream(
                         &self.state,
                         &entry.url,
                         &entry.headers,
                         fallback_headers.or(entry.fallback_headers.as_ref()),
+                        effective_fallbacks,
                         &entry.format,
                     )
                     .await
@@ -601,9 +666,16 @@ impl StreamProxyServer {
         )
         .map_err(|(_, msg)| msg)?;
 
-        fetch_and_convert_subtitle_upstream(&self.state, url, headers, fallback_headers, &format)
-            .await
-            .map_err(|(_, msg)| msg)
+        fetch_and_convert_subtitle_upstream(
+            &self.state,
+            url,
+            headers,
+            fallback_headers,
+            fallback_urls,
+            &format,
+        )
+        .await
+        .map_err(|(_, msg)| msg)
     }
 }
 
@@ -1173,7 +1245,18 @@ async fn proxy_media_url(
                     continue;
                 }
                 if let Ok(ct_str) = val.to_str() {
-                    let normalized = normalize_media_content_type(ct_str);
+                    let normalized = if ct_str.trim().to_ascii_lowercase().starts_with("image/") {
+                        state
+                            .disguised_mime_cache
+                            .read()
+                            .ok()
+                            .and_then(|cache| {
+                                cache.get(&final_url).or_else(|| cache.get(target_url))
+                            })
+                            .unwrap_or_else(|| normalize_media_content_type(ct_str))
+                    } else {
+                        normalize_media_content_type(ct_str)
+                    };
                     if let Ok(ax_val) = HeaderValue::from_str(normalized) {
                         builder = builder.header(header::CONTENT_TYPE, ax_val);
                     }
@@ -1209,8 +1292,16 @@ async fn proxy_media_url(
         let mut upstream = resp.bytes_stream();
         match upstream.next().await {
             Some(Ok(first_chunk)) => {
-                let sniffed_ct =
-                    sniff_disguised_media_content_type(&first_chunk).unwrap_or("video/mp2t");
+                let sniffed_opt = sniff_disguised_media_content_type(&first_chunk);
+                if let Some(detected) = sniffed_opt {
+                    if let Ok(mut cache) = state.disguised_mime_cache.write() {
+                        cache.insert(final_url.clone(), detected);
+                        if final_url != target_url {
+                            cache.insert(target_url.to_string(), detected);
+                        }
+                    }
+                }
+                let sniffed_ct = sniffed_opt.unwrap_or("video/mp2t");
                 builder = builder.header(header::CONTENT_TYPE, sniffed_ct);
                 state.metrics.record_media_response();
                 let chained = stream::once(async move { Ok::<_, reqwest::Error>(first_chunk) })
@@ -1608,34 +1699,63 @@ async fn fetch_and_convert_subtitle_cached_bytes(
     url: &str,
     headers: &HashMap<String, String>,
     fallback_headers: Option<&HashMap<String, String>>,
+    fallback_urls: &[String],
     format: &SubtitleFormat,
 ) -> Result<Bytes, (StatusCode, String)> {
-    let cache_key = build_subtitle_cache_key(url, headers, fallback_headers, format);
+    let cache_key = build_subtitle_cache_key(url, headers, fallback_headers, fallback_urls, format);
     if let Ok(mut cache) = state.subtitle_cache.write() {
         if let Some(hit) = cache.get(&cache_key) {
             return Ok(hit);
         }
     }
 
+    let mut candidate_urls: Vec<&str> = Vec::with_capacity(1 + fallback_urls.len());
+    if !url.trim().is_empty() {
+        candidate_urls.push(url);
+    }
+    for fb in fallback_urls {
+        let trimmed = fb.trim();
+        if !trimmed.is_empty() && !candidate_urls.contains(&trimmed) {
+            candidate_urls.push(trimmed);
+        }
+    }
+
+    let allow_loopback = state.allow_loopback_upstream.load(Ordering::Acquire);
     let attempts = build_subtitle_header_attempts(headers, fallback_headers);
     let mut primary_err: Option<(StatusCode, String)> = None;
     let mut all_timeouts = true;
 
-    for candidate in &attempts {
-        match try_fetch_and_convert_subtitle_once(state, url, candidate, format).await {
-            Ok(vtt) => {
-                let bytes = Bytes::from(vtt);
-                if let Ok(mut cache) = state.subtitle_cache.write() {
-                    cache.insert(cache_key, bytes.clone());
-                }
-                return Ok(bytes);
+    for candidate_url in candidate_urls {
+        if let Err((status, msg)) = validate_upstream_url(candidate_url, allow_loopback) {
+            all_timeouts = false;
+            if primary_err.is_none() {
+                primary_err = Some((status, msg));
             }
-            Err((status, msg)) => {
-                if status != StatusCode::GATEWAY_TIMEOUT {
-                    all_timeouts = false;
+            continue;
+        }
+        for candidate_headers in &attempts {
+            match try_fetch_and_convert_subtitle_once(
+                state,
+                candidate_url,
+                candidate_headers,
+                format,
+            )
+            .await
+            {
+                Ok(vtt) => {
+                    let bytes = Bytes::from(vtt);
+                    if let Ok(mut cache) = state.subtitle_cache.write() {
+                        cache.insert(cache_key, bytes.clone());
+                    }
+                    return Ok(bytes);
                 }
-                if primary_err.is_none() {
-                    primary_err = Some((status, msg));
+                Err((status, msg)) => {
+                    if status != StatusCode::GATEWAY_TIMEOUT {
+                        all_timeouts = false;
+                    }
+                    if primary_err.is_none() {
+                        primary_err = Some((status, msg));
+                    }
                 }
             }
         }
@@ -1655,11 +1775,18 @@ async fn fetch_and_convert_subtitle_upstream(
     url: &str,
     headers: &HashMap<String, String>,
     fallback_headers: Option<&HashMap<String, String>>,
+    fallback_urls: &[String],
     format: &SubtitleFormat,
 ) -> Result<String, (StatusCode, String)> {
-    let bytes =
-        fetch_and_convert_subtitle_cached_bytes(state, url, headers, fallback_headers, format)
-            .await?;
+    let bytes = fetch_and_convert_subtitle_cached_bytes(
+        state,
+        url,
+        headers,
+        fallback_headers,
+        fallback_urls,
+        format,
+    )
+    .await?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -1772,6 +1899,7 @@ async fn handle_subtitle(
             &entry.url,
             &entry.headers,
             entry.fallback_headers.as_ref(),
+            &entry.fallback_urls,
             &entry.format,
         );
         let cached = state
@@ -1790,6 +1918,7 @@ async fn handle_subtitle(
                 &entry.url,
                 &entry.headers,
                 entry.fallback_headers.as_ref(),
+                &entry.fallback_urls,
                 &entry.format,
             )
             .await
@@ -3558,8 +3687,167 @@ audio/index.m3u8
             .iter()
             .filter_map(|v| v.to_str().ok())
             .collect();
-        assert_eq!(mid_cts, vec!["video/mp2t"]);
+        assert_eq!(mid_cts, vec!["video/mp4"]);
         let _ = mid_range_resp.bytes().await.unwrap();
+
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn disguised_image_fmp4_caches_mime_for_head_and_mid_range_after_bytes0_sniff() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // Request 1: bytes 0- 206 disguised fMP4 segment
+            {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let payload = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2";
+                let head = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Type: image/jpeg\r\nContent-Range: bytes 0-{}/100\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len() - 1,
+                    payload.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(payload).await;
+                let _ = stream.flush().await;
+            }
+            // Request 2: HEAD on same URL
+            {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 100\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.flush().await;
+            }
+            // Request 3: mid-segment 206 on same URL
+            {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let payload = b"opaque-mid-body";
+                let head = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Type: image/jpeg\r\nContent-Range: bytes 40-{}/100\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    40 + payload.len() - 1,
+                    payload.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(payload).await;
+                let _ = stream.flush().await;
+            }
+        });
+
+        let proxy = StreamProxyServer::start().await.expect("proxy starts");
+        proxy.set_allow_loopback_upstream(true);
+
+        let stream_url = proxy.register_stream(format!("http://{addr}/seg.jpg"), HashMap::new());
+        let client = reqwest::Client::new();
+
+        let first = client
+            .get(&stream_url)
+            .header(reqwest::header::RANGE, "bytes=0-23")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(first.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            first
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("video/mp4")
+        );
+        let _ = first.bytes().await.unwrap();
+
+        let head_resp = client.head(&stream_url).send().await.unwrap();
+        assert_eq!(head_resp.status(), StatusCode::OK);
+        assert_eq!(
+            head_resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("video/mp4")
+        );
+
+        let mid_resp = client
+            .get(&stream_url)
+            .header(reqwest::header::RANGE, "bytes=40-54")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mid_resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            mid_resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("video/mp4")
+        );
+        let _ = mid_resp.bytes().await.unwrap();
+
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn fetch_subtitle_vtt_falls_back_to_mirror_url_on_404() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srt = "1\r\n00:00:01,000 --> 00:00:02,000\r\nMirror ok\r\n";
+        let expected_vtt = convert_inline_subtitle_vtt(srt, SubtitleFormat::SRT).unwrap();
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.starts_with("GET /mirror/sub.srt ") {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        srt.len(),
+                        srt
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.flush().await;
+                    break;
+                } else {
+                    let body = r#"{"error":"Item not found"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.flush().await;
+                }
+            }
+        });
+
+        let proxy = StreamProxyServer::start().await.expect("proxy starts");
+        proxy.set_allow_loopback_upstream(true);
+
+        let primary_url = format!("http://{addr}/dead/sub.srt");
+        let mirror_url = format!("http://{addr}/mirror/sub.srt");
+        let vtt = fetch_and_convert_subtitle_cached_bytes(
+            &proxy.state,
+            &primary_url,
+            &HashMap::new(),
+            None,
+            &[mirror_url],
+            &SubtitleFormat::SRT,
+        )
+        .await
+        .expect("mirror fallback succeeds");
+        assert_eq!(String::from_utf8_lossy(&vtt), expected_vtt);
 
         let _ = server.await;
     }

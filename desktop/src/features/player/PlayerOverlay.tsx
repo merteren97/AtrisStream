@@ -273,6 +273,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
   // Selected stream, audio & subtitles
   const [selectedStreamIdx, setSelectedStreamIdx] = useState(0);
+  const selectedStreamIdxRef = useRef(selectedStreamIdx);
+  selectedStreamIdxRef.current = selectedStreamIdx;
+  const selectedStreamKeyRef = useRef<string | null>(null);
+  const prevStreamsRef = useRef<StreamSource[]>([]);
   const [selectedSubIdx, setSelectedSubIdx] = useState<number | null>(null);
   const [extraSubtitles, setExtraSubtitles] = useState<PlayerSubtitleTrack[]>(
     []
@@ -525,6 +529,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         session.episodeNumber
       ),
     retry: false,
+    refetchOnWindowFocus: false,
   });
 
   // Keep the current stream stable when remembering a manual track change.
@@ -535,6 +540,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     iosRuntime && session.sourceId === "builtin_movy_sx" &&
       Boolean(document.createElement("video").canPlayType("application/vnd.apple.mpegurl"))
   ), initialAudio, anime), [streamResult?.streams, prefs.preferredQuality, iosRuntime, session.sourceId, initialAudio, anime]);
+  const streamsRef = useRef(streams);
+  streamsRef.current = streams;
   const allSubtitles = useMemo<PlayerSubtitleTrack[]>(
     () => [
       ...(streamResult?.subtitles ?? []),
@@ -546,6 +553,27 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   );
 
   useEffect(() => {
+    const prevStream = prevStreamsRef.current[selectedStreamIdxRef.current];
+    const prevKey = prevStream
+      ? `${prevStream.url}|${prevStream.serverName}`
+      : selectedStreamKeyRef.current;
+    prevStreamsRef.current = streams;
+    if (streams.length === 0) {
+      selectedStreamKeyRef.current = null;
+      setSelectedStreamIdx(0);
+      return;
+    }
+    if (prevKey) {
+      const matchedIdx = streams.findIndex(
+        (s) => `${s.url}|${s.serverName}` === prevKey
+      );
+      if (matchedIdx >= 0) {
+        selectedStreamKeyRef.current = prevKey;
+        setSelectedStreamIdx(matchedIdx);
+        return;
+      }
+    }
+    selectedStreamKeyRef.current = `${streams[0].url}|${streams[0].serverName}`;
     setSelectedStreamIdx(0);
   }, [streams]);
 
@@ -573,6 +601,12 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     setSelectedSubIdx(null);
     setSubSearchNotice(null);
     setSubDelaySecs(0);
+    setErrorMsg(null);
+    setBuffering(true);
+    setLibmpvRuntimeFailed(false);
+    selectedStreamKeyRef.current = null;
+    prevStreamsRef.current = [];
+    setSelectedStreamIdx(0);
   }, [
     session.sourceId,
     session.mediaId,
@@ -936,7 +970,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               subUrl,
               selectedSubTrack.headers,
               selectedSubTrack.format,
-              activeStream.headers
+              activeStream.headers,
+              selectedSubTrack.fallbackUrls
             );
             if (cancelled || exitingRef.current) return;
             vttTextCacheRef.current.set(vttCacheKey, vttText);
@@ -1006,7 +1041,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         const proxied = await api.registerProxySubtitle(
           subUrl,
           selectedSubTrack.headers,
-          selectedSubTrack.format
+          selectedSubTrack.format,
+          activeStream.headers,
+          selectedSubTrack.fallbackUrls
         );
         if (!cancelled) {
           proxySubCacheRef.current.set(cacheKey, proxied);
@@ -1053,12 +1090,37 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         setSubFetchError(null);
         return;
       }
-      if (!selectedSubTrack || selectedSubTrack.embeddedSource || isTauriEnv()) {
+      if (!selectedSubTrack || selectedSubTrack.embeddedSource) {
+        setSubFetchError(message);
+        return;
+      }
+      const tryNextMatchingLanguage = () => {
+        if (
+          !userSelectedSubRef.current &&
+          prefs.preferredSubtitleLang &&
+          prefs.preferredSubtitleLang !== "off"
+        ) {
+          failedAutoSubUrlsRef.current.add(selectedSubTrack.url);
+          const nextIdx = findBestAutoSubtitleIndex(
+            allSubtitlesRef.current,
+            prefs.preferredSubtitleLang,
+            failedAutoSubUrlsRef.current
+          );
+          if (nextIdx >= 0 && nextIdx !== selectedSubIdxRef.current) {
+            setSelectedSubIdx(nextIdx);
+            return true;
+          }
+        }
+        return false;
+      };
+      if (isTauriEnv()) {
+        if (tryNextMatchingLanguage()) return;
         setSubFetchError(message);
         return;
       }
       const cacheKey = `${proxyEpoch}|${selectedSubTrack.url}|${selectedSubTrack.format}`;
       if (subRecoveryTriedRef.current === cacheKey) {
+        if (tryNextMatchingLanguage()) return;
         setSubFetchError(message);
         return;
       }
@@ -1079,10 +1141,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           }
         })
         .catch(() => {
+          if (tryNextMatchingLanguage()) return;
           setSubFetchError(message);
         });
     },
-    [proxyEpoch, selectedSubTrack]
+    [proxyEpoch, selectedSubTrack, prefs.preferredSubtitleLang]
   );
 
   // Engine A: libmpv initialization & event listener
@@ -1102,6 +1165,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     mpvProxyToOrigMapRef.current.clear();
     setMpvSubTracks([]);
     setNativeSubTracks([]);
+    setAudioTracks([]);
+    setSelectedAudioIdx(0);
 
     const isLocalUrl = (u: string) => {
       const lower = u.trim().toLowerCase();
@@ -1253,7 +1318,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                 sub.url,
                 sub.headers ?? {},
                 sub.format,
-                activeStream.headers
+                activeStream.headers,
+                sub.fallbackUrls
               );
               mpvProxyUrlMapRef.current.set(sub.url, proxyUrl);
               mpvProxyToOrigMapRef.current.set(proxyUrl, sub.url);
@@ -1396,7 +1462,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
               sub.url,
               sub.headers ?? {},
               sub.format,
-              activeStream.headers
+              activeStream.headers,
+              sub.fallbackUrls
             );
             mpvProxyUrlMapRef.current.set(sub.url, resolvedUrl);
             mpvProxyToOrigMapRef.current.set(resolvedUrl, sub.url);
@@ -1411,6 +1478,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         await api
           .mpvAddSubtitle(resolvedUrl, sub.headers ?? {}, {
             fallbackHeaders: activeStream.headers,
+            fallbackUrls: sub.fallbackUrls,
             format: sub.format,
             label: sub.label,
             lang: sub.language,
@@ -1443,18 +1511,14 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     let cancelled = false;
     let cleanupNativeListenersRef: (() => void) | null = null;
     const video = videoRef.current;
-    const isHlsInit = isHlsStream(activeStream);
-    const canPlayNativeHlsInit =
-      iosRuntime &&
-      !forceHlsJs &&
-      Boolean(video.canPlayType("application/vnd.apple.mpegurl"));
-    // Avoid synchronous pause/rate=0 flush on iOS native AVPlayer HLS seeks.
+    // Hold playback on iOS through seeked until video+audio buffers are ready
+    // (including native AVPlayer HLS seeks, e.g. ReAnime).
     const seeks = createVideoSeek(video, seconds => {
       if (cancelled || exitingRef.current) return;
       latestPosRef.current = Math.round(seconds * 1000);
       if (!seeks.holding) setPaused(video.paused);
       void saveSeekProgress.current(false);
-    }, iosRuntime && !(isHlsInit && canPlayNativeHlsInit));
+    }, iosRuntime);
     videoSeek.current = seeks;
     video.muted = mutedRef.current;
     const override = resumeOverrideRef.current;
@@ -1553,11 +1617,16 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             video.removeEventListener("loadedmetadata", onDiscoverNativeTracks);
             if (hasTextAddTrack) {
               textTracks.removeEventListener("addtrack", onDiscoverNativeTracks);
+              textTracks.removeEventListener("removetrack", onDiscoverNativeTracks);
             }
             if (hasAudioAddTrack && nativeAudioTracks?.removeEventListener) {
               nativeAudioTracks.removeEventListener("change", onDiscoverNativeTracks);
               nativeAudioTracks.removeEventListener(
                 "addtrack",
+                onDiscoverNativeTracks
+              );
+              nativeAudioTracks.removeEventListener(
+                "removetrack",
                 onDiscoverNativeTracks
               );
             }
@@ -1664,7 +1733,10 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                 hls.recoverMediaError();
                 return;
               }
-              if (streams.length > 1 && selectedStreamIdx < streams.length - 1) {
+              if (
+                streamsRef.current.length > 1 &&
+                selectedStreamIdxRef.current < streamsRef.current.length - 1
+              ) {
                 setSelectedStreamIdx((idx) => idx + 1);
                 setErrorMsg(null);
                 setBuffering(true);
@@ -1746,9 +1818,11 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           video.addEventListener("loadedmetadata", discoverNativeTracks);
           if (hasTextAddTrack) {
             textTracks.addEventListener("addtrack", discoverNativeTracks);
+            textTracks.addEventListener("removetrack", discoverNativeTracks);
           }
           if (hasAudioAddTrack && nativeAudioTracks?.addEventListener) {
             nativeAudioTracks.addEventListener("addtrack", discoverNativeTracks);
+            nativeAudioTracks.addEventListener("removetrack", discoverNativeTracks);
             nativeAudioTracks.addEventListener("change", discoverNativeTracks);
           }
 
@@ -1824,8 +1898,6 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     iosRuntime,
     mobileOS,
     forceHlsJs,
-    streams.length,
-    selectedStreamIdx,
   ]);
 
   // Sync embedded HLS / native textTracks with selectedSubIdx
@@ -2059,6 +2131,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     pendingAudioSwitchRef.current = null;
   }, [activeStream, useLibmpv, forceHlsJs, proxyEpoch]);
 
+  const selectedAudioIdxRef = useRef(selectedAudioIdx);
+  selectedAudioIdxRef.current = selectedAudioIdx;
+
   useEffect(() => {
     if (
       !shouldAutoApplyAudioPreference(
@@ -2071,12 +2146,13 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     ) {
       return;
     }
+    const track = preferredTrack(audioTracks, prefs.preferredAudioLang, anime);
+    if (!track) return;
     appliedAudioPrefRef.current = {
       stream: activeStream,
       pref: prefs.preferredAudioLang,
     };
-    const track = preferredTrack(audioTracks, prefs.preferredAudioLang, anime);
-    if (track && track.index !== selectedAudioIdx) selectAudioTrack(track);
+    if (track.index !== selectedAudioIdxRef.current) selectAudioTrack(track);
   }, [audioTracks, prefs.preferredAudioLang, anime, activeStream, selectAudioTrack]);
 
   function changePlaybackOptions(patch: Partial<AppPreferences>) {
@@ -2107,6 +2183,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       return;
     }
     const timer = window.setTimeout(() => {
+      if (videoRef.current?.seeking) return;
       if (streams.length > 1 && selectedStreamIdx < streams.length - 1) {
         setSelectedStreamIdx((idx) => idx + 1);
         setErrorMsg(null);
@@ -2466,6 +2543,13 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       }, 800);
     }
   }, []);
+
+  useEffect(() => {
+    if ((drawer || isLocked) && tapTimerRef.current !== null) {
+      window.clearTimeout(tapTimerRef.current);
+      tapTimerRef.current = null;
+    }
+  }, [drawer, isLocked]);
 
   const handleMobileStageTap = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
@@ -3068,8 +3152,6 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
                 <button
                   key={`${s.serverName}_${idx}`}
                   onClick={() => {
-                    const choice = audioChoice(streamAudio(s));
-                    if (choice) updatePreferences({ preferredAudioLang: choice });
                     setSelectedStreamIdx(idx);
                     setErrorMsg(null);
                     setDrawer(null);

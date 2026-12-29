@@ -303,6 +303,7 @@ fn parse_subtitle_entry(
 
     Some(SubtitleTrack {
         url: url.to_string(),
+        fallback_urls: Vec::new(),
         language: track_lang,
         label,
         format,

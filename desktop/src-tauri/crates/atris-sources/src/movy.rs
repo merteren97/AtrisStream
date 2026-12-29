@@ -668,6 +668,7 @@ impl MovyProvider {
                 };
                 Some(SubtitleTrack {
                     url: sub_url,
+                    fallback_urls: Vec::new(),
                     language: lang,
                     label,
                     format,
@@ -1209,6 +1210,7 @@ fn parse_subtitles_array(arr: Option<&Vec<Value>>, is_external: bool) -> Vec<Sub
             };
             Some(SubtitleTrack {
                 url,
+                fallback_urls: Vec::new(),
                 language: lang,
                 label,
                 format,

@@ -47,13 +47,28 @@ export function createVideoSeek(
     const onReady = () => {
       if (video.readyState >= 3) start();
     };
+    const onSafetyTimeout = () => {
+      resumeWait = undefined;
+      if (!video.paused || video.ended || video.error) {
+        clearResumeWait();
+        return;
+      }
+      // Only force-resume when we have frame data and are no longer seeking;
+      // otherwise re-check every 1s (while still listening for canplay/canplaythrough)
+      // so audio never runs ahead and slow seeks never stall permanently at readyState === 2.
+      if (video.readyState >= 2 && !video.seeking) {
+        start();
+      } else {
+        resumeWait = setTimeout(onSafetyTimeout, 1_000);
+      }
+    };
     onResumeReady = onReady;
     video.addEventListener("canplay", onReady);
     video.addEventListener("canplaythrough", onReady);
     video.addEventListener("play", clearResumeWait);
     video.addEventListener("ended", clearResumeWait);
-    // Bounded fallback so a decoder that stays at HAVE_CURRENT_DATA never stalls resume.
-    resumeWait = setTimeout(start, 1_200);
+    // Extended safety timeout so GOP decode can finish before any forced resume.
+    resumeWait = setTimeout(onSafetyTimeout, 3_500);
   }
 
   function finish(allowPlay = true) {

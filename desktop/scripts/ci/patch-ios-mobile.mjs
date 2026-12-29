@@ -239,14 +239,20 @@ const ORIENTATION_BRIDGE_MM = `#import <AVFoundation/AVFoundation.h>
 
 static void atris_configure_audio_session(void) {
     AVAudioSession *session = [AVAudioSession sharedInstance];
+    if ([session.category isEqualToString:AVAudioSessionCategoryPlayback] &&
+        [session.mode isEqualToString:AVAudioSessionModeMoviePlayback]) {
+        return;
+    }
     NSError *categoryError = nil;
     // Configure playback/movie policy without forcing active immediately on launch
     // so other apps' audio is not interrupted until playback actually starts.
-    [session setCategory:AVAudioSessionCategoryPlayback
-                    mode:AVAudioSessionModeMoviePlayback
-                 options:0
-                   error:&categoryError];
-    (void)categoryError;
+    BOOL ok = [session setCategory:AVAudioSessionCategoryPlayback
+                              mode:AVAudioSessionModeMoviePlayback
+                           options:0
+                             error:&categoryError];
+    if (!ok || categoryError != nil) {
+        NSLog(@"[AtrisAudioSession] setCategory failed: %@", categoryError.localizedDescription);
+    }
 }
 
 // Report only the system's coarse thermal state to the local player, without polling.
@@ -569,6 +575,45 @@ extern "C" void atris_register_open_url_callback(void (*cb)(const char *));
                      queue:[NSOperationQueue mainQueue]
                 usingBlock:^(NSNotification * _Nonnull note) {
                     atris_configure_audio_session();
+                }];
+    [[NSNotificationCenter defaultCenter]
+        addObserverForName:AVAudioSessionRouteChangeNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification * _Nonnull note) {
+                    NSNumber *reasonNum = note.userInfo[AVAudioSessionRouteChangeReasonKey];
+                    NSInteger reason = reasonNum ? reasonNum.integerValue : 0;
+                    if (reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable ||
+                        reason == AVAudioSessionRouteChangeReasonNewDeviceAvailable ||
+                        reason == AVAudioSessionRouteChangeReasonCategoryChange) {
+                        atris_configure_audio_session();
+                    }
+                    WKWebView *webView = gAtrisWebView;
+                    if (webView != nil) {
+                        NSString *js = [NSString stringWithFormat:
+                            @"if (location.protocol === 'tauri:' || location.hostname === 'tauri.localhost' || location.hostname === 'localhost') { window.dispatchEvent(new CustomEvent('atris-audio-route-change', { detail: { reason: %ld } })); }",
+                            (long)reason];
+                        [webView evaluateJavaScript:js completionHandler:nil];
+                    }
+                }];
+    [[NSNotificationCenter defaultCenter]
+        addObserverForName:AVAudioSessionInterruptionNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification * _Nonnull note) {
+                    NSNumber *typeNum = note.userInfo[AVAudioSessionInterruptionTypeKey];
+                    NSUInteger type = typeNum ? typeNum.unsignedIntegerValue : 0;
+                    BOOL began = (type == AVAudioSessionInterruptionTypeBegan);
+                    if (!began) {
+                        atris_configure_audio_session();
+                    }
+                    WKWebView *webView = gAtrisWebView;
+                    if (webView != nil) {
+                        NSString *js = [NSString stringWithFormat:
+                            @"if (location.protocol === 'tauri:' || location.hostname === 'tauri.localhost' || location.hostname === 'localhost') { window.dispatchEvent(new CustomEvent('atris-audio-interruption', { detail: { began: %@ } })); }",
+                            began ? @"true" : @"false"];
+                        [webView evaluateJavaScript:js completionHandler:nil];
+                    }
                 }];
     [[NSNotificationCenter defaultCenter]
         addObserverForName:UIDeviceOrientationDidChangeNotification

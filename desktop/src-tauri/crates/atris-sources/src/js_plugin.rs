@@ -811,7 +811,12 @@ mod tests {
                     ],
                     subtitles: [
                         {
-                            url: "https://cdn.example.com/sub.vtt"
+                            url: "https://cdn.example.com/sub.vtt",
+                            fallbackUrls: ["https://mirror1.example.com/sub.vtt"]
+                        },
+                        {
+                            url: "https://cdn.example.com/sub2.vtt",
+                            fallback_urls: ["https://mirror2.example.com/sub2.vtt"]
                         }
                     ]
                 };
@@ -842,12 +847,20 @@ mod tests {
             Some("https://embed.example.com")
         );
 
-        assert_eq!(res.subtitles.len(), 1);
+        assert_eq!(res.subtitles.len(), 2);
         let sub = &res.subtitles[0];
         assert_eq!(sub.url, "https://cdn.example.com/sub.vtt");
         assert_eq!(sub.format, SubtitleFormat::VTT);
         assert_eq!(sub.language, "und");
         assert_eq!(sub.label, "Subtitle");
+        assert_eq!(
+            sub.fallback_urls,
+            vec!["https://mirror1.example.com/sub.vtt"]
+        );
+        assert_eq!(
+            res.subtitles[1].fallback_urls,
+            vec!["https://mirror2.example.com/sub2.vtt"]
+        );
     }
 
     #[tokio::test]

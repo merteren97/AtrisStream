@@ -461,13 +461,15 @@ export const api = {
     url: string,
     headers: Record<string, string>,
     format: SubtitleFormat,
-    fallbackHeaders?: Record<string, string> | null
+    fallbackHeaders?: Record<string, string> | null,
+    fallbackUrls?: string[] | null
   ) =>
     isTauriRuntime()
       ? invoke<string>("register_proxy_subtitle", {
           url,
           headers,
           fallbackHeaders: fallbackHeaders ?? null,
+          fallbackUrls: fallbackUrls ?? null,
           format,
         })
       : mockApi.registerProxySubtitle(url),
@@ -475,13 +477,15 @@ export const api = {
     url: string,
     headers: Record<string, string>,
     format: SubtitleFormat,
-    fallbackHeaders?: Record<string, string> | null
+    fallbackHeaders?: Record<string, string> | null,
+    fallbackUrls?: string[] | null
   ) =>
     isTauriRuntime()
       ? invoke<string>("fetch_subtitle_vtt", {
           url,
           headers,
           fallbackHeaders: fallbackHeaders ?? null,
+          fallbackUrls: fallbackUrls ?? null,
           format,
         })
       : mockApi.fetchSubtitleVtt(url),
@@ -539,6 +543,7 @@ export const api = {
     headers: Record<string, string>,
     options?: {
       fallbackHeaders?: Record<string, string> | null;
+      fallbackUrls?: string[] | null;
       format?: SubtitleFormat;
       label?: string;
       lang?: string;
@@ -549,6 +554,7 @@ export const api = {
           url,
           headers,
           fallbackHeaders: options?.fallbackHeaders ?? null,
+          fallbackUrls: options?.fallbackUrls ?? null,
           format: options?.format ?? null,
           label: options?.label ?? null,
           lang: options?.lang ?? null,

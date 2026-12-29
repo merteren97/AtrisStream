@@ -650,6 +650,7 @@ impl MediaProvider for JsonManifestProvider {
                     };
                     subtitles.push(SubtitleTrack {
                         url: resolved,
+                        fallback_urls: Vec::new(),
                         language: lang,
                         label,
                         format,

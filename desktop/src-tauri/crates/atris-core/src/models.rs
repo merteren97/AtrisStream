@@ -292,6 +292,8 @@ pub struct StreamSource {
 #[serde(rename_all = "camelCase")]
 pub struct SubtitleTrack {
     pub url: String,
+    #[serde(default, rename = "fallbackUrls", alias = "fallback_urls")]
+    pub fallback_urls: Vec<String>,
     #[serde(default = "default_subtitle_language")]
     pub language: String,
     #[serde(default = "default_subtitle_label")]

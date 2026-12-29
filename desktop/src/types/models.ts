@@ -104,6 +104,7 @@ export interface SubtitleTrack {
   format: SubtitleFormat;
   headers: Record<string, string>;
   isExternal: boolean;
+  fallbackUrls?: string[];
 }
 
 export interface ExternalSubtitleQuery {

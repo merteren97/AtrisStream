@@ -123,7 +123,7 @@ test("waits for canplay / readyState >= 3 before resuming after seeked", t => {
   assert.equal(video.paused, true);
   assert.equal(controller.holding, true);
   assert.deepEqual(saves, [20]);
-  // Still waiting at < 1200ms
+  // Still waiting at < 3500ms
   t.mock.timers.tick(500);
   assert.equal(video.paused, true);
   // Video finishes decoding ahead
@@ -134,15 +134,29 @@ test("waits for canplay / readyState >= 3 before resuming after seeked", t => {
   tick();
 });
 
-test("bounded fallback resumes after 1200ms if canplay never reaches readyState >= 3", t => {
+test("bounded fallback resumes after 3500ms only when readyState >= 2 and not seeking", t => {
   const {controller, video} = player(t);
   controller.seek(25);
   video.readyState = 2;
   video.land(25);
   assert.equal(video.paused, true);
-  t.mock.timers.tick(1199);
+  t.mock.timers.tick(3499);
   assert.equal(video.paused, true);
   t.mock.timers.tick(1);
+  assert.equal(video.paused, false);
+  assert.equal(controller.holding, false);
+
+  // If readyState < 2 at 3500ms, keep listening for canplay rather than forcing play.
+  video.paused = false;
+  video.readyState = 4;
+  controller.seek(35);
+  video.readyState = 1;
+  video.land(35);
+  t.mock.timers.tick(3500);
+  assert.equal(video.paused, true);
+  assert.equal(controller.holding, true);
+  video.readyState = 3;
+  video.dispatchEvent(new Event("canplay"));
   assert.equal(video.paused, false);
   assert.equal(controller.holding, false);
 });
@@ -155,7 +169,7 @@ test("cancelResume and dispose clear pending canplay resume wait", t => {
   assert.equal(controller.holding, true);
   controller.cancelResume();
   assert.equal(controller.holding, false);
-  t.mock.timers.tick(1300);
+  t.mock.timers.tick(3600);
   assert.equal(video.paused, true);
 
   video.paused = false;
@@ -167,7 +181,7 @@ test("cancelResume and dispose clear pending canplay resume wait", t => {
   controller.dispose();
   video.readyState = 3;
   video.dispatchEvent(new Event("canplay"));
-  t.mock.timers.tick(1300);
+  t.mock.timers.tick(3600);
   assert.equal(video.paused, true);
 });
 

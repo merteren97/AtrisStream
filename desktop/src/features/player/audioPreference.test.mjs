@@ -68,6 +68,7 @@ test("selectNativeAudioTrack enables target before disabling others", () => {
 });
 
 test("resolveActiveNativeAudioIndex ignores 0-enabled and guarded stale echoes", () => {
+  assert.ok(NATIVE_AUDIO_SWITCH_GUARD_MS >= 2500);
   const noneEnabled = [{ enabled: false }, { enabled: false }];
   assert.equal(resolveActiveNativeAudioIndex(noneEnabled, null, 1000), null);
 

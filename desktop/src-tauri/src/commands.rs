@@ -909,13 +909,15 @@ pub async fn register_proxy_subtitle(
     url: String,
     headers: Option<HashMap<String, String>>,
     fallback_headers: Option<HashMap<String, String>>,
+    fallback_urls: Option<Vec<String>>,
     format: SubtitleFormat,
 ) -> Result<String, String> {
     state.proxy.ensure_alive().await?;
-    Ok(state.proxy.register_subtitle_with_fallback(
+    Ok(state.proxy.register_subtitle_with_fallbacks(
         url,
         headers.unwrap_or_default(),
         fallback_headers,
+        fallback_urls.unwrap_or_default(),
         format,
     ))
 }
@@ -936,18 +938,21 @@ pub async fn fetch_subtitle_vtt(
     url: String,
     headers: Option<HashMap<String, String>>,
     fallback_headers: Option<HashMap<String, String>>,
+    fallback_urls: Option<Vec<String>>,
     format: SubtitleFormat,
 ) -> Result<String, String> {
     let lower = url.trim().to_ascii_lowercase();
     if lower.starts_with("http://127.0.0.1:") || lower.starts_with("http://localhost:") {
         state.proxy.ensure_alive().await?;
     }
+    let fb_urls = fallback_urls.unwrap_or_default();
     state
         .proxy
-        .fetch_subtitle_vtt_with_fallback(
+        .fetch_subtitle_vtt_with_fallbacks(
             &url,
             &headers.unwrap_or_default(),
             fallback_headers.as_ref(),
+            &fb_urls,
             format,
         )
         .await
@@ -1005,13 +1010,15 @@ pub async fn mpv_load(
         };
         for sub in &mut subtitles {
             if !is_local_subtitle_url(&sub.url) && is_http_url(&sub.url) {
-                sub.url = state.proxy.register_subtitle_with_fallback(
+                sub.url = state.proxy.register_subtitle_with_fallbacks(
                     sub.url.clone(),
                     sub.headers.clone(),
                     fallback.clone(),
+                    sub.fallback_urls.clone(),
                     sub.format.clone(),
                 );
                 sub.headers.clear();
+                sub.fallback_urls.clear();
             }
         }
     }
@@ -1092,16 +1099,18 @@ pub async fn mpv_add_subtitle(
     url: String,
     headers: Option<HashMap<String, String>>,
     fallback_headers: Option<HashMap<String, String>>,
+    fallback_urls: Option<Vec<String>>,
     format: Option<SubtitleFormat>,
     label: Option<String>,
     lang: Option<String>,
 ) -> Result<(), String> {
     let resolved_url = if !is_local_subtitle_url(&url) && is_http_url(&url) {
         state.proxy.ensure_alive().await?;
-        state.proxy.register_subtitle_with_fallback(
+        state.proxy.register_subtitle_with_fallbacks(
             url,
             headers.unwrap_or_default(),
             fallback_headers,
+            fallback_urls.unwrap_or_default(),
             format.unwrap_or(SubtitleFormat::VTT),
         )
     } else {

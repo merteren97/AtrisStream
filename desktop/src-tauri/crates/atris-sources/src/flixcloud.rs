@@ -797,6 +797,27 @@ pub fn decrypt_flixcloud_m3u8_with_playlist_key(
     iv_bytes: &[u8],
     encrypted_m: &[u8],
 ) -> Result<(String, Option<Vec<u8>>), SourceError> {
+    decrypt_flixcloud_m3u8_with_metadata(
+        seed,
+        wasm_bytes,
+        frag1,
+        frag2,
+        frag3,
+        iv_bytes,
+        encrypted_m,
+    )
+    .map(|(url, _m_obj, key)| (url, key))
+}
+
+fn decrypt_flixcloud_m3u8_with_metadata(
+    seed: &str,
+    wasm_bytes: &[u8],
+    frag1: &[u8],
+    frag2: &[u8],
+    frag3: &[u8],
+    iv_bytes: &[u8],
+    encrypted_m: &[u8],
+) -> Result<(String, Option<Map<String, Value>>, Option<Vec<u8>>), SourceError> {
     if iv_bytes.len() != 16 {
         return Err(SourceError::Cipher(format!(
             "Invalid AES-CBC IV length: {}",
@@ -863,23 +884,30 @@ pub fn decrypt_flixcloud_m3u8_with_playlist_key(
     let plaintext = String::from_utf8(plain.to_vec())
         .map_err(|e| SourceError::Cipher(format!("UTF-8 decode failed: {e}")))?;
 
-    Ok((unwrap_flixcloud_stream_url(plaintext), playlist_xor_key))
+    let (url, m_obj) = unwrap_flixcloud_m_payload(plaintext);
+    Ok((url, m_obj, playlist_xor_key))
 }
 
-fn unwrap_flixcloud_stream_url(decrypted: String) -> String {
+fn unwrap_flixcloud_m_payload(decrypted: String) -> (String, Option<Map<String, Value>>) {
     let trimmed = decrypted.trim();
     if trimmed.starts_with('{') {
         if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) {
             for key in ["url", "m3u8", "source"] {
                 if let Some(u) = obj.get(key).and_then(|v| v.as_str()) {
                     if !u.is_empty() {
-                        return u.to_string();
+                        return (u.to_string(), Some(obj));
                     }
                 }
             }
+            return (trimmed.to_string(), Some(obj));
         }
     }
-    trimmed.to_string()
+    (trimmed.to_string(), None)
+}
+
+#[cfg(test)]
+fn unwrap_flixcloud_stream_url(decrypted: String) -> String {
+    unwrap_flixcloud_m_payload(decrypted).0
 }
 
 fn decode_b64_or_hex(input: &str) -> Result<Vec<u8>, SourceError> {
@@ -1035,7 +1063,7 @@ pub async fn extract_streams(
     let iv_bytes = decode_b64_or_hex(iv_str)?;
     let encrypted_m = decode_b64_or_hex(m_b64)?;
 
-    let (stream_url, playlist_xor_key) = decrypt_flixcloud_m3u8_with_playlist_key(
+    let (stream_url, m_obj, playlist_xor_key) = decrypt_flixcloud_m3u8_with_metadata(
         seed,
         &wasm_bytes,
         &frag1,
@@ -1045,10 +1073,12 @@ pub async fn extract_streams(
         &encrypted_m,
     )?;
 
-    let subtitles = parse_flixcloud_subtitles(
-        obj.get("subtitles")
-            .or_else(|| w_obj.get("subtitles"))
-            .and_then(|v| v.as_array()),
+    let subtitle_fallback_host = extract_subtitle_fallback_host(obj, w_obj, m_obj.as_ref());
+    let subtitles = collect_flixcloud_subtitles(
+        m_obj.as_ref(),
+        obj,
+        w_obj,
+        subtitle_fallback_host.as_deref(),
     );
 
     if let Some(key) = playlist_xor_key {
@@ -1119,7 +1149,122 @@ fn detect_flixcloud_subtitle_format(sub: &Value, resolved_url: &str) -> Subtitle
     }
 }
 
+fn normalize_fallback_host(raw: &str) -> Option<String> {
+    let mut trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("https://") {
+        trimmed = rest;
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        trimmed = rest;
+    } else if let Some(rest) = trimmed.strip_prefix("//") {
+        trimmed = rest;
+    }
+    let host = trimmed.split(['/', '?', '#']).next().unwrap_or("").trim();
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_string())
+    }
+}
+
+fn extract_subtitle_fallback_host(
+    obj: &Map<String, Value>,
+    w_obj: &Map<String, Value>,
+    m_obj: Option<&Map<String, Value>>,
+) -> Option<String> {
+    obj.get("subtitle_fallback_host")
+        .or_else(|| w_obj.get("subtitle_fallback_host"))
+        .or_else(|| m_obj.and_then(|m| m.get("subtitle_fallback_host")))
+        .and_then(|v| v.as_str())
+        .and_then(normalize_fallback_host)
+}
+
+fn split_url_host_and_rest(url: &str) -> Option<(&str, &str)> {
+    let after_scheme = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    match after_scheme.find(['/', '?', '#']) {
+        Some(idx) => Some((&after_scheme[..idx], &after_scheme[idx..])),
+        None => Some((after_scheme, "")),
+    }
+}
+
+fn is_lostdreamland_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    lower == "lostdreamland.cc" || lower.ends_with(".lostdreamland.cc")
+}
+
+fn apply_subtitle_fallback_host(
+    primary_url: String,
+    existing_fallbacks: Vec<String>,
+    fallback_host: Option<&str>,
+) -> (String, Vec<String>) {
+    let mut url = primary_url;
+    let mut fallbacks: Vec<String> = Vec::new();
+    let push_unique = |list: &mut Vec<String>, primary: &str, candidate: String| {
+        if !candidate.is_empty() && candidate != primary && !list.iter().any(|u| u == &candidate) {
+            list.push(candidate);
+        }
+    };
+
+    if let Some(fb_host) = fallback_host.and_then(normalize_fallback_host) {
+        if let Some((host, rest)) = split_url_host_and_rest(&url) {
+            if !host.eq_ignore_ascii_case(&fb_host) {
+                let mirror_url = format!("https://{fb_host}{rest}");
+                if is_lostdreamland_host(host) {
+                    let old_primary = std::mem::replace(&mut url, mirror_url);
+                    push_unique(&mut fallbacks, &url, old_primary);
+                } else {
+                    push_unique(&mut fallbacks, &url, mirror_url);
+                }
+            }
+        }
+    }
+
+    for fb in existing_fallbacks {
+        if let Some(resolved) = resolve_flixcloud_subtitle_url(&fb) {
+            push_unique(&mut fallbacks, &url, resolved);
+        }
+    }
+
+    (url, fallbacks)
+}
+
+pub fn collect_flixcloud_subtitles(
+    m_obj: Option<&Map<String, Value>>,
+    obj: &Map<String, Value>,
+    w_obj: &Map<String, Value>,
+    subtitle_fallback_host: Option<&str>,
+) -> Vec<SubtitleTrack> {
+    let mut tracks = Vec::new();
+    let mut seen_urls = std::collections::HashSet::new();
+
+    let sources = [m_obj, Some(obj), Some(w_obj)];
+    for source in sources.into_iter().flatten() {
+        for key in ["subtitles", "tracks"] {
+            if let Some(arr) = source.get(key).and_then(|v| v.as_array()) {
+                for track in parse_flixcloud_subtitles_with_fallback_host(
+                    Some(arr),
+                    subtitle_fallback_host,
+                ) {
+                    if seen_urls.insert(track.url.clone()) {
+                        tracks.push(track);
+                    }
+                }
+            }
+        }
+    }
+
+    tracks
+}
+
 pub fn parse_flixcloud_subtitles(arr: Option<&Vec<Value>>) -> Vec<SubtitleTrack> {
+    parse_flixcloud_subtitles_with_fallback_host(arr, None)
+}
+
+pub fn parse_flixcloud_subtitles_with_fallback_host(
+    arr: Option<&Vec<Value>>,
+    subtitle_fallback_host: Option<&str>,
+) -> Vec<SubtitleTrack> {
     let Some(subs_arr) = arr else {
         return Vec::new();
     };
@@ -1136,9 +1281,22 @@ pub fn parse_flixcloud_subtitles(arr: Option<&Vec<Value>>) -> Vec<SubtitleTrack>
         else {
             continue;
         };
-        let Some(sub_url) = resolve_flixcloud_subtitle_url(raw_url) else {
+        let Some(resolved_url) = resolve_flixcloud_subtitle_url(raw_url) else {
             continue;
         };
+        let existing_fallbacks: Vec<String> = sub
+            .get("fallbackUrls")
+            .or_else(|| sub.get("fallback_urls"))
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (sub_url, fallback_urls) =
+            apply_subtitle_fallback_host(resolved_url, existing_fallbacks, subtitle_fallback_host);
         let lang = sub
             .get("lang")
             .or_else(|| sub.get("language"))
@@ -1158,6 +1316,7 @@ pub fn parse_flixcloud_subtitles(arr: Option<&Vec<Value>>) -> Vec<SubtitleTrack>
         let format = detect_flixcloud_subtitle_format(sub, &sub_url);
         subtitles.push(SubtitleTrack {
             url: sub_url,
+            fallback_urls,
             language: lang,
             label,
             format,
@@ -1463,5 +1622,65 @@ mod tests {
         assert_eq!(tracks[1].url, "https://cdn.example.com/sub/en.srt?v=1");
         assert_eq!(tracks[1].format, SubtitleFormat::SRT);
         assert_eq!(tracks[2].format, SubtitleFormat::ASS);
+    }
+
+    #[test]
+    fn collects_subtitles_across_objects_and_swaps_lostdreamland_with_fallback_host() {
+        let m_obj: Map<String, Value> = serde_json::from_value(serde_json::json!({
+            "tracks": [
+                {
+                    "url": "https://lostdreamland.cc/subtitles/ep12/en.vtt?sig=1",
+                    "lang": "en",
+                    "label": "English"
+                }
+            ]
+        }))
+        .unwrap();
+        let obj: Map<String, Value> = serde_json::from_value(serde_json::json!({
+            "subtitle_fallback_host": "vault-98.yondercdn.space",
+            "subtitles": []
+        }))
+        .unwrap();
+        let w_obj: Map<String, Value> = serde_json::from_value(serde_json::json!({
+            "subtitles": [
+                {
+                    "url": "https://lostdreamland.cc/subtitles/ep12/en.vtt?sig=1",
+                    "lang": "en",
+                    "label": "English Duplicate"
+                },
+                {
+                    "url": "https://fernbucket.cc/subtitles/ep12/tr.vtt?sig=2",
+                    "lang": "tr",
+                    "label": "Turkish"
+                }
+            ]
+        }))
+        .unwrap();
+
+        let fb_host = extract_subtitle_fallback_host(&obj, &w_obj, Some(&m_obj));
+        assert_eq!(fb_host.as_deref(), Some("vault-98.yondercdn.space"));
+
+        let tracks = collect_flixcloud_subtitles(Some(&m_obj), &obj, &w_obj, fb_host.as_deref());
+        assert_eq!(tracks.len(), 2);
+
+        // lostdreamland.cc swapped so vault-98.yondercdn.space is primary
+        assert_eq!(
+            tracks[0].url,
+            "https://vault-98.yondercdn.space/subtitles/ep12/en.vtt?sig=1"
+        );
+        assert_eq!(
+            tracks[0].fallback_urls,
+            vec!["https://lostdreamland.cc/subtitles/ep12/en.vtt?sig=1"]
+        );
+
+        // fernbucket.cc stays primary with fallback host in fallback_urls
+        assert_eq!(
+            tracks[1].url,
+            "https://fernbucket.cc/subtitles/ep12/tr.vtt?sig=2"
+        );
+        assert_eq!(
+            tracks[1].fallback_urls,
+            vec!["https://vault-98.yondercdn.space/subtitles/ep12/tr.vtt?sig=2"]
+        );
     }
 }
