@@ -1,5 +1,8 @@
 package com.atrishub.atrisstream.feature.player
 
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -87,5 +90,50 @@ class BufferingWatchdogTest {
         assertTrue(AtrisPlayerState.shouldAutoFallbackOnHttpCode(502))
         assertFalse(AtrisPlayerState.shouldAutoFallbackOnHttpCode(200))
         assertFalse(AtrisPlayerState.shouldAutoFallbackOnHttpCode(400))
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun httpException(code: Int): HttpDataSource.InvalidResponseCodeException {
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val unsafe = unsafeClass.getDeclaredField("theUnsafe").apply {
+            isAccessible = true
+        }.get(null)
+        val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
+        val dummyDataSpec = allocateInstance.invoke(unsafe, DataSpec::class.java) as DataSpec
+        return HttpDataSource.InvalidResponseCodeException(
+            code,
+            "HTTP $code",
+            null,
+            emptyMap(),
+            dummyDataSpec,
+            ByteArray(0)
+        )
+    }
+
+    @Test
+    fun `findHttpResponseCode returns code for direct http error`() {
+        val error = httpException(404)
+        assertEquals(404, AtrisPlayerState.findHttpResponseCode(error))
+    }
+
+    @Test
+    fun `findHttpResponseCode unwraps nested cause chain`() {
+        val nested = RuntimeException("outer", IllegalStateException("mid", httpException(503)))
+        assertEquals(503, AtrisPlayerState.findHttpResponseCode(nested))
+    }
+
+    @Test
+    fun `findHttpResponseCode stops at depth 8 cap`() {
+        var current: Throwable = httpException(429)
+        repeat(8) { idx ->
+            current = RuntimeException("wrap-$idx", current)
+        }
+        assertNull(AtrisPlayerState.findHttpResponseCode(current))
+    }
+
+    @Test
+    fun `findHttpResponseCode returns null for non-http exception and null`() {
+        assertNull(AtrisPlayerState.findHttpResponseCode(null))
+        assertNull(AtrisPlayerState.findHttpResponseCode(IllegalStateException("codec error")))
     }
 }

@@ -30,6 +30,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -577,6 +578,7 @@ class LanPasteServer(
     private var acceptJob: Job? = null
     @Volatile
     private var stopDebounceJob: Job? = null
+    private val stopGeneration = AtomicLong(0L)
 
     @Volatile
     private var desiredRunning = false
@@ -665,6 +667,7 @@ class LanPasteServer(
     }
 
     fun startIfEnabled() {
+        stopGeneration.incrementAndGet()
         stopDebounceJob?.cancel()
         stopDebounceJob = null
         scope.launch {
@@ -680,6 +683,7 @@ class LanPasteServer(
     fun setEnabled(enabled: Boolean) {
         enabledOverridden = true
         _isEnabled.value = enabled
+        stopGeneration.incrementAndGet()
         stopDebounceJob?.cancel()
         stopDebounceJob = null
         scope.launch {
@@ -693,6 +697,7 @@ class LanPasteServer(
     }
 
     fun start() {
+        stopGeneration.incrementAndGet()
         stopDebounceJob?.cancel()
         stopDebounceJob = null
         desiredRunning = true
@@ -706,6 +711,7 @@ class LanPasteServer(
     }
 
     fun stop() {
+        stopGeneration.incrementAndGet()
         stopDebounceJob?.cancel()
         stopDebounceJob = null
         desiredRunning = false
@@ -721,12 +727,13 @@ class LanPasteServer(
             stop()
             return
         }
+        val gen = stopGeneration.incrementAndGet()
         stopDebounceJob?.cancel()
         stopDebounceJob = scope.launch {
             logI("Scheduling stop in ${debounceMs}ms")
             delay(debounceMs)
             lifecycleMutex.withLock {
-                if (stopDebounceJob?.isActive == true) {
+                if (currentCoroutineContext().isActive && stopGeneration.get() == gen) {
                     desiredRunning = false
                     stopLocked()
                 }

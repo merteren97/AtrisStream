@@ -18,6 +18,15 @@ on:
         required: false
         default: false
         type: boolean
+      ios_runner:
+        description: "macOS runner for unsigned iOS IPA build"
+        required: false
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-14
   release:
     types: [ published ]
 
@@ -526,7 +535,7 @@ jobs:
 
   build-mobile-ios-unsigned:
     needs: prepare-release
-    runs-on: macos-15
+    runs-on: ${{ inputs.ios_runner || 'macos-15-intel' }}
     timeout-minutes: 60
 
     steps:
@@ -549,7 +558,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri
-          prefix-key: mobile-ios-arm64
+          prefix-key: mobile-ios-arm64-${{ runner.arch }}
 
       - name: Configure iOS toolchain and Tauri temp directory
         run: |

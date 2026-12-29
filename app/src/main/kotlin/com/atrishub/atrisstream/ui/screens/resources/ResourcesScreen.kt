@@ -54,6 +54,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.atrishub.atrisstream.R
 import com.atrishub.atrisstream.core.model.InstalledSource
 import com.atrishub.atrisstream.core.model.MediaType
@@ -117,14 +120,30 @@ fun ResourcesScreen(viewModel: ResourcesViewModel) {
             hasAutoSwitchedToRepos = true
         }
     }
-    DisposableEffect(activeTab, viewModel) {
-        if (activeTab == ResourceTab.LAN_SYNC) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(activeTab, viewModel, lifecycleOwner) {
+        if (activeTab == ResourceTab.LAN_SYNC &&
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        ) {
             viewModel.setLanSetupVisible(true)
+        } else {
+            viewModel.setLanSetupVisible(false)
         }
-        onDispose {
-            if (activeTab == ResourceTab.LAN_SYNC) {
-                viewModel.setLanSetupVisible(false)
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    if (activeTab == ResourceTab.LAN_SYNC) {
+                        viewModel.setLanSetupVisible(true)
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> viewModel.setLanSetupVisible(false)
+                else -> Unit
             }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.setLanSetupVisible(false)
         }
     }
     var showAddDialog by remember { mutableStateOf(false) }

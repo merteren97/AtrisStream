@@ -938,7 +938,8 @@ pub async fn fetch_subtitle_vtt(
     fallback_headers: Option<HashMap<String, String>>,
     format: SubtitleFormat,
 ) -> Result<String, String> {
-    if url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:") {
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.starts_with("http://127.0.0.1:") || lower.starts_with("http://localhost:") {
         state.proxy.ensure_alive().await?;
     }
     state
@@ -958,6 +959,12 @@ pub async fn convert_inline_subtitle_vtt(
     format: SubtitleFormat,
 ) -> Result<String, String> {
     atris_proxy::StreamProxyServer::convert_inline_subtitle_vtt(&content, format)
+}
+
+fn is_http_url(url: &str) -> bool {
+    url.trim()
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http"))
 }
 
 fn is_local_subtitle_url(url: &str) -> bool {
@@ -988,7 +995,7 @@ pub async fn mpv_load(
     let mut subtitles = subtitles.unwrap_or_default();
     let needs_proxy = subtitles
         .iter()
-        .any(|s| !is_local_subtitle_url(&s.url) && s.url.starts_with("http"));
+        .any(|s| !is_local_subtitle_url(&s.url) && is_http_url(&s.url));
     if needs_proxy {
         state.proxy.ensure_alive().await?;
         let fallback = if headers.is_empty() {
@@ -997,7 +1004,7 @@ pub async fn mpv_load(
             Some(headers.clone())
         };
         for sub in &mut subtitles {
-            if !is_local_subtitle_url(&sub.url) && sub.url.starts_with("http") {
+            if !is_local_subtitle_url(&sub.url) && is_http_url(&sub.url) {
                 sub.url = state.proxy.register_subtitle_with_fallback(
                     sub.url.clone(),
                     sub.headers.clone(),
@@ -1089,7 +1096,7 @@ pub async fn mpv_add_subtitle(
     label: Option<String>,
     lang: Option<String>,
 ) -> Result<(), String> {
-    let resolved_url = if !is_local_subtitle_url(&url) && url.starts_with("http") {
+    let resolved_url = if !is_local_subtitle_url(&url) && is_http_url(&url) {
         state.proxy.ensure_alive().await?;
         state.proxy.register_subtitle_with_fallback(
             url,

@@ -18,6 +18,7 @@ import com.atrishub.atrisstream.core.sourceengine.SourceManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class PlayerUiState(
     val launchArgs: PlayerLaunchArgs,
@@ -75,6 +77,7 @@ class PlayerViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
 
     private var seasonEpisodes: List<Episode> = emptyList()
+    private var loadJob: Job? = null
 
     init {
         loadStreams(initialArgs)
@@ -209,6 +212,7 @@ class PlayerViewModel(
     }
 
     private fun loadStreams(args: PlayerLaunchArgs) {
+        loadJob?.cancel()
         _uiState.value = _uiState.value.copy(
             launchArgs = args,
             streamResult = null,
@@ -216,7 +220,7 @@ class PlayerViewModel(
             error = null
         )
 
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             runCatching {
                 val provider = sourceManager.getProvider(args.sourceId)
                     ?: error("Source '${args.sourceId}' not available")
@@ -226,9 +230,15 @@ class PlayerViewModel(
                 if ((args.type == MediaType.TV || args.type == MediaType.ANIME) &&
                     seasonNum != null && seasonEpisodes.isEmpty()
                 ) {
-                    seasonEpisodes = runCatching {
-                        provider.getEpisodes(args.mediaId, seasonNum)
-                    }.getOrDefault(emptyList())
+                    seasonEpisodes = try {
+                        withTimeoutOrNull(EPISODES_FETCH_TIMEOUT_MS) {
+                            provider.getEpisodes(args.mediaId, seasonNum)
+                        }.orEmpty()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
                 }
 
                 val hasNext = episodeNum != null &&
@@ -248,7 +258,11 @@ class PlayerViewModel(
                 val sniffedStreams = if (rawResult.streams.any { it.format == StreamFormat.UNKNOWN }) {
                     coroutineScope {
                         rawResult.streams.map { stream ->
-                            async(Dispatchers.IO) { sourceManager.sniffDisguisedHlsStream(stream) }
+                            async(Dispatchers.IO) {
+                                withTimeoutOrNull(SNIFF_TIMEOUT_MS) {
+                                    sourceManager.sniffDisguisedHlsStream(stream)
+                                } ?: stream
+                            }
                         }.awaitAll()
                     }
                 } else {
@@ -281,6 +295,8 @@ class PlayerViewModel(
 
     companion object {
         internal const val STREAM_FETCH_TIMEOUT_MS = 30_000L
+        internal const val EPISODES_FETCH_TIMEOUT_MS = 10_000L
+        internal const val SNIFF_TIMEOUT_MS = 8_000L
     }
 
     class Factory(

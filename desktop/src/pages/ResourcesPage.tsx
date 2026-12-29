@@ -55,6 +55,78 @@ interface RepoFilterState {
 const OFFICIAL_REPO_URL =
   "https://raw.githubusercontent.com/merteren97/AtrisStream-Sources/main/repo.json";
 
+// Module-level serialization for iOS on-demand LocalSyncServer start/stop transitions
+// so rapid tab switches or React StrictMode mount/unmount/remount cannot stop a newly
+// started server or invoke stopSyncServer() twice.
+let iosSyncServerOpChain: Promise<void> = Promise.resolve();
+let iosSyncServerDesired = false;
+let iosSyncServerStarted = false;
+
+function enqueueIosSyncServerTransition(
+  wantRunning: boolean,
+  onStarted?: (info: Awaited<ReturnType<typeof api.startSyncServer>>) => void,
+  onStopped?: () => void
+): Promise<void> {
+  iosSyncServerDesired = wantRunning;
+  const run = async () => {
+    if (iosSyncServerDesired) {
+      if (iosSyncServerStarted) return;
+      try {
+        const info = await api.startSyncServer();
+        if (!iosSyncServerDesired) {
+          await api.stopSyncServer().catch(() => {});
+          iosSyncServerStarted = false;
+          onStopped?.();
+          return;
+        }
+        iosSyncServerStarted = true;
+        onStarted?.(info);
+      } catch {
+        iosSyncServerStarted = false;
+      }
+    } else if (iosSyncServerStarted) {
+      try {
+        await api.stopSyncServer();
+      } catch {
+        // Ignore stop errors during teardown.
+      } finally {
+        iosSyncServerStarted = false;
+        onStopped?.();
+      }
+    }
+  };
+  iosSyncServerOpChain = iosSyncServerOpChain.then(run, run);
+  return iosSyncServerOpChain;
+}
+
+async function startIosSyncServerSerialized(): Promise<
+  Awaited<ReturnType<typeof api.startSyncServer>>
+> {
+  iosSyncServerDesired = true;
+  let result: Awaited<ReturnType<typeof api.startSyncServer>> | undefined;
+  let error: unknown;
+  const run = async () => {
+    try {
+      const info = await api.startSyncServer();
+      if (!iosSyncServerDesired) {
+        await api.stopSyncServer().catch(() => {});
+        iosSyncServerStarted = false;
+        result = info;
+        return;
+      }
+      iosSyncServerStarted = true;
+      result = info;
+    } catch (e) {
+      iosSyncServerStarted = false;
+      error = e;
+    }
+  };
+  iosSyncServerOpChain = iosSyncServerOpChain.then(run, run);
+  await iosSyncServerOpChain;
+  if (error !== undefined) throw error;
+  return result!;
+}
+
 function formatTimestamp(ts?: number | null): string {
   if (!ts) return "";
   const ms = ts > 1_000_000_000_000 ? ts : ts * 1000;
@@ -211,7 +283,8 @@ export function ResourcesPage() {
   });
 
   const startSyncServerMutation = useMutation({
-    mutationFn: api.startSyncServer,
+    mutationFn: () =>
+      iosRuntime ? startIosSyncServerSerialized() : api.startSyncServer(),
     onSuccess: (info) => {
       queryClient.setQueryData(["syncServerInfo"], info);
     },
@@ -226,26 +299,27 @@ export function ResourcesPage() {
     }
     let cancelled = false;
     setStartingIosSyncServer(true);
-    void api
-      .startSyncServer()
-      .then((info) => {
-        if (cancelled) {
-          void api.stopSyncServer().catch(() => {});
-          return;
-        }
+    void enqueueIosSyncServerTransition(
+      true,
+      (info) => {
         queryClient.setQueryData(["syncServerInfo"], info);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setStartingIosSyncServer(false);
-      });
+      },
+      () => {
+        queryClient.setQueryData(["syncServerInfo"], (prev: unknown) =>
+          prev && typeof prev === "object" ? { ...prev, running: false } : prev
+        );
+      }
+    ).finally(() => {
+      if (!cancelled) setStartingIosSyncServer(false);
+    });
     return () => {
       cancelled = true;
       setStartingIosSyncServer(false);
-      void api.stopSyncServer().catch(() => {});
-      queryClient.setQueryData(["syncServerInfo"], (prev: unknown) =>
-        prev && typeof prev === "object" ? { ...prev, running: false } : prev
-      );
+      void enqueueIosSyncServerTransition(false, undefined, () => {
+        queryClient.setQueryData(["syncServerInfo"], (prev: unknown) =>
+          prev && typeof prev === "object" ? { ...prev, running: false } : prev
+        );
+      });
     };
   }, [iosRuntime, activeTab, queryClient]);
 

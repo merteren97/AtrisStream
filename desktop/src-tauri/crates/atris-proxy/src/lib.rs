@@ -1139,6 +1139,24 @@ async fn proxy_media_url(
             }
         };
 
+    // Disguised HLS segments (e.g. FlixCloud / Vumeto `*.png`/`*.jpg` served as `image/*`)
+    // may be either MPEG-TS (`0x47`) or fMP4 (`ftyp`/`styp`/`moof`/`moov`/`sidx`).
+    // Peek the first chunk to emit the accurate video Content-Type without buffering.
+    // For 206 Partial Content, only sniff magic bytes when Content-Range starts at byte 0;
+    // mid-segment ranges fall back to normalized `video/mp2t`.
+    let is_disguised_image_media = status.is_success()
+        && !is_vtt_asset
+        && !is_head
+        && content_type
+            .as_deref()
+            .is_some_and(|ct| ct.trim().to_ascii_lowercase().starts_with("image/"))
+        && (status != StatusCode::PARTIAL_CONTENT
+            || resp
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|cr| cr.trim().to_ascii_lowercase().starts_with("bytes 0-")));
+
     let mut builder = cors_headers(Response::builder().status(status));
     if force_vtt_content_type {
         builder = builder.header(header::CONTENT_TYPE, "text/vtt; charset=utf-8");
@@ -1151,7 +1169,7 @@ async fn proxy_media_url(
     ] {
         if let Some(val) = resp.headers().get(&header_name) {
             if header_name == reqwest::header::CONTENT_TYPE {
-                if force_vtt_content_type {
+                if force_vtt_content_type || is_disguised_image_media {
                     continue;
                 }
                 if let Ok(ct_str) = val.to_str() {
@@ -1187,15 +1205,6 @@ async fn proxy_media_url(
             });
     }
 
-    // Disguised HLS segments (e.g. FlixCloud / Vumeto `*.png`/`*.jpg` served as `image/*`)
-    // may be either MPEG-TS (`0x47`) or fMP4 (`ftyp`/`styp`/`moof`/`moov`/`sidx`).
-    // Peek the first chunk to emit the accurate video Content-Type without buffering.
-    let is_disguised_image_media = status.is_success()
-        && !is_vtt_asset
-        && content_type
-            .as_deref()
-            .is_some_and(|ct| ct.trim().to_ascii_lowercase().starts_with("image/"));
-
     if is_disguised_image_media {
         let mut upstream = resp.bytes_stream();
         match upstream.next().await {
@@ -1216,6 +1225,7 @@ async fn proxy_media_url(
                 );
             }
             None => {
+                builder = builder.header(header::CONTENT_TYPE, "video/mp2t");
                 state.metrics.record_media_response();
                 return builder.body(Body::empty()).unwrap_or_else(|_| {
                     cors_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Response build error")
@@ -1771,45 +1781,10 @@ async fn handle_subtitle(
             .and_then(|mut cache| cache.get(&cache_key));
         if let Some(hit) = cached {
             hit
-        } else if is_head {
-            let empty_incoming = HeaderMap::new();
-            let req_headers = build_upstream_headers(&entry.headers, &empty_incoming);
-            let head_ok = match tokio::time::timeout(
-                Duration::from_secs(15),
-                state.client.head(&entry.url).headers(req_headers).send(),
-            )
-            .await
-            {
-                Ok(Ok(r)) => r.status().is_success(),
-                _ => false,
-            };
-            if head_ok {
-                return cors_headers(Response::builder().status(StatusCode::OK))
-                    .header(header::CONTENT_TYPE, "text/vtt; charset=utf-8")
-                    .header(header::CACHE_CONTROL, "no-store")
-                    .header(header::ACCEPT_RANGES, "bytes")
-                    .body(Body::empty())
-                    .unwrap_or_else(|_| {
-                        cors_error_response(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "Response build error",
-                        )
-                    });
-            }
-            // Some CDNs reject HEAD (405/403); fall back to GET + cache so HEAD succeeds with exact length.
-            match fetch_and_convert_subtitle_cached_bytes(
-                &state,
-                &entry.url,
-                &entry.headers,
-                entry.fallback_headers.as_ref(),
-                &entry.format,
-            )
-            .await
-            {
-                Ok(v) => v,
-                Err((status, msg)) => return cors_error_response(status, msg),
-            }
         } else {
+            // For both GET and HEAD cache misses, reuse build_subtitle_header_attempts
+            // via fetch_and_convert_subtitle_cached_bytes so HEAD matches GET, populates
+            // the cache, and returns exact converted Content-Length / Range headers.
             match fetch_and_convert_subtitle_cached_bytes(
                 &state,
                 &entry.url,
@@ -3509,5 +3484,164 @@ audio/index.m3u8
             Some("video/mp2t")
         );
         assert_eq!(sniff_disguised_media_content_type(b"\x89PNG\r\n\x1a\n"), None);
+    }
+
+    #[tokio::test]
+    async fn disguised_image_fmp4_emits_single_content_type_header() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // Request 1: full 200 disguised fMP4 segment
+            {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let payload = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2";
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(payload).await;
+                let _ = stream.flush().await;
+            }
+            // Request 2: 206 Partial Content starting at non-zero byte offset
+            {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let payload = b"\x00\x00\x00\x18ftypisom";
+                let head = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Type: image/png\r\nContent-Range: bytes 10-{}/100\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    10 + payload.len() - 1,
+                    payload.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(payload).await;
+                let _ = stream.flush().await;
+            }
+        });
+
+        let proxy = StreamProxyServer::start().await.expect("proxy starts");
+        proxy.set_allow_loopback_upstream(true);
+
+        let stream_url = proxy.register_stream(
+            format!("http://{addr}/seg.png"),
+            HashMap::new(),
+        );
+        let client = reqwest::Client::new();
+
+        let full_resp = client.get(&stream_url).send().await.unwrap();
+        assert_eq!(full_resp.status(), StatusCode::OK);
+        let cts: Vec<&str> = full_resp
+            .headers()
+            .get_all(reqwest::header::CONTENT_TYPE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        assert_eq!(cts, vec!["video/mp4"]);
+        let _ = full_resp.bytes().await.unwrap();
+
+        let mid_range_resp = client
+            .get(&stream_url)
+            .header(reqwest::header::RANGE, "bytes=10-21")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mid_range_resp.status(), StatusCode::PARTIAL_CONTENT);
+        let mid_cts: Vec<&str> = mid_range_resp
+            .headers()
+            .get_all(reqwest::header::CONTENT_TYPE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        assert_eq!(mid_cts, vec!["video/mp2t"]);
+        let _ = mid_range_resp.bytes().await.unwrap();
+
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn handle_subtitle_head_cache_miss_converts_caches_and_returns_exact_length() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_server = Arc::clone(&hits);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let srt = "1\r\n00:00:01,000 --> 00:00:02,000\r\nHello world\r\n";
+        let expected_vtt = convert_inline_subtitle_vtt(srt, SubtitleFormat::SRT).unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf).await;
+            hits_server.fetch_add(1, Ordering::SeqCst);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                srt.len(),
+                srt
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.flush().await;
+        });
+
+        let proxy = StreamProxyServer::start().await.expect("proxy starts");
+        proxy.set_allow_loopback_upstream(true);
+
+        let sub_url = proxy.register_subtitle(
+            format!("http://{addr}/sub.srt"),
+            HashMap::new(),
+            SubtitleFormat::SRT,
+        );
+        let client = reqwest::Client::new();
+
+        // HEAD on cache miss should fetch via GET, convert, cache, and return exact converted length
+        let head_resp = client.head(&sub_url).send().await.unwrap();
+        assert_eq!(head_resp.status(), StatusCode::OK);
+        assert_eq!(
+            head_resp
+                .headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok()),
+            Some(expected_vtt.len().to_string().as_str())
+        );
+
+        // Subsequent HEAD with Range should return exact 206 matching converted bytes
+        let range_head = client
+            .head(&sub_url)
+            .header(reqwest::header::RANGE, "bytes=0-5")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(range_head.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            range_head
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok()),
+            Some(format!("bytes 0-5/{}", expected_vtt.len()).as_str())
+        );
+        assert_eq!(
+            range_head
+                .headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok()),
+            Some("6")
+        );
+
+        // Subsequent GET should hit cache with no additional upstream request
+        let get_resp = client.get(&sub_url).send().await.unwrap();
+        assert_eq!(get_resp.status(), StatusCode::OK);
+        let body = get_resp.text().await.unwrap();
+        assert_eq!(body, expected_vtt);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let _ = server.await;
     }
 }

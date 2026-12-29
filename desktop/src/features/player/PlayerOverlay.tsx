@@ -1247,7 +1247,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         const proxiedSubs: SubtitleTrack[] = [];
         for (const sub of initialSubs) {
           if (cancelled || exitingRef.current) return;
-          if (!isLocalUrl(sub.url) && sub.url.startsWith("http")) {
+          if (!isLocalUrl(sub.url) && sub.url.trim().toLowerCase().startsWith("http")) {
             try {
               const proxyUrl = await api.registerProxySubtitle(
                 sub.url,
@@ -1390,7 +1390,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         if (mpvRegisteredSubUrlsRef.current.has(sub.url)) continue;
         mpvRegisteredSubUrlsRef.current.add(sub.url);
         let resolvedUrl = sub.url;
-        if (!isLocalUrl(sub.url) && sub.url.startsWith("http")) {
+        if (!isLocalUrl(sub.url) && sub.url.trim().toLowerCase().startsWith("http")) {
           try {
             resolvedUrl = await api.registerProxySubtitle(
               sub.url,
@@ -1415,7 +1415,18 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             label: sub.label,
             lang: sub.language,
           })
-          .catch(() => {});
+          .catch((err) => {
+            mpvRegisteredSubUrlsRef.current.delete(sub.url);
+            console.warn("mpvAddSubtitle failed:", sub.label || sub.url, err);
+            const currentIdx = selectedSubIdxRef.current;
+            const currentUrl =
+              (currentIdx !== null
+                ? allSubtitlesRef.current[currentIdx]?.url
+                : null) ?? selectedSubUrlRef.current;
+            if (!cancelled && currentUrl === sub.url) {
+              setSubFetchError(`Subtitle load failed (${sub.label || "track"})`);
+            }
+          });
       }
     })();
 

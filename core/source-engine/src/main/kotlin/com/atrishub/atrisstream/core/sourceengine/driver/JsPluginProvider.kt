@@ -179,9 +179,13 @@ class JsPluginProvider(
             }
             activeEvaluations.incrementAndGet()
         }
+        val entered = AtomicBoolean(false)
         return try {
             withTimeout(JS_EVAL_DEADLINE_MS) {
                 withContext(jsDispatcher) {
+                    if (!entered.compareAndSet(false, true)) {
+                        throw CancellationException("JsPluginProvider(${manifest.id}) cancelled before dispatch")
+                    }
                     try {
                         if (closed.get()) {
                             throw CancellationException("JsPluginProvider(${manifest.id}) is closed")
@@ -195,8 +199,15 @@ class JsPluginProvider(
                 }
             }
         } catch (e: RejectedExecutionException) {
-            activeEvaluations.decrementAndGet()
+            if (entered.compareAndSet(false, true)) {
+                activeEvaluations.decrementAndGet()
+            }
             throw CancellationException("JsPluginProvider(${manifest.id}) executor shut down", e)
+        } catch (e: Throwable) {
+            if (entered.compareAndSet(false, true)) {
+                activeEvaluations.decrementAndGet()
+            }
+            throw e
         }
     }
 

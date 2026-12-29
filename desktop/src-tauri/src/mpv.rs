@@ -559,8 +559,9 @@ impl MpvController {
             if !formatted_headers.is_empty() {
                 let _ = api.set_option_string_list(ctx, "http-header-fields", &formatted_headers);
             }
-            // Allow disguised HLS segment extensions (.png/.jpg from vumeto/bingr/flixcloud).
-            // Best-effort so older libmpv builds never fail initialization.
+            // Keep allowed_extensions=ALL because upstream HLS providers (vumeto/bingr/flixcloud/etc.)
+            // serve disguised media segments with image or arbitrary/obfuscated extensions (.png, .jpg,
+            // .webp, .ico, .txt, extensionless CDN paths). Best-effort so older libmpv builds never fail init.
             let _ = api.set_option_str(ctx, "demuxer-lavf-o", "allowed_extensions=ALL");
 
             if let Some(pos_ms) = resume_position_ms.filter(|&ms| ms > 0) {

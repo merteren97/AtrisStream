@@ -226,7 +226,7 @@ class AtrisPlayerState(
         override fun onPlayerError(error: PlaybackException) {
             bufferingWatchdog.cancel()
             val httpCode = findHttpResponseCode(error)
-            if (httpCode != null && shouldAutoFallbackOnHttpCode(httpCode)) {
+            if (player.playWhenReady && httpCode != null && shouldAutoFallbackOnHttpCode(httpCode)) {
                 val nextIndex = nextFallbackServerIndex(
                     currentIndex = currentStreamIndex,
                     totalCount = streams.size,

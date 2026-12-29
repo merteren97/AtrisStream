@@ -63,6 +63,8 @@ class ResourcesViewModel(
     private val _uiState = MutableStateFlow(ResourcesUiState())
     val uiState: StateFlow<ResourcesUiState> = _uiState.asStateFlow()
 
+    private var lanSetupWasOpened = false
+
     fun toggleLanServer() {
         lanPasteServer.setEnabled(!lanPasteServer.isEnabled.value)
     }
@@ -70,15 +72,18 @@ class ResourcesViewModel(
     fun setLanSetupVisible(visible: Boolean) {
         lanPasteServer.setupVisible = visible
         if (visible) {
+            lanSetupWasOpened = true
             lanPasteServer.startIfEnabled()
-        } else {
+        } else if (lanSetupWasOpened || lanPasteServer.isRunning.value) {
             lanPasteServer.requestStop(debounceMs = 500L)
         }
     }
 
     override fun onCleared() {
-        lanPasteServer.setupVisible = false
-        lanPasteServer.requestStop(debounceMs = 500L)
+        if (lanSetupWasOpened || lanPasteServer.isRunning.value) {
+            lanPasteServer.setupVisible = false
+            lanPasteServer.requestStop(debounceMs = 500L)
+        }
         super.onCleared()
     }
 
