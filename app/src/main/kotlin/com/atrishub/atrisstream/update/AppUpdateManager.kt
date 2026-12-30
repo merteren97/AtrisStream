@@ -600,7 +600,11 @@ class AppUpdateManager(
             }
 
             val apkAssets = dto.assets.filter {
-                it.name.endsWith(".apk", ignoreCase = true) && it.browserDownloadUrl.isNotBlank()
+                it.name.endsWith(".apk", ignoreCase = true) &&
+                    it.browserDownloadUrl.isNotBlank() &&
+                    !it.name.contains("androidmobile", ignoreCase = true) &&
+                    !it.name.contains("android-mobile", ignoreCase = true) &&
+                    !it.name.contains("android_mobile", ignoreCase = true)
             }
             val preferredAsset = apkAssets.firstOrNull {
                 it.name.contains("androidtv", ignoreCase = true) ||

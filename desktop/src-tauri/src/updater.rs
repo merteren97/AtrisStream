@@ -476,7 +476,7 @@ pub async fn check_for_updates(current_version: &str) -> Result<UpdateCheckResul
         _ => fetch_github_fallback(&client).await?,
     };
 
-    let update_available = is_newer_version(&manifest.version, current_version).unwrap_or(false);
+    let is_newer = is_newer_version(&manifest.version, current_version).unwrap_or(false);
     let current_exe = std::env::current_exe().ok();
     let desktop_asset = select_desktop_asset_for_install(
         &manifest.assets,
@@ -485,6 +485,11 @@ pub async fn check_for_updates(current_version: &str) -> Result<UpdateCheckResul
         current_exe.as_deref(),
     );
     let mobile_asset = select_mobile_asset_for(&manifest.assets, std::env::consts::OS);
+    let has_asset_for_this_platform = match std::env::consts::OS {
+        "android" | "ios" => mobile_asset.is_some(),
+        _ => desktop_asset.is_some(),
+    };
+    let update_available = is_newer && has_asset_for_this_platform;
     let altstore_source_url =
         build_altstore_source_url(&manifest.tag, manifest.assets.ios_unsigned_ipa.as_ref());
 
