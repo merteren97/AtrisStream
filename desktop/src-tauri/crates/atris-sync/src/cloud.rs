@@ -6,6 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const SUPABASE_URL: &str = "https://unlvqopiblwmjeeosyoj.supabase.co";
 pub const SUPABASE_ANON_KEY: &str = "sb_publishable_mZ9btJVWDve6r_AT6xBoDA_UHCF0a_t";
+pub const EMAIL_CONFIRM_REDIRECT_URL: &str =
+    "https://merteren97.github.io/AtrisStream/auth-confirmed.html";
 
 const REFRESH_LEEWAY_SECS: i64 = 60;
 
@@ -145,6 +147,7 @@ impl CloudSyncClient {
         let resp = self
             .http
             .post(&url)
+            .query(&[("redirect_to", EMAIL_CONFIRM_REDIRECT_URL)])
             .header("apikey", &self.anon_key)
             .json(&json!({ "email": email, "password": password }))
             .send()

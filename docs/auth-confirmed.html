@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AtrisStream — Email Confirmed</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: radial-gradient(circle at top, #131c2e 0%, #090b10 60%);
+      color: #f8fafc;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      border-radius: 20px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: rgba(17, 19, 24, 0.92);
+      padding: 32px 28px;
+      text-align: center;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    }
+    .icon {
+      width: 56px;
+      height: 56px;
+      margin: 0 auto 20px;
+      border-radius: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(52, 211, 153, 0.14);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      color: #34d399;
+      font-size: 28px;
+    }
+    .icon.error {
+      background: rgba(244, 63, 94, 0.14);
+      border-color: rgba(244, 63, 94, 0.35);
+      color: #fb7185;
+    }
+    h1 { font-size: 22px; font-weight: 700; margin-bottom: 10px; }
+    p { font-size: 14px; line-height: 1.6; color: #94a3b8; margin-bottom: 24px; }
+    .btn {
+      display: inline-block;
+      padding: 12px 22px;
+      border-radius: 12px;
+      background: #38bdf8;
+      color: #082f49;
+      font-size: 14px;
+      font-weight: 700;
+      text-decoration: none;
+    }
+    .hint { margin-top: 16px; font-size: 12px; color: #64748b; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div id="icon" class="icon">✓</div>
+    <h1 id="title">E-posta Doğrulandı</h1>
+    <p id="desc">
+      AtrisStream Cloud hesabınız başarıyla onaylandı. Artık bu sekmeyi kapatıp AtrisStream uygulamasında giriş yapabilirsiniz.
+    </p>
+    <a class="btn" id="openBtn" href="atrisstream://auth/callback">AtrisStream'i Aç</a>
+    <p class="hint" id="hint">Uygulama otomatik açılmazsa doğrudan AtrisStream'e dönüp giriş yapın.</p>
+  </main>
+  <script>
+    (function () {
+      var hash = window.location.hash || "";
+      var params = new URLSearchParams(hash.replace(/^#/, ""));
+      var err = params.get("error_description") || params.get("error");
+      var isTr = (navigator.language || "tr").toLowerCase().startsWith("tr");
+
+      if (err) {
+        document.getElementById("icon").className = "icon error";
+        document.getElementById("icon").textContent = "!";
+        document.getElementById("title").textContent = isTr ? "Doğrulama Hatası" : "Verification Error";
+        document.getElementById("desc").textContent = err;
+        document.getElementById("openBtn").style.display = "none";
+      } else if (!isTr) {
+        document.documentElement.lang = "en";
+        document.getElementById("title").textContent = "Email Confirmed";
+        document.getElementById("desc").textContent =
+          "Your AtrisStream Cloud account is now verified. You can close this tab and sign in from the AtrisStream app.";
+        document.getElementById("openBtn").textContent = "Open AtrisStream";
+        document.getElementById("hint").textContent =
+          "If the app does not open automatically, simply return to AtrisStream and sign in.";
+      }
+
+      // Scrub access_token / hash fragments from browser history
+      if (window.history && window.history.replaceState && window.location.hash) {
+        window.history.replaceState(null, document.title, window.location.pathname);
+      }
+    })();
+  </script>
+</body>
+</html>

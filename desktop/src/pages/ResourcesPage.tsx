@@ -12,11 +12,15 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FolderGit2,
   HardDriveDownload,
   Layers,
   Loader2,
+  Lock,
   LogOut,
+  Mail,
   Monitor,
   Plus,
   Radio,
@@ -29,6 +33,8 @@ import {
   Trash2,
   Tv,
   Upload,
+  UserPlus,
+  X,
   XCircle,
 } from "lucide-react";
 import { usePreferences } from "../hooks/usePreferences";
@@ -251,15 +257,78 @@ export function ResourcesPage() {
   const [backupInput, setBackupInput] = useState("");
   const [backupStatus, setBackupStatus] = useState<string | null>(null);
 
-  // Cloud Sync (Optional - Option 2) State
+  // Sync Mode Toggles (Cloud Sync vs Local LAN Sync)
+  const [cloudSyncEnabled, setCloudSyncEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("atris_cloud_sync_enabled") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [lanSyncEnabled, setLanSyncEnabled] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem("atris_lan_sync_enabled");
+      if (saved === "0") return false;
+      if (saved === "1") return true;
+      return window.localStorage.getItem("atris_cloud_sync_enabled") !== "1";
+    } catch {
+      return true;
+    }
+  });
+  const persistSyncToggles = (nextCloud: boolean, nextLan: boolean) => {
+    setCloudSyncEnabled(nextCloud);
+    setLanSyncEnabled(nextLan);
+    try {
+      window.localStorage.setItem("atris_cloud_sync_enabled", nextCloud ? "1" : "0");
+      window.localStorage.setItem("atris_lan_sync_enabled", nextLan ? "1" : "0");
+    } catch {
+      // Ignore storage errors
+    }
+  };
+  const handleToggleCloudSync = () => {
+    if (cloudSyncEnabled) {
+      persistSyncToggles(false, true);
+    } else {
+      persistSyncToggles(true, false);
+    }
+  };
+  const handleToggleLanSync = () => {
+    persistSyncToggles(cloudSyncEnabled, !lanSyncEnabled);
+  };
+
+  // Cloud Sync Auth Modal State
+  const [cloudAuthModalOpen, setCloudAuthModalOpen] = useState(false);
   const [cloudAuthMode, setCloudAuthMode] = useState<"signin" | "signup">(
     "signin"
   );
   const [cloudEmail, setCloudEmail] = useState("");
   const [cloudPassword, setCloudPassword] = useState("");
+  const [cloudConfirmPassword, setCloudConfirmPassword] = useState("");
+  const [showCloudPassword, setShowCloudPassword] = useState(false);
   const [cloudAuthError, setCloudAuthError] = useState<string | null>(null);
   const [cloudEmailConfirmRequired, setCloudEmailConfirmRequired] =
     useState(false);
+
+  const openCloudAuthModal = (mode: "signin" | "signup") => {
+    setCloudAuthMode(mode);
+    setCloudAuthError(null);
+    setCloudEmailConfirmRequired(false);
+    setCloudPassword("");
+    setCloudConfirmPassword("");
+    setShowCloudPassword(false);
+    setCloudAuthModalOpen(true);
+  };
+
+  useEffect(() => {
+    if (!cloudAuthModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !cloudAuthMutation.isPending) {
+        setCloudAuthModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [cloudAuthModalOpen]);
   const [cloudSyncFeedback, setCloudSyncFeedback] = useState<{
     kind: "success" | "error";
     message: string;
@@ -301,12 +370,19 @@ export function ResourcesPage() {
     enabled: activeTab === "sync",
   });
 
+  // If user already has an active Cloud session, keep Cloud Sync enabled.
+  useEffect(() => {
+    if (cloudStatus?.signedIn && !cloudSyncEnabled) {
+      persistSyncToggles(true, false);
+    }
+  }, [cloudStatus?.signedIn]);
+
   const iosRuntime = isIOSRuntime();
   const [startingIosSyncServer, setStartingIosSyncServer] = useState(false);
   const { data: syncServerInfo } = useQuery({
     queryKey: ["syncServerInfo"],
     queryFn: api.getSyncServerInfo,
-    enabled: activeTab === "sync" && !iosRuntime,
+    enabled: activeTab === "sync" && lanSyncEnabled && !iosRuntime,
   });
 
   const startSyncServerMutation = useMutation({
@@ -318,9 +394,9 @@ export function ResourcesPage() {
   });
 
   // On iOS, run LocalSyncServer + mDNS strictly on-demand while the Sync tab is visible
-  // to avoid background thermal/battery overhead during browsing and video playback.
+  // AND Local LAN Sync is enabled to avoid background thermal/battery overhead.
   useEffect(() => {
-    if (!iosRuntime || activeTab !== "sync") {
+    if (!iosRuntime || activeTab !== "sync" || !lanSyncEnabled) {
       setStartingIosSyncServer(false);
       return;
     }
@@ -348,7 +424,7 @@ export function ResourcesPage() {
         );
       });
     };
-  }, [iosRuntime, activeTab, queryClient]);
+  }, [iosRuntime, activeTab, lanSyncEnabled, queryClient]);
 
   const repoNameByUrl = useMemo(() => {
     const map = new Map<string, string>();
@@ -717,6 +793,12 @@ export function ResourcesPage() {
       setCloudEmailConfirmRequired(result.emailConfirmationRequired);
       if (result.status.signedIn) {
         setCloudPassword("");
+        setCloudConfirmPassword("");
+        setCloudAuthModalOpen(false);
+        persistSyncToggles(true, false);
+      } else if (result.emailConfirmationRequired) {
+        setCloudPassword("");
+        setCloudConfirmPassword("");
       }
     },
     onError: (err: unknown) => {
@@ -1846,33 +1928,99 @@ export function ResourcesPage() {
 
       {/* TAB 3: CROSS-DEVICE SYNC & BACKUP */}
       {activeTab === "sync" && (
-        <div className="space-y-6">
-          {/* This Device (Pairing Info) */}
-          <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5 sm:p-6">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--accent-ice)]/[0.28] bg-[var(--accent-ice)]/[0.12] text-[var(--accent-ice)]">
+        <div className="space-y-5">
+          {/* Local Network Sync (Toggleable — auto-deactivated when Cloud Sync is active, can be re-enabled anytime) */}
+          <section
+            className={`rounded-2xl border transition-colors ${
+              lanSyncEnabled
+                ? "border-white/[0.10] bg-[#111318] p-5 sm:p-6 space-y-5"
+                : "border-white/[0.06] bg-[#111318]/75 p-4 sm:p-5"
+            }`}
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-start gap-3 min-w-0">
+                <div
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                    lanSyncEnabled
+                      ? "border-[var(--accent-ice)]/[0.28] bg-[var(--accent-ice)]/[0.12] text-[var(--accent-ice)]"
+                      : "border-white/[0.08] bg-white/[0.04] text-[#64748B]"
+                  }`}
+                >
                   <Smartphone className="h-5 w-5" />
                 </div>
-                <div>
-                  <h2 className="text-base font-semibold text-[#F8FAFC] sm:text-lg">
-                    {t.resources.thisDeviceTitle}
-                  </h2>
-                  <p className="text-xs text-[#8B95A7]">
-                    {t.resources.thisDeviceDesc}
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base font-semibold text-[#F8FAFC] sm:text-lg">
+                      {t.resources.lanSyncTitle}
+                    </h2>
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                        lanSyncEnabled
+                          ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-300"
+                          : "border-white/[0.08] bg-[#0B0C10] text-[#64748B]"
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          lanSyncEnabled ? "bg-emerald-400" : "bg-[#475569]"
+                        }`}
+                      />
+                      {lanSyncEnabled
+                        ? t.resources.syncStateActive
+                        : t.resources.syncStateInactive}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 max-w-2xl text-xs text-[#8B95A7]">
+                    {!lanSyncEnabled && cloudSyncEnabled
+                      ? t.resources.cloudSyncActiveLanHint
+                      : t.resources.lanSyncDesc}
                   </p>
                 </div>
               </div>
 
               <button
                 type="button"
-                onClick={() => {
-                  void regeneratePinMutation.mutate();
-                }}
-                disabled={regeneratePinMutation.isPending}
-                className="btn-obsidian-glass flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
+                role="switch"
+                aria-checked={lanSyncEnabled}
+                aria-label={t.resources.lanSyncTitle}
+                onClick={handleToggleLanSync}
+                className={`relative mt-0.5 inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
+                  lanSyncEnabled
+                    ? "border-[var(--accent-ice)]/50 bg-[var(--accent-ice)]/80"
+                    : "border-white/[0.12] bg-[#0B0C10]"
+                }`}
               >
-                <RefreshCw
+                <span
+                  className={`inline-block h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${
+                    lanSyncEnabled ? "translate-x-6" : "translate-x-1"
+                  }`}
+                />
+              </button>
+            </div>
+
+            {lanSyncEnabled && (
+              <div className="space-y-5 border-t border-white/[0.08] pt-5">
+                {/* This Device (Pairing Info) */}
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-[#F8FAFC]">
+                        {t.resources.thisDeviceTitle}
+                      </h3>
+                      <p className="text-xs text-[#8B95A7]">
+                        {t.resources.thisDeviceDesc}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void regeneratePinMutation.mutate();
+                      }}
+                      disabled={regeneratePinMutation.isPending}
+                      className="btn-obsidian-glass flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
+                    >
+                      <RefreshCw
                   className={`h-3.5 w-3.5 text-[var(--accent-ice)] ${
                     regeneratePinMutation.isPending ? "animate-spin" : ""
                   }`}
@@ -1944,24 +2092,24 @@ export function ResourcesPage() {
                 </button>
               </div>
             )}
-          </section>
+                </div>
 
-          {/* Pair & Sync Devices */}
-          <section className="space-y-5 rounded-2xl border border-white/[0.08] bg-[#111318] p-5 sm:p-6">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--accent-ice)]/[0.28] bg-[var(--accent-ice)]/[0.12] text-[var(--accent-ice)]">
-                  <Tv className="h-5 w-5" />
-                </div>
-                <div>
-                  <h2 className="text-base font-semibold text-[#F8FAFC] sm:text-lg">
-                    {t.resources.tvSyncTitle}
-                  </h2>
-                  <p className="text-xs text-[#8B95A7]">
-                    {t.resources.tabTvSyncSubtitle}
-                  </p>
-                </div>
-              </div>
+                {/* Pair & Sync Devices */}
+                <div className="space-y-5 border-t border-white/[0.08] pt-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--accent-ice)]/[0.24] bg-[var(--accent-ice)]/[0.10] text-[var(--accent-ice)]">
+                        <Tv className="h-4 w-4" />
+                      </div>
+                      <div>
+                        <h3 className="text-sm font-semibold text-[#F8FAFC]">
+                          {t.resources.tvSyncTitle}
+                        </h3>
+                        <p className="text-xs text-[#8B95A7]">
+                          {t.resources.tabTvSyncSubtitle}
+                        </p>
+                      </div>
+                    </div>
 
               <button
                 type="button"
@@ -2261,140 +2409,108 @@ export function ResourcesPage() {
               {syncSummary.mergedWatchlist} izleme listesi
             </div>
           )}
+                </div>
+              </div>
+            )}
           </section>
 
-          {/* Option 2: Cloud Sync (Optional) */}
-          <section className="space-y-5 rounded-2xl border border-white/[0.08] bg-[#111318] p-5 sm:p-6">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="flex items-start gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-sky-400/30 bg-sky-400/10 text-sky-400">
+          {/* Cloud Sync (Toggleable Mode Card — Sign In / Create Account only appears when enabled) */}
+          <section
+            className={`rounded-2xl border transition-colors ${
+              cloudSyncEnabled
+                ? "border-sky-400/25 bg-[#111318] p-5 sm:p-6 space-y-5"
+                : "border-white/[0.06] bg-[#111318]/75 p-4 sm:p-5"
+            }`}
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-start gap-3 min-w-0">
+                <div
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                    cloudSyncEnabled
+                      ? "border-sky-400/35 bg-sky-400/15 text-sky-400"
+                      : "border-white/[0.08] bg-white/[0.04] text-[#64748B]"
+                  }`}
+                >
                   <Cloud className="h-5 w-5" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-base font-semibold text-[#F8FAFC] sm:text-lg">
                       {t.resources.cloudSyncTitle}
                     </h2>
-                    <span className="rounded-md border border-sky-400/25 bg-sky-400/10 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
-                      {t.resources.cloudSyncBadge}
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                        cloudStatus?.signedIn
+                          ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-300"
+                          : cloudSyncEnabled
+                            ? "border-sky-400/30 bg-sky-400/10 text-sky-300"
+                            : "border-white/[0.08] bg-[#0B0C10] text-[#64748B]"
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          cloudStatus?.signedIn
+                            ? "bg-emerald-400"
+                            : cloudSyncEnabled
+                              ? "bg-sky-400"
+                              : "bg-[#475569]"
+                        }`}
+                      />
+                      {cloudStatus?.signedIn
+                        ? t.resources.cloudSignedInBadge
+                        : cloudSyncEnabled
+                          ? t.resources.syncStateActive
+                          : t.resources.syncStateInactive}
                     </span>
                   </div>
                   <p className="mt-0.5 max-w-2xl text-xs text-[#8B95A7]">
-                    {t.resources.cloudSyncDesc}
+                    {cloudSyncEnabled
+                      ? t.resources.cloudSyncDesc
+                      : t.resources.cloudSyncDisabledHint}
                   </p>
                 </div>
               </div>
 
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
-                  cloudStatus?.signedIn
-                    ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-300"
-                    : "border-white/[0.08] bg-[#0B0C10] text-[#8B95A7]"
+              <button
+                type="button"
+                role="switch"
+                aria-checked={cloudSyncEnabled}
+                aria-label={t.resources.cloudSyncTitle}
+                onClick={handleToggleCloudSync}
+                className={`relative mt-0.5 inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
+                  cloudSyncEnabled
+                    ? "border-sky-400/50 bg-sky-500/80"
+                    : "border-white/[0.12] bg-[#0B0C10]"
                 }`}
               >
                 <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    cloudStatus?.signedIn ? "bg-emerald-400" : "bg-[#64748B]"
+                  className={`inline-block h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${
+                    cloudSyncEnabled ? "translate-x-6" : "translate-x-1"
                   }`}
                 />
-                {cloudStatus?.signedIn
-                  ? t.resources.cloudSignedInBadge
-                  : t.resources.cloudSignedOutBadge}
-              </span>
+              </button>
             </div>
 
+            {cloudSyncEnabled && (
+              <div className="border-t border-white/[0.08] pt-5">
             {!cloudStatus?.signedIn ? (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (
-                    !cloudEmail.trim() ||
-                    !cloudPassword ||
-                    cloudAuthMutation.isPending
-                  ) {
-                    return;
-                  }
-                  cloudAuthMutation.mutate();
-                }}
-                className="space-y-4"
-              >
-                <div className="inline-flex items-center gap-1 rounded-xl border border-white/[0.08] bg-[#0B0C10] p-1">
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-3 rounded-xl border border-white/[0.08] bg-[#171A21] p-4">
                   <button
                     type="button"
-                    onClick={() => {
-                      setCloudAuthMode("signin");
-                      setCloudAuthError(null);
-                    }}
-                    className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all ${
-                      cloudAuthMode === "signin"
-                        ? "bg-[#1F242E] text-[#F8FAFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
-                        : "text-[#8B95A7] hover:text-[#F8FAFC]"
-                    }`}
+                    onClick={() => openCloudAuthModal("signin")}
+                    className="btn-obsidian-primary flex min-h-[42px] items-center justify-center gap-2 px-5 py-2 text-xs font-semibold sm:text-sm"
                   >
-                    {t.resources.cloudModeSignIn}
+                    <Cloud className="h-4 w-4" />
+                    <span>{t.resources.cloudSignInBtn}</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setCloudAuthMode("signup");
-                      setCloudAuthError(null);
-                    }}
-                    className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all ${
-                      cloudAuthMode === "signup"
-                        ? "bg-[#1F242E] text-[#F8FAFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
-                        : "text-[#8B95A7] hover:text-[#F8FAFC]"
-                    }`}
+                    onClick={() => openCloudAuthModal("signup")}
+                    className="btn-obsidian-ice flex min-h-[42px] items-center justify-center gap-2 px-5 py-2 text-xs font-semibold sm:text-sm"
                   >
-                    {t.resources.cloudModeSignUp}
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <input
-                    type="email"
-                    autoComplete="email"
-                    value={cloudEmail}
-                    onChange={(e) => setCloudEmail(e.target.value)}
-                    placeholder={t.resources.cloudEmailPlaceholder}
-                    aria-label={t.resources.cloudEmailLabel}
-                    className="min-h-[44px] w-full min-w-0 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[var(--accent-ice)]/60"
-                  />
-                  <input
-                    type="password"
-                    autoComplete={
-                      cloudAuthMode === "signup"
-                        ? "new-password"
-                        : "current-password"
-                    }
-                    value={cloudPassword}
-                    onChange={(e) => setCloudPassword(e.target.value)}
-                    placeholder={t.resources.cloudPasswordPlaceholder}
-                    aria-label={t.resources.cloudPasswordLabel}
-                    className="min-h-[44px] w-full min-w-0 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[var(--accent-ice)]/60"
-                  />
-                  <button
-                    type="submit"
-                    disabled={
-                      cloudAuthMutation.isPending ||
-                      !cloudEmail.trim() ||
-                      cloudPassword.length < 6
-                    }
-                    className="btn-obsidian-primary flex min-h-[44px] items-center justify-center gap-2 px-4 py-2 text-sm"
-                  >
-                    {cloudAuthMutation.isPending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Cloud className="h-4 w-4" />
-                    )}
-                    <span>
-                      {cloudAuthMutation.isPending
-                        ? cloudAuthMode === "signup"
-                          ? t.resources.cloudSigningUp
-                          : t.resources.cloudSigningIn
-                        : cloudAuthMode === "signup"
-                          ? t.resources.cloudSignUpBtn
-                          : t.resources.cloudSignInBtn}
-                    </span>
+                    <UserPlus className="h-4 w-4 text-[var(--accent-ice)]" />
+                    <span>{t.resources.cloudSignUpBtn}</span>
                   </button>
                 </div>
 
@@ -2404,14 +2520,7 @@ export function ResourcesPage() {
                     <span>{t.resources.cloudEmailConfirmBanner}</span>
                   </div>
                 )}
-
-                {cloudAuthError && (
-                  <div className="flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs font-medium text-rose-300">
-                    <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-                    <span className="break-all">{cloudAuthError}</span>
-                  </div>
-                )}
-              </form>
+              </div>
             ) : (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#171A21] p-4">
@@ -2561,6 +2670,8 @@ export function ResourcesPage() {
                 </div>
               </div>
             )}
+              </div>
+            )}
           </section>
 
           {/* JSON Backup / Restore */}
@@ -2630,6 +2741,259 @@ export function ResourcesPage() {
               )}
             </div>
           </section>
+        </div>
+      )}
+
+      {/* Cloud Sync Auth Modal (Popup Window) */}
+      {cloudAuthModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="cloud-auth-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !cloudAuthMutation.isPending) {
+              setCloudAuthModalOpen(false);
+            }
+          }}
+        >
+          <div className="relative w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#111318] p-6 shadow-[0_24px_64px_rgba(0,0,0,0.65)]">
+            <button
+              type="button"
+              onClick={() => {
+                if (!cloudAuthMutation.isPending) setCloudAuthModalOpen(false);
+              }}
+              aria-label={t.common.close}
+              className="absolute right-4 top-4 rounded-lg p-1.5 text-[#8B95A7] transition-colors hover:bg-white/[0.08] hover:text-[#F8FAFC]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+
+            <div className="flex items-start gap-3 pr-8">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-sky-400/30 bg-sky-400/10 text-sky-400">
+                <Cloud className="h-5 w-5" />
+              </div>
+              <div>
+                <h3
+                  id="cloud-auth-modal-title"
+                  className="text-base font-semibold text-[#F8FAFC] sm:text-lg"
+                >
+                  {t.resources.cloudAuthModalTitle}
+                </h3>
+                <p className="mt-0.5 text-xs text-[#8B95A7]">
+                  {t.resources.cloudAuthModalSubtitle}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 grid grid-cols-2 gap-1 rounded-xl border border-white/[0.08] bg-[#0B0C10] p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setCloudAuthMode("signin");
+                  setCloudAuthError(null);
+                  setCloudConfirmPassword("");
+                }}
+                className={`rounded-lg py-2 text-xs font-semibold transition-all ${
+                  cloudAuthMode === "signin"
+                    ? "bg-[#1F242E] text-[#F8FAFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+                    : "text-[#8B95A7] hover:text-[#F8FAFC]"
+                }`}
+              >
+                {t.resources.cloudModeSignIn}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCloudAuthMode("signup");
+                  setCloudAuthError(null);
+                  setCloudEmailConfirmRequired(false);
+                }}
+                className={`rounded-lg py-2 text-xs font-semibold transition-all ${
+                  cloudAuthMode === "signup"
+                    ? "bg-[#1F242E] text-[#F8FAFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+                    : "text-[#8B95A7] hover:text-[#F8FAFC]"
+                }`}
+              >
+                {t.resources.cloudModeSignUp}
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (cloudAuthMutation.isPending) return;
+                if (!cloudEmail.trim()) return;
+                if (cloudPassword.length < 6) {
+                  setCloudAuthError(t.resources.cloudPasswordTooShort);
+                  return;
+                }
+                if (
+                  cloudAuthMode === "signup" &&
+                  cloudPassword !== cloudConfirmPassword
+                ) {
+                  setCloudAuthError(t.resources.cloudPasswordMismatch);
+                  return;
+                }
+                setCloudAuthError(null);
+                cloudAuthMutation.mutate();
+              }}
+              className="mt-5 space-y-4"
+            >
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="cloud-auth-email"
+                  className="block text-xs font-medium text-[#CBD5E1]"
+                >
+                  {t.resources.cloudEmailLabel}
+                </label>
+                <div className="relative">
+                  <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
+                  <input
+                    id="cloud-auth-email"
+                    type="email"
+                    autoComplete="email"
+                    autoFocus
+                    value={cloudEmail}
+                    onChange={(e) => setCloudEmail(e.target.value)}
+                    placeholder={t.resources.cloudEmailPlaceholder}
+                    className="min-h-[44px] w-full rounded-[10px] border border-white/[0.10] bg-[#0B0C10] pl-10 pr-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#64748B] outline-none focus:border-[var(--accent-ice)]/60"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="cloud-auth-password"
+                  className="block text-xs font-medium text-[#CBD5E1]"
+                >
+                  {t.resources.cloudPasswordLabel}
+                </label>
+                <div className="relative">
+                  <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
+                  <input
+                    id="cloud-auth-password"
+                    type={showCloudPassword ? "text" : "password"}
+                    autoComplete={
+                      cloudAuthMode === "signup"
+                        ? "new-password"
+                        : "current-password"
+                    }
+                    value={cloudPassword}
+                    onChange={(e) => setCloudPassword(e.target.value)}
+                    placeholder={t.resources.cloudPasswordPlaceholder}
+                    className="min-h-[44px] w-full rounded-[10px] border border-white/[0.10] bg-[#0B0C10] pl-10 pr-10 py-2 text-sm text-[#F8FAFC] placeholder-[#64748B] outline-none focus:border-[var(--accent-ice)]/60"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCloudPassword((v) => !v)}
+                    aria-label={
+                      showCloudPassword
+                        ? t.resources.cloudHidePassword
+                        : t.resources.cloudShowPassword
+                    }
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-[#8B95A7] hover:text-[#F8FAFC]"
+                  >
+                    {showCloudPassword ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {cloudAuthMode === "signup" && (
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="cloud-auth-password-confirm"
+                    className="block text-xs font-medium text-[#CBD5E1]"
+                  >
+                    {t.resources.cloudConfirmPasswordLabel}
+                  </label>
+                  <div className="relative">
+                    <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
+                    <input
+                      id="cloud-auth-password-confirm"
+                      type={showCloudPassword ? "text" : "password"}
+                      autoComplete="new-password"
+                      value={cloudConfirmPassword}
+                      onChange={(e) => setCloudConfirmPassword(e.target.value)}
+                      placeholder={t.resources.cloudConfirmPasswordPlaceholder}
+                      className={`min-h-[44px] w-full rounded-[10px] border bg-[#0B0C10] pl-10 pr-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#64748B] outline-none ${
+                        cloudConfirmPassword.length > 0 &&
+                        cloudConfirmPassword !== cloudPassword
+                          ? "border-rose-500/60 focus:border-rose-400"
+                          : "border-white/[0.10] focus:border-[var(--accent-ice)]/60"
+                      }`}
+                    />
+                  </div>
+                  {cloudConfirmPassword.length > 0 &&
+                    cloudConfirmPassword !== cloudPassword && (
+                      <p className="text-[11px] font-medium text-rose-400">
+                        {t.resources.cloudPasswordMismatch}
+                      </p>
+                    )}
+                </div>
+              )}
+
+              {cloudEmailConfirmRequired && (
+                <div className="space-y-2.5 rounded-xl border border-amber-400/30 bg-amber-400/10 p-3.5 text-xs font-medium text-amber-200">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                    <span>{t.resources.cloudEmailConfirmBanner}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCloudAuthMode("signin");
+                      setCloudEmailConfirmRequired(false);
+                      setCloudAuthError(null);
+                    }}
+                    className="rounded-lg border border-amber-300/30 bg-amber-400/15 px-3 py-1.5 text-[11px] font-semibold text-amber-100 hover:bg-amber-400/25"
+                  >
+                    {t.resources.cloudSwitchToSignIn}
+                  </button>
+                </div>
+              )}
+
+              {cloudAuthError && (
+                <div className="flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs font-medium text-rose-300">
+                  <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                  <span className="break-all">{cloudAuthError}</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={
+                  cloudAuthMutation.isPending ||
+                  !cloudEmail.trim() ||
+                  cloudPassword.length < 6 ||
+                  (cloudAuthMode === "signup" &&
+                    cloudPassword !== cloudConfirmPassword)
+                }
+                className="btn-obsidian-primary flex min-h-[46px] w-full items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold"
+              >
+                {cloudAuthMutation.isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : cloudAuthMode === "signup" ? (
+                  <UserPlus className="h-4 w-4" />
+                ) : (
+                  <Cloud className="h-4 w-4" />
+                )}
+                <span>
+                  {cloudAuthMutation.isPending
+                    ? cloudAuthMode === "signup"
+                      ? t.resources.cloudSigningUp
+                      : t.resources.cloudSigningIn
+                    : cloudAuthMode === "signup"
+                      ? t.resources.cloudSignUpBtn
+                      : t.resources.cloudSignInBtn}
+                </span>
+              </button>
+            </form>
+          </div>
         </div>
       )}
     </div>
