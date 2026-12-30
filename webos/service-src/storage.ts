@@ -423,6 +423,29 @@ export class ServiceStorage {
     }
   }
 
+  removeFromContinueWatching(sourceId: string, mediaId: string): void {
+    const canonicalId =
+      this.state.mediaSourceLinks.find(
+        (l) => l.sourceId === sourceId && l.mediaId === mediaId
+      )?.canonicalId ||
+      this.state.watchProgress.find(
+        (p) => p.sourceId === sourceId && p.mediaId === mediaId && Boolean(p.canonicalId)
+      )?.canonicalId ||
+      null;
+    const next = this.state.watchProgress.filter(
+      (p) =>
+        p.isCompleted ||
+        !(
+          (p.sourceId === sourceId && p.mediaId === mediaId) ||
+          (canonicalId !== null && p.canonicalId === canonicalId)
+        )
+    );
+    if (next.length !== this.state.watchProgress.length) {
+      this.state.watchProgress = next;
+      this.flush();
+    }
+  }
+
   getWatchlist(): WatchlistItem[] {
     return this.state.watchlist.slice().sort((a, b) => {
       const aNew = a.hasNewEpisode ? 1 : 0;

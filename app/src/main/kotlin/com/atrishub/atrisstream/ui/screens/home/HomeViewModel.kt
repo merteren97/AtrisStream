@@ -128,11 +128,9 @@ class HomeViewModel(
 
     fun removeFromContinueWatching(progress: WatchProgress) {
         viewModelScope.launch {
-            repository.deleteWatchProgress(
+            repository.removeFromContinueWatching(
                 sourceId = progress.sourceId,
-                mediaId = progress.mediaId,
-                seasonNumber = progress.seasonNumber,
-                episodeNumber = progress.episodeNumber
+                mediaId = progress.mediaId
             )
         }
     }

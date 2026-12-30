@@ -383,6 +383,10 @@ export const api = {
           seasonNumber,
           episodeNumber
         ),
+  removeFromContinueWatching: (sourceId: string, mediaId: string) =>
+    isTauriRuntime()
+      ? invoke<void>("remove_from_continue_watching", { sourceId, mediaId })
+      : mockApi.removeFromContinueWatching(sourceId, mediaId),
   setEpisodeCompleted: (params: {
     sourceId: string;
     mediaId: string;

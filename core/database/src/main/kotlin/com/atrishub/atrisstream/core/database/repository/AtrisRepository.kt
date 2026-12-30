@@ -358,6 +358,14 @@ class AtrisRepository(
         watchProgressDao.delete(keyId)
     }
 
+    suspend fun removeFromContinueWatching(sourceId: String, mediaId: String) {
+        val canonicalId = canonicalMediaDao.getLink(sourceId, mediaId)?.canonicalId?.takeIf { it.isNotBlank() }
+            ?: watchProgressDao.getAllProgressForMedia(sourceId, mediaId)
+                .firstOrNull { !it.canonicalId.isNullOrBlank() }
+                ?.canonicalId
+        watchProgressDao.deleteInProgressForMedia(sourceId, mediaId, canonicalId)
+    }
+
     // --- Watchlist ---
 
     fun observeWatchlist(): Flow<List<WatchlistItem>> =

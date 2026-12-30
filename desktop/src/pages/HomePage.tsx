@@ -112,14 +112,11 @@ export function HomePage() {
 
   const removeMutation = useMutation({
     mutationFn: (item: WatchProgress) =>
-      api.deleteWatchProgress(
-        item.sourceId,
-        item.mediaId,
-        item.seasonNumber,
-        item.episodeNumber
-      ),
+      api.removeFromContinueWatching(item.sourceId, item.mediaId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
+      queryClient.invalidateQueries({ queryKey: ["allProgress"] });
+      queryClient.invalidateQueries({ queryKey: ["latestProgress"] });
     },
   });
 

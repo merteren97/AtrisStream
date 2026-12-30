@@ -25,10 +25,18 @@ export function PlayerTimelineBar({
 }: PlayerTimelineBarProps) {
   const trackRef = useRef<HTMLDivElement>(null);
   const isScrubbingRef = useRef(false);
+  const reconcileTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [positionMs, setPositionMs] = useState(0);
   const [scrubMs, setScrubMs] = useState<number | null>(null);
   const [isScrubbing, setIsScrubbing] = useState(false);
+
+  const clearReconcileTimer = useCallback(() => {
+    if (reconcileTimerRef.current !== null) {
+      clearTimeout(reconcileTimerRef.current);
+      reconcileTimerRef.current = null;
+    }
+  }, []);
 
   isScrubbingRef.current = isScrubbing;
 
@@ -42,7 +50,7 @@ export function PlayerTimelineBar({
     return Number.isFinite(rawTime) ? Math.max(0, Math.round(rawTime * 1000)) : 0;
   }, []);
 
-  // Attach timeupdate/seeked/metadata listeners when driven by HTMLVideoElement
+  // Attach timeupdate/seeked/canplay/metadata listeners when driven by HTMLVideoElement
   useEffect(() => {
     if (useExternalPosition || !hudVisible) return;
     const video = videoRef.current;
@@ -50,6 +58,7 @@ export function PlayerTimelineBar({
 
     const handleTimeSync = () => {
       if (isScrubbingRef.current) return;
+      clearReconcileTimer();
       setPositionMs(readVideoPositionMs(video));
     };
 
@@ -57,16 +66,19 @@ export function PlayerTimelineBar({
 
     video.addEventListener("timeupdate", handleTimeSync);
     video.addEventListener("seeked", handleTimeSync);
+    video.addEventListener("canplay", handleTimeSync);
     video.addEventListener("loadedmetadata", handleTimeSync);
     video.addEventListener("durationchange", handleTimeSync);
 
     return () => {
+      clearReconcileTimer();
       video.removeEventListener("timeupdate", handleTimeSync);
       video.removeEventListener("seeked", handleTimeSync);
+      video.removeEventListener("canplay", handleTimeSync);
       video.removeEventListener("loadedmetadata", handleTimeSync);
       video.removeEventListener("durationchange", handleTimeSync);
     };
-  }, [hudVisible, readVideoPositionMs, useExternalPosition, videoRef]);
+  }, [clearReconcileTimer, hudVisible, readVideoPositionMs, useExternalPosition, videoRef]);
 
   // Cancel active scrub if HUD hides or duration becomes invalid
   useEffect(() => {
@@ -133,12 +145,31 @@ export function PlayerTimelineBar({
       isScrubbingRef.current = false;
       setIsScrubbing(false);
       setScrubMs(null);
+      clearReconcileTimer();
       if (shouldSeek && hasValidDuration) {
         setPositionMs(targetMs);
         onSeek(targetMs);
+        if (!useExternalPosition) {
+          reconcileTimerRef.current = setTimeout(() => {
+            reconcileTimerRef.current = null;
+            const video = videoRef.current;
+            if (!video || isScrubbingRef.current || video.seeking) return;
+            setPositionMs(readVideoPositionMs(video));
+          }, 600);
+        }
+      } else if (!useExternalPosition && videoRef.current) {
+        setPositionMs(readVideoPositionMs(videoRef.current));
       }
     },
-    [computeTargetMs, hasValidDuration, onSeek]
+    [
+      clearReconcileTimer,
+      computeTargetMs,
+      hasValidDuration,
+      onSeek,
+      readVideoPositionMs,
+      useExternalPosition,
+      videoRef,
+    ]
   );
 
   const handleKeyDown = useCallback(

@@ -7,6 +7,7 @@ export function createVideoSeek(
   let target: number | null = null;
   let queued = false;
   let resume = false;
+  let forceRetried = false;
   let delay: ReturnType<typeof setTimeout> | undefined;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   let resumeWait: ReturnType<typeof setTimeout> | undefined;
@@ -30,7 +31,7 @@ export function createVideoSeek(
     clearResumeWait();
     delay = watchdog = undefined;
     target = null;
-    queued = resume = false;
+    queued = resume = forceRetried = false;
   }
 
   function resumeWhenReady() {
@@ -109,14 +110,45 @@ export function createVideoSeek(
     const max = Number.isFinite(video.duration) ? video.duration : Infinity;
     target = Math.max(0, Math.min(base + seconds, max));
     queued = true;
+    forceRetried = false;
     clearTimeout(delay);
     clearTimeout(watchdog);
     // Recover if a decoder or resource transition drops the seeked event.
-    // Never force play() while the element is still mid-seek.
+    // Never force play() while the element is still mid-seek, but retry a
+    // queued user scrub target once instead of silently discarding it.
     watchdog = setTimeout(() => {
-      if (video.seeking) finish(false);
-      else flush();
-    }, 10_000);
+      watchdog = undefined;
+      if (video.seeking) {
+        if (queued && target !== null && !forceRetried) {
+          forceRetried = true;
+          queued = false;
+          const retryTarget = target;
+          try {
+            if (holdPlayback && !video.paused) {
+              resume = true;
+              video.pause();
+            }
+            video.currentTime = retryTarget;
+            if (!video.seeking) {
+              finish();
+              return;
+            }
+          } catch {
+            finish(false);
+            return;
+          }
+          watchdog = setTimeout(() => {
+            watchdog = undefined;
+            if (video.seeking) finish(false);
+            else flush();
+          }, 4_000);
+          return;
+        }
+        finish(false);
+      } else {
+        flush();
+      }
+    }, 4_000);
     delay = undefined;
     if (relative) {
       delay = setTimeout(() => {

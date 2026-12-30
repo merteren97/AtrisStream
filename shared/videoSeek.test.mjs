@@ -201,3 +201,42 @@ test("non-holding mode (iOS native HLS) serializes rapid seeks without pausing",
   video.land(38.25);
   assert.deepEqual(saves, [38.25]);
 });
+
+test("scrub drag arriving while video.seeking is stuck true is force-applied on watchdog", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const writes = [];
+  let current = 12;
+  const video = Object.assign(new EventTarget(), {
+    paused: false,
+    duration: 200,
+    readyState: 4,
+    seeking: true,
+    pause() { this.paused = true; },
+    async play() { this.paused = false; },
+  });
+  Object.defineProperty(video, "currentTime", {
+    get: () => current,
+    set(value) {
+      writes.push(value);
+      video.seeking = true;
+    },
+  });
+  const saves = [];
+  const controller = createVideoSeek(video, time => saves.push(time), true);
+  t.after(() => controller.dispose());
+
+  controller.seek(88, false);
+  assert.deepEqual(writes, []);
+  t.mock.timers.tick(3999);
+  assert.deepEqual(writes, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(writes, [88]);
+  assert.equal(video.paused, true);
+  assert.equal(controller.pending, true);
+
+  // If the forced seek still never emits seeked, give up cleanly without forcing play.
+  t.mock.timers.tick(4000);
+  assert.equal(controller.pending, false);
+  assert.equal(video.paused, true);
+  assert.deepEqual(saves, [12]);
+});

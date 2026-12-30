@@ -552,6 +552,18 @@ pub async fn delete_watch_progress(
 }
 
 #[tauri::command]
+pub async fn remove_from_continue_watching(
+    state: State<'_, AppState>,
+    source_id: String,
+    media_id: String,
+) -> Result<(), String> {
+    state
+        .storage
+        .remove_from_continue_watching(&source_id, &media_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn get_watchlist(state: State<'_, AppState>) -> Result<Vec<WatchlistItem>, String> {
     let items = state.storage.get_watchlist().map_err(|e| e.to_string())?;
     Ok(WatchlistTrackingPolicy::sort_watchlist_with_priority(&items))

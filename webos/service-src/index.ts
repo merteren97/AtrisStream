@@ -41,6 +41,7 @@ const RPC_METHODS = [
   "markWatchProgressCompleted",
   "setEpisodeCompleted",
   "deleteWatchProgress",
+  "removeFromContinueWatching",
   "getWatchlist",
   "isSavedToWatchlist",
   "toggleWatchlist",

@@ -1598,6 +1598,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
 
         let onLoadedMetadataSeek: (() => void) | null = null;
         let onDiscoverNativeTracks: (() => void) | null = null;
+        let cleanupResumeSeek: (() => void) | null = null;
         const textTracks = video.textTracks;
         const hasTextAddTrack =
           textTracks && typeof textTracks.addEventListener === "function";
@@ -1608,7 +1609,91 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           nativeAudioTracks &&
           typeof nativeAudioTracks.addEventListener === "function";
 
+        const seekThenPlay = (rawTargetSec: number) => {
+          cleanupResumeSeek?.();
+          if (cancelled || exitingRef.current) return;
+          const maxDuration =
+            Number.isFinite(video.duration) && video.duration > 0
+              ? video.duration
+              : Infinity;
+          const targetSec = Math.max(0, Math.min(rawTargetSec, maxDuration));
+          if (targetSec <= 0) {
+            if (shouldAutoPlay) attemptVideoPlay();
+            return;
+          }
+
+          let settled = false;
+          let retried = false;
+          let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            cleanupResumeSeek?.();
+            if (shouldAutoPlay && !cancelled && !exitingRef.current) {
+              attemptVideoPlay();
+            }
+          };
+
+          const onSeeked = () => {
+            finish();
+          };
+
+          const onMaybeRetry = () => {
+            if (settled || cancelled || exitingRef.current || retried) return;
+            if (Math.abs(video.currentTime - targetSec) > 2) {
+              retried = true;
+              try {
+                video.currentTime = targetSec;
+              } catch {
+                finish();
+              }
+            }
+          };
+
+          const cleanup = () => {
+            if (fallbackTimer !== null) {
+              clearTimeout(fallbackTimer);
+              fallbackTimer = null;
+            }
+            video.removeEventListener("seeked", onSeeked);
+            video.removeEventListener("loadeddata", onMaybeRetry);
+            video.removeEventListener("canplay", onMaybeRetry);
+            if (cleanupResumeSeek === cleanup) {
+              cleanupResumeSeek = null;
+            }
+          };
+          cleanupResumeSeek = cleanup;
+
+          video.addEventListener("seeked", onSeeked, { once: true });
+          video.addEventListener("loadeddata", onMaybeRetry);
+          video.addEventListener("canplay", onMaybeRetry);
+
+          try {
+            if (!video.paused) {
+              video.pause();
+            }
+            video.currentTime = targetSec;
+          } catch {
+            finish();
+            return;
+          }
+
+          if (!video.seeking && Math.abs(video.currentTime - targetSec) <= 2) {
+            finish();
+            return;
+          }
+
+          fallbackTimer = setTimeout(() => {
+            fallbackTimer = null;
+            if (!settled && video.readyState >= 2) {
+              finish();
+            }
+          }, 2500);
+        };
+
         const cleanupNativeListeners = () => {
+          cleanupResumeSeek?.();
           if (onLoadedMetadataSeek) {
             video.removeEventListener("loadedmetadata", onLoadedMetadataSeek);
             onLoadedMetadataSeek = null;
@@ -1707,7 +1792,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
             syncHlsTracks();
             if (targetResumeMs > 0 && Math.abs(video.currentTime - targetResumeMs / 1000) > 1) {
-              video.currentTime = targetResumeMs / 1000;
+              seekThenPlay(targetResumeMs / 1000);
+              return;
             }
             if (shouldAutoPlay) {
               attemptVideoPlay();
@@ -1830,11 +1916,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             if (cancelled || exitingRef.current) return;
             discoverNativeTracks();
             if (targetResumeMs > 0) {
-              try {
-                video.currentTime = targetResumeMs / 1000;
-              } catch {
-                // ignore if stream is non-seekable live
-              }
+              seekThenPlay(targetResumeMs / 1000);
+              return;
             }
             if (shouldAutoPlay) {
               attemptVideoPlay();

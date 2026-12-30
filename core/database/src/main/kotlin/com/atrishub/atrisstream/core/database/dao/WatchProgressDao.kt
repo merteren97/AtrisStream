@@ -77,4 +77,9 @@ interface WatchProgressDao {
 
     @Query("DELETE FROM watch_progress WHERE keyId = :keyId")
     suspend fun delete(keyId: String)
+
+    @Query(
+        "DELETE FROM watch_progress WHERE isCompleted = 0 AND ((sourceId = :sourceId AND mediaId = :mediaId) OR (:canonicalId IS NOT NULL AND canonicalId = :canonicalId))"
+    )
+    suspend fun deleteInProgressForMedia(sourceId: String, mediaId: String, canonicalId: String?)
 }

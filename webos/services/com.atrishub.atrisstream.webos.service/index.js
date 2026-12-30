@@ -2887,6 +2887,21 @@ var ServiceStorage = class {
       this.flush();
     }
   }
+  removeFromContinueWatching(sourceId, mediaId) {
+    var _a, _b;
+    const canonicalId = ((_a = this.state.mediaSourceLinks.find(
+      (l) => l.sourceId === sourceId && l.mediaId === mediaId
+    )) == null ? void 0 : _a.canonicalId) || ((_b = this.state.watchProgress.find(
+      (p) => p.sourceId === sourceId && p.mediaId === mediaId && Boolean(p.canonicalId)
+    )) == null ? void 0 : _b.canonicalId) || null;
+    const next = this.state.watchProgress.filter(
+      (p) => p.isCompleted || !(p.sourceId === sourceId && p.mediaId === mediaId || canonicalId !== null && p.canonicalId === canonicalId)
+    );
+    if (next.length !== this.state.watchProgress.length) {
+      this.state.watchProgress = next;
+      this.flush();
+    }
+  }
   getWatchlist() {
     return this.state.watchlist.slice().sort((a, b) => {
       const aNew = a.hasNewEpisode ? 1 : 0;
@@ -4126,6 +4141,12 @@ var ServiceRuntime = class {
           typeof params.episodeNumber === "number" ? params.episodeNumber : null
         );
         return true;
+      case "removeFromContinueWatching":
+        this.storage.removeFromContinueWatching(
+          String(params.sourceId || ""),
+          String(params.mediaId || "")
+        );
+        return true;
       case "getWatchlist":
         return this.storage.getWatchlist();
       case "isSavedToWatchlist":
@@ -4244,6 +4265,7 @@ var RPC_METHODS = [
   "markWatchProgressCompleted",
   "setEpisodeCompleted",
   "deleteWatchProgress",
+  "removeFromContinueWatching",
   "getWatchlist",
   "isSavedToWatchlist",
   "toggleWatchlist",

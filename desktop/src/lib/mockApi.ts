@@ -922,6 +922,28 @@ export const mockApi = {
     );
   },
 
+  removeFromContinueWatching: async (
+    sourceId: string,
+    mediaId: string
+  ): Promise<void> => {
+    const canonicalId =
+      mockSourceLinks.find(
+        (l) => l.sourceId === sourceId && l.mediaId === mediaId
+      )?.canonicalId ??
+      mockProgress.find(
+        (p) => p.sourceId === sourceId && p.mediaId === mediaId && p.canonicalId
+      )?.canonicalId ??
+      null;
+    mockProgress = mockProgress.filter(
+      (p) =>
+        p.isCompleted ||
+        !(
+          (p.sourceId === sourceId && p.mediaId === mediaId) ||
+          (canonicalId != null && p.canonicalId === canonicalId)
+        )
+    );
+  },
+
   setEpisodeCompleted: async (params: {
     sourceId: string;
     mediaId: string;

@@ -976,6 +976,40 @@ impl AtrisStorage {
         Ok(())
     }
 
+    pub fn remove_from_continue_watching(
+        &self,
+        source_id: &str,
+        media_id: &str,
+    ) -> Result<(), StorageError> {
+        let conn = self.lock()?;
+        let canonical_id = resolve_canonical_id_conn(&conn, source_id, media_id)?
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                conn.query_row(
+                    "SELECT canonical_id FROM watch_progress
+                     WHERE source_id = ?1 AND media_id = ?2
+                       AND canonical_id IS NOT NULL AND canonical_id != ''
+                     ORDER BY updated_at DESC
+                     LIMIT 1",
+                    params![source_id, media_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+            });
+        conn.execute(
+            "DELETE FROM watch_progress
+             WHERE is_completed = 0
+               AND (
+                 (source_id = ?1 AND media_id = ?2)
+                 OR (?3 IS NOT NULL AND canonical_id = ?3)
+               )",
+            params![source_id, media_id, canonical_id],
+        )?;
+        Ok(())
+    }
+
     // -------------------------------------------------------------------------
     // Watchlist
     // -------------------------------------------------------------------------
@@ -3945,5 +3979,143 @@ mod tests {
         let wl2 = storage.get_watchlist().unwrap();
         assert_eq!(wl2.len(), 1);
         assert_eq!(wl2[0].source_id, "builtin_reanime");
+    }
+
+    #[test]
+    fn remove_from_continue_watching_clears_unfinished_and_linked_preserving_completed() {
+        let storage = AtrisStorage::open_in_memory().unwrap();
+        let ext = ExternalIds {
+            tmdb_id: Some(95396),
+            ..Default::default()
+        };
+        let cid = storage
+            .ensure_canonical_link(
+                "source_a",
+                "show-a",
+                MediaType::TV,
+                "Severance",
+                None,
+                Some(2022),
+                Some(&ext),
+                &[],
+                "exact_tmdb",
+            )
+            .unwrap()
+            .canonical_id;
+        storage
+            .ensure_canonical_link(
+                "source_b",
+                "show-b",
+                MediaType::TV,
+                "Severance",
+                None,
+                Some(2022),
+                Some(&ext),
+                &[],
+                "exact_tmdb",
+            )
+            .unwrap()
+            .canonical_id;
+
+        // Completed episode S1E1 on source_a (must be preserved)
+        storage
+            .upsert_watch_progress(&WatchProgress {
+                media_id: "show-a".into(),
+                source_id: "source_a".into(),
+                r#type: MediaType::TV,
+                title: "Severance".into(),
+                poster_url: None,
+                season_number: Some(1),
+                episode_number: Some(1),
+                position_ms: 2_400_000,
+                duration_ms: 2_400_000,
+                updated_at: 1000,
+                is_completed: true,
+                canonical_id: Some(cid.clone()),
+            })
+            .unwrap();
+        // Unfinished earlier episode S1E2 on source_a (must be deleted)
+        storage
+            .upsert_watch_progress(&WatchProgress {
+                media_id: "show-a".into(),
+                source_id: "source_a".into(),
+                r#type: MediaType::TV,
+                title: "Severance".into(),
+                poster_url: None,
+                season_number: Some(1),
+                episode_number: Some(2),
+                position_ms: 300_000,
+                duration_ms: 2_400_000,
+                updated_at: 2000,
+                is_completed: false,
+                canonical_id: Some(cid.clone()),
+            })
+            .unwrap();
+        // Unfinished latest episode S1E3 on source_a (must be deleted)
+        storage
+            .upsert_watch_progress(&WatchProgress {
+                media_id: "show-a".into(),
+                source_id: "source_a".into(),
+                r#type: MediaType::TV,
+                title: "Severance".into(),
+                poster_url: None,
+                season_number: Some(1),
+                episode_number: Some(3),
+                position_ms: 600_000,
+                duration_ms: 2_400_000,
+                updated_at: 3000,
+                is_completed: false,
+                canonical_id: Some(cid.clone()),
+            })
+            .unwrap();
+        // Unfinished linked-source episode S1E2 on source_b (must be deleted)
+        storage
+            .upsert_watch_progress(&WatchProgress {
+                media_id: "show-b".into(),
+                source_id: "source_b".into(),
+                r#type: MediaType::TV,
+                title: "Severance".into(),
+                poster_url: None,
+                season_number: Some(1),
+                episode_number: Some(2),
+                position_ms: 400_000,
+                duration_ms: 2_400_000,
+                updated_at: 2500,
+                is_completed: false,
+                canonical_id: Some(cid.clone()),
+            })
+            .unwrap();
+        // Unrelated show unfinished episode (must be preserved)
+        storage
+            .upsert_watch_progress(&WatchProgress {
+                media_id: "other-show".into(),
+                source_id: "source_a".into(),
+                r#type: MediaType::TV,
+                title: "Andor".into(),
+                poster_url: None,
+                season_number: Some(1),
+                episode_number: Some(1),
+                position_ms: 500_000,
+                duration_ms: 2_400_000,
+                updated_at: 1500,
+                is_completed: false,
+                canonical_id: None,
+            })
+            .unwrap();
+
+        storage
+            .remove_from_continue_watching("source_a", "show-a")
+            .unwrap();
+
+        let cw = storage.get_continue_watching(20).unwrap();
+        assert_eq!(cw.len(), 1);
+        assert_eq!(cw[0].media_id, "other-show");
+
+        let remaining = storage
+            .get_all_progress_for_media("source_a", "show-a")
+            .unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].episode_number, Some(1));
+        assert!(remaining[0].is_completed);
     }
 }

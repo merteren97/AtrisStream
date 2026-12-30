@@ -242,6 +242,12 @@ export class ServiceRuntime {
           typeof params.episodeNumber === "number" ? params.episodeNumber : null
         );
         return true;
+      case "removeFromContinueWatching":
+        this.storage.removeFromContinueWatching(
+          String(params.sourceId || ""),
+          String(params.mediaId || "")
+        );
+        return true;
       case "getWatchlist":
         return this.storage.getWatchlist();
       case "isSavedToWatchlist":

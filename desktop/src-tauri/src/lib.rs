@@ -153,6 +153,7 @@ pub fn run() {
             commands::mark_watch_progress_completed,
             commands::set_episode_completed,
             commands::delete_watch_progress,
+            commands::remove_from_continue_watching,
             commands::get_watchlist,
             commands::is_saved_to_watchlist,
             commands::toggle_watchlist,

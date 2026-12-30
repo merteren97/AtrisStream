@@ -505,10 +505,27 @@ impl StreamProxyServer {
         let id = Uuid::new_v4().to_string();
         let is_hls = format.is_some_and(|f| f.eq_ignore_ascii_case("hls"))
             || is_hls_response(&url, None);
+        let is_mp4 = !is_hls
+            && (format.is_some_and(|f| f.eq_ignore_ascii_case("mp4"))
+                || Url::parse(&url)
+                    .map(|u| u.path().to_ascii_lowercase().ends_with(".mp4"))
+                    .unwrap_or_else(|_| {
+                        url.split(['?', '#'])
+                            .next()
+                            .unwrap_or(&url)
+                            .to_ascii_lowercase()
+                            .ends_with(".mp4")
+                    }));
         if let Ok(mut reg) = self.state.streams.write() {
             reg.insert(id.clone(), RegisteredStream { url, headers });
         }
-        let suffix = if is_hls { ".m3u8" } else { "" };
+        let suffix = if is_hls {
+            ".m3u8"
+        } else if is_mp4 {
+            ".mp4"
+        } else {
+            ""
+        };
         format!(
             "http://127.0.0.1:{}/stream/{}{}?t={}",
             self.port(),
@@ -783,27 +800,6 @@ fn build_upstream_headers_with_opts(
     out
 }
 
-fn is_known_media_segment_url(url: &str) -> bool {
-    let path = Url::parse(url)
-        .map(|u| u.path().to_ascii_lowercase())
-        .unwrap_or_else(|_| {
-            url.split(['?', '#'])
-                .next()
-                .unwrap_or(url)
-                .to_ascii_lowercase()
-        });
-    path.ends_with(".ts")
-        || path.ends_with(".m4s")
-        || path.ends_with(".mp4")
-        || path.ends_with(".aac")
-        || path.ends_with(".m4a")
-        || path.ends_with(".png")
-        || path.ends_with(".jpg")
-        || path.ends_with(".jpeg")
-        || path.ends_with(".webp")
-        || path.ends_with("/segment.ts")
-}
-
 fn is_hls_response(url: &str, content_type: Option<&str>) -> bool {
     if let Some(ct) = content_type {
         let lower = ct.to_ascii_lowercase();
@@ -827,7 +823,10 @@ async fn handle_stream(
         return unauthorized_response();
     }
 
-    let clean_id = id.strip_suffix(".m3u8").unwrap_or(&id);
+    let clean_id = id
+        .strip_suffix(".m3u8")
+        .or_else(|| id.strip_suffix(".mp4"))
+        .unwrap_or(&id);
     let entry = {
         let Ok(reg) = state.streams.read() else {
             return cors_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Registry lock failed");
@@ -1112,7 +1111,7 @@ async fn proxy_media_url(
 
     let is_head = method == Method::HEAD;
     let is_m3u8_url = is_hls_response(target_url, None);
-    let is_media_segment = !is_m3u8_url && is_known_media_segment_url(target_url);
+    let use_media_client = !is_m3u8_url;
     let forward_range = !is_m3u8_url;
     let client_sent_range = forward_range && incoming_headers.get(header::RANGE).is_some();
 
@@ -1120,9 +1119,9 @@ async fn proxy_media_url(
         custom_headers,
         incoming_headers,
         forward_range,
-        is_media_segment,
+        use_media_client,
     );
-    let client = if is_media_segment {
+    let client = if use_media_client {
         &state.media_client
     } else {
         &state.client
@@ -2862,6 +2861,26 @@ mod tests {
             "expected .m3u8 suffix for HLS format hint, got {hls_url}"
         );
 
+        // Explicit MP4 format appends .mp4 even when upstream path has no extension
+        let mp4_url = proxy.register_stream_with_format(
+            "https://example.com/prism/opaque-token".to_string(),
+            HashMap::new(),
+            Some("MP4"),
+        );
+        assert!(
+            mp4_url.contains(".mp4?t="),
+            "expected .mp4 suffix for MP4 format hint, got {mp4_url}"
+        );
+        let mp4_lower_url = proxy.register_stream_with_format(
+            "https://example.com/prism/opaque-token-2".to_string(),
+            HashMap::new(),
+            Some("mp4"),
+        );
+        assert!(
+            mp4_lower_url.contains(".mp4?t="),
+            "expected .mp4 suffix for lowercase mp4 format hint, got {mp4_lower_url}"
+        );
+
         // Cached ensure_alive fast-path succeeds without rebinding the port
         let port_before = proxy.port();
         let restarted = proxy.ensure_alive().await.expect("ensure_alive ok");
@@ -2875,6 +2894,61 @@ mod tests {
             .contains("/proxy-asset/segment.m4s?"));
         assert!(make_proxy_asset_url("https://cdn.example/enc.key", 8080, "r", "t")
             .contains("/proxy-asset/key.bin?"));
+    }
+
+    #[tokio::test]
+    async fn extensionless_mp4_uses_mp4_suffix_and_identity_encoding() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock upstream");
+        let upstream_port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept upstream");
+            let mut buf = vec![0u8; 4096];
+            let n = socket.read(&mut buf).await.expect("read request");
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = b"0123456789abcdef";
+            let resp = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes 0-3/16\r\nContent-Length: 4\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+            socket.write_all(&body[0..4]).await.unwrap();
+            req
+        });
+
+        let proxy = StreamProxyServer::start().await.expect("proxy starts");
+        proxy.set_allow_loopback_upstream(true);
+        let proxy_url = proxy.register_stream_with_format(
+            format!("http://127.0.0.1:{upstream_port}/prism/video-stream"),
+            HashMap::new(),
+            Some("mp4"),
+        );
+        assert!(
+            proxy_url.contains(".mp4?t="),
+            "expected .mp4 suffix in proxy url, got {proxy_url}"
+        );
+
+        let client = reqwest::Client::new();
+        let resp = client
+            .get(&proxy_url)
+            .header(reqwest::header::RANGE, "bytes=0-3")
+            .send()
+            .await
+            .expect("proxy request succeeds");
+        assert_eq!(resp.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(resp.bytes().await.unwrap().as_ref(), b"0123");
+
+        let upstream_req = server.await.expect("upstream task").to_ascii_lowercase();
+        assert!(
+            upstream_req.contains("accept-encoding: identity"),
+            "expected Accept-Encoding: identity on extensionless MP4, got:\n{upstream_req}"
+        );
+        assert!(
+            upstream_req.contains("range: bytes=0-3"),
+            "expected Range header forwarded, got:\n{upstream_req}"
+        );
     }
 
     #[test]
