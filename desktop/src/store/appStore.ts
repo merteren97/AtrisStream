@@ -43,11 +43,22 @@ interface AppState {
   closePlayer: () => void;
 }
 
+function loadInitialSidebarCollapsed(): boolean {
+  try {
+    const saved = window.localStorage.getItem("atris_sidebar_pinned");
+    if (saved === "1") return false; // pinned open
+    if (saved === "0") return true; // hover-expand rail
+  } catch {
+    // ignore
+  }
+  return true; // default: sleek hover-expand rail
+}
+
 export const useAppStore = create<AppState>((set) => ({
   route: "home",
   previousRoute: "home",
   resourcesTab: "installed",
-  sidebarCollapsed: false,
+  sidebarCollapsed: loadInitialSidebarCollapsed(),
   activeSourceId: null,
   searchQuery: "",
   detailsTarget: null,
@@ -88,7 +99,18 @@ export const useAppStore = create<AppState>((set) => ({
     })),
 
   toggleSidebar: () =>
-    set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
+    set((state) => {
+      const nextCollapsed = !state.sidebarCollapsed;
+      try {
+        window.localStorage.setItem(
+          "atris_sidebar_pinned",
+          nextCollapsed ? "0" : "1"
+        );
+      } catch {
+        // ignore
+      }
+      return { sidebarCollapsed: nextCollapsed };
+    }),
 
   setActiveSourceId: (activeSourceId) => set({ activeSourceId }),
 

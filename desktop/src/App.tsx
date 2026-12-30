@@ -90,13 +90,36 @@ export default function App() {
     };
   }, [playerSession]);
 
-  // Silent cross-device auto-sync on app launch (after 2s delay)
+  // Silent cross-device auto-sync on app launch (after 1.5s delay, non-blocking background thread)
+  // If Cloud Sync is signed in, sync via Cloud; otherwise fall back to Local LAN paired devices.
   useEffect(() => {
-    const timer = window.setTimeout(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const cloud = await api.cloudSyncStatus();
+        if (cancelled) return;
+        if (cloud.signedIn) {
+          const res = await api.cloudSyncNow();
+          if (cancelled) return;
+          queryClient.setQueryData(["cloudSyncStatus"], res.status);
+          if (res.pulledCount > 0) {
+            queryClient.invalidateQueries({ queryKey: ["sources"] });
+            queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+            queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
+            queryClient.invalidateQueries({ queryKey: ["allProgress"] });
+            queryClient.invalidateQueries({ queryKey: ["sourceRepositories"] });
+          }
+          return;
+        }
+      } catch {
+        // Best-effort silent Cloud auto-sync
+      }
+
+      if (cancelled) return;
       api
         .syncAllPairedDevices()
         .then((outcomes) => {
-          if (outcomes.some((o) => o.ok)) {
+          if (!cancelled && outcomes.some((o) => o.ok)) {
             queryClient.invalidateQueries({ queryKey: ["sources"] });
             queryClient.invalidateQueries({ queryKey: ["watchlist"] });
             queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
@@ -104,10 +127,13 @@ export default function App() {
           }
         })
         .catch(() => {
-          // Best-effort silent auto-sync
+          // Best-effort silent LAN auto-sync
         });
-    }, 2000);
-    return () => window.clearTimeout(timer);
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [queryClient]);
 
   useEffect(() => {

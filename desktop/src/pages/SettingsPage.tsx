@@ -4,9 +4,11 @@ import { getVersion } from "@tauri-apps/api/app";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   BellRing,
   CheckCircle2,
+  ChevronRight,
   Cpu,
   Download,
   Film,
@@ -19,11 +21,13 @@ import {
   Palette,
   RefreshCw,
   RotateCcw,
+  Search,
   Send,
   Smartphone,
   Sparkles,
   Subtitles,
   Tv,
+  X,
   XCircle,
 } from "lucide-react";
 import { AtrisStreamLogo } from "../components/AtrisStreamLogo";
@@ -53,7 +57,11 @@ export function SettingsPage() {
   const mobileOS = isMobileOS();
   const [savedToast, setSavedToast] = useState(false);
   const savedToastTimerRef = useRef<number | null>(null);
-  const [appVersion, setAppVersion] = useState<string>("0.2.3");
+  const [appVersion, setAppVersion] = useState<string>("0.3.2");
+  const [activeCategory, setActiveCategory] = useState<
+    "appearance" | "player" | "subtitles" | "sources" | null
+  >(null);
+  const [searchTerm, setSearchTerm] = useState("");
 
   useEffect(() => {
     return () => {
@@ -167,21 +175,288 @@ export function SettingsPage() {
     { label: "Rose", hex: "#fb7185", argb: 0xfffb7185 },
   ];
 
+  const isTr = prefs.language !== "en";
+  const normalizedQuery = searchTerm.trim().toLowerCase();
+  const isSearching = normalizedQuery.length > 0;
+  const activeThemeMeta = resolveAccentTheme(prefs.accentTheme);
+
+  const showSection = (
+    category: "appearance" | "player" | "subtitles" | "sources",
+    keywords: string
+  ) => {
+    if (isSearching) {
+      return keywords.toLowerCase().includes(normalizedQuery);
+    }
+    return activeCategory === category;
+  };
+
+  const showTheme = showSection(
+    "appearance",
+    "tema theme renk icon ikon görünüm appearance cyan crimson violet sunset emerald gold"
+  );
+  const showPlayer = showSection(
+    "player",
+    "oynatıcı player motor engine libmpv webview hwdec donanım hardware kalite quality ambient layout düzen autoplay"
+  );
+  const showSubtitles = showSection(
+    "subtitles",
+    "altyazı subtitle dil language ses audio renk font boyut size görünüm preview"
+  );
+  const showPrimarySources = showSection(
+    "sources",
+    "kaynak source birincil primary film movie dizi series anime"
+  );
+  const showCategoryOrder = showSection(
+    "appearance",
+    "kategori category sekme tab sıra order açılış default"
+  );
+  const showWatchlistTracking = showSection(
+    "subtitles",
+    "izleme listesi watchlist yeni bölüm new episode bildirim tracking"
+  );
+  const showUpdates = showSection(
+    "sources",
+    "güncelleme update versiyon version sürüm tv relay apk indir download"
+  );
+  const showUiLanguage = showSection(
+    "appearance",
+    "dil language türkçe english arayüz ui"
+  );
+
+  const anySearchResult =
+    showTheme ||
+    showPlayer ||
+    showSubtitles ||
+    showPrimarySources ||
+    showCategoryOrder ||
+    showWatchlistTracking ||
+    showUpdates ||
+    showUiLanguage;
+
+  const bentoCards: {
+    id: "appearance" | "player" | "subtitles" | "sources";
+    title: string;
+    subtitle: string;
+    summary: string;
+    badge?: string;
+    icon: typeof Palette;
+    accentColor: string;
+  }[] = [
+    {
+      id: "appearance",
+      title: isTr ? "Görünüm & Dil" : "Appearance & Language",
+      subtitle: isTr
+        ? "Tema, uygulama ikonu, dil ve kategori sırası"
+        : "Theme, app icon, UI language & tab order",
+      summary: `${isTr ? activeThemeMeta.nameTr : activeThemeMeta.nameEn} · ${isTr ? "Türkçe" : "English"}`,
+      icon: Palette,
+      accentColor: "var(--accent-ice)",
+    },
+    {
+      id: "player",
+      title: isTr ? "Oynatıcı & Performans" : "Player & Performance",
+      subtitle: isTr
+        ? "Motor, donanım hızlandırma, kalite ve düzen"
+        : "Engine, hardware decode, quality & layout",
+      summary: mobileOS
+        ? `${prefs.preferredQuality} · ${prefs.playerLayout ?? "cinema"}`
+        : `${prefs.playerEngine === "libmpv" ? "libmpv" : "WebView"} · ${
+            prefs.hardwareDecoding
+              ? isTr
+                ? "hwdec Açık"
+                : "hwdec On"
+              : isTr
+                ? "hwdec Kapalı"
+                : "hwdec Off"
+          }`,
+      icon: Tv,
+      accentColor: "#34D399",
+    },
+    {
+      id: "subtitles",
+      title: isTr ? "Altyazı & Takip" : "Subtitles & Tracking",
+      subtitle: isTr
+        ? "Altyazı dili, görünümü ve yeni bölüm takibi"
+        : "Subtitle language, style & episode tracking",
+      summary: `${prefs.preferredSubtitleLang.toUpperCase()} · ${
+        (prefs.trackSeriesNewEpisodes ?? true)
+          ? isTr
+            ? "Bölüm Takibi Açık"
+            : "Episode Alerts On"
+          : isTr
+            ? "Bölüm Takibi Kapalı"
+            : "Episode Alerts Off"
+      }`,
+      icon: Subtitles,
+      accentColor: "#818CF8",
+    },
+    {
+      id: "sources",
+      title: isTr ? "Kaynaklar & Güncelleme" : "Sources & Updates",
+      subtitle: isTr
+        ? "Birincil kaynaklar, yazılım güncellemeleri"
+        : "Primary sources & software updates",
+      summary: `${enabledSources.length} ${isTr ? "aktif kaynak" : "active sources"} · v${appVersion}`,
+      badge: updateInfo?.updateAvailable
+        ? isTr
+          ? `Yeni v${updateInfo.latestVersion}`
+          : `New v${updateInfo.latestVersion}`
+        : undefined,
+      icon: Layers,
+      accentColor: "#38BDF8",
+    },
+  ];
+
   return (
-    <div className="max-w-3xl space-y-6 pb-12">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold tracking-tight text-[#F8FAFC]">
-          {t.settings.title}
-        </h1>
-        {savedToast && (
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-400">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            {t.settings.saved}
-          </span>
-        )}
+    <div className="max-w-4xl space-y-5 pb-12">
+      {/* Compact Header + Live Settings Search */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-3">
+          <h1 className="text-2xl font-bold tracking-tight text-[#F8FAFC]">
+            {t.settings.title}
+          </h1>
+          {savedToast && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-400">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              {t.settings.saved}
+            </span>
+          )}
+        </div>
+
+        <div className="relative w-full sm:max-w-xs">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder={
+              isTr
+                ? "Ayar ara (tema, libmpv, altyazı...)"
+                : "Search settings (theme, libmpv, subtitle...)"
+            }
+            aria-label={isTr ? "Ayarlarda ara" : "Search settings"}
+            className="min-h-[40px] w-full rounded-xl border border-white/[0.10] bg-[#111318] pl-9 pr-8 py-2 text-xs text-[#F8FAFC] placeholder-[#64748B] outline-none transition-colors focus:border-[var(--accent-ice)]/60"
+          />
+          {searchTerm && (
+            <button
+              type="button"
+              onClick={() => setSearchTerm("")}
+              aria-label={t.common.close}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-[#8B95A7] hover:text-[#F8FAFC]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
+      {/* Bento Summary Overview (default landing — zero long scroll on Desktop & Mobile) */}
+      {!isSearching && activeCategory === null && (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {bentoCards.map((card) => {
+            const Icon = card.icon;
+            return (
+              <button
+                key={card.id}
+                type="button"
+                onClick={() => setActiveCategory(card.id)}
+                className="group flex flex-col justify-between gap-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5 text-left transition-all hover:border-white/[0.18] hover:bg-[#151821]"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/[0.10] bg-white/[0.04]"
+                    style={{ color: card.accentColor }}
+                  >
+                    <Icon className="h-5 w-5" />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {card.badge && (
+                      <span className="rounded-full border border-emerald-400/35 bg-emerald-400/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                        {card.badge}
+                      </span>
+                    )}
+                    <ChevronRight className="h-4 w-4 text-[#64748B] transition-transform group-hover:translate-x-0.5 group-hover:text-[#F8FAFC]" />
+                  </div>
+                </div>
+
+                <div>
+                  <h2 className="text-base font-semibold text-[#F8FAFC]">
+                    {card.title}
+                  </h2>
+                  <p className="mt-1 text-xs text-[#8B95A7]">{card.subtitle}</p>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-3">
+                  <span className="truncate text-xs font-medium text-[#CBD5E1]">
+                    {card.summary}
+                  </span>
+                  {card.id === "appearance" && (
+                    <span
+                      className="h-2.5 w-10 shrink-0 rounded-full"
+                      style={{
+                        background: `linear-gradient(90deg, ${activeThemeMeta.accentPrimary}, ${activeThemeMeta.accentSecondary})`,
+                      }}
+                    />
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Category Quick-Switch Bar (when inside a Bento category) */}
+      {!isSearching && activeCategory !== null && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveCategory(null)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.10] bg-[#111318] px-3 py-1.5 text-xs font-semibold text-[#CBD5E1] transition-colors hover:bg-[#171A21] hover:text-[#F8FAFC]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>{isTr ? "Tümü" : "All"}</span>
+          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {bentoCards.map((card) => {
+              const selected = activeCategory === card.id;
+              return (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() => setActiveCategory(card.id)}
+                  className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-all ${
+                    selected
+                      ? "text-[#F8FAFC]"
+                      : "border border-white/[0.06] bg-[#111318] text-[#8B95A7] hover:text-[#F8FAFC]"
+                  }`}
+                  style={
+                    selected
+                      ? {
+                          backgroundColor: "rgba(var(--accent-rgb), 0.16)",
+                          boxShadow:
+                            "inset 0 0 0 1px rgba(var(--accent-rgb), 0.36)",
+                        }
+                      : undefined
+                  }
+                >
+                  {card.title}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {isSearching && !anySearchResult && (
+        <div className="rounded-2xl border border-white/[0.08] bg-[#111318] p-8 text-center text-sm text-[#8B95A7]">
+          {isTr
+            ? `"${searchTerm.trim()}" ile eşleşen ayar bulunamadı.`
+            : `No settings matched "${searchTerm.trim()}".`}
+        </div>
+      )}
+
       {/* App Theme & Dynamic Icon */}
+      {showTheme && (
       <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -271,8 +546,10 @@ export function SettingsPage() {
           })}
         </div>
       </section>
+      )}
 
       {/* Video Player Engine */}
+      {showPlayer && (
       <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-4 sm:p-5">
         {!mobileOS && (
           <>
@@ -382,8 +659,10 @@ export function SettingsPage() {
         </div>
         <PlaybackSettings prefs={prefs} onChange={updatePrefs} />
       </section>
+      )}
 
       {/* Subtitles */}
+      {showSubtitles && (
       <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5">
         <div className="flex items-center gap-2">
           <Subtitles className="h-5 w-5 text-[var(--accent-ice)]" />
@@ -621,8 +900,10 @@ export function SettingsPage() {
           </div>
         </div>
       </section>
+      )}
 
       {/* Primary Sources */}
+      {showPrimarySources && (
       <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
@@ -711,8 +992,10 @@ export function SettingsPage() {
           </div>
         </div>
       </section>
+      )}
 
       {/* Category & Tab Order */}
+      {showCategoryOrder && (
       <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
@@ -807,8 +1090,10 @@ export function SettingsPage() {
           </select>
         </div>
       </section>
+      )}
 
       {/* Watchlist New Episode Tracking */}
+      {showWatchlistTracking && (
       <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5">
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-start gap-3">
@@ -843,8 +1128,10 @@ export function SettingsPage() {
           </button>
         </div>
       </section>
+      )}
 
       {/* Software Updates & LAN TV Relay */}
+      {showUpdates && (
       <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -1065,8 +1352,10 @@ export function SettingsPage() {
         </div>
         )}
       </section>
+      )}
 
       {/* UI Language */}
+      {showUiLanguage && (
       <section className="flex items-center justify-between rounded-2xl border border-white/[0.08] bg-[#111318] p-5">
         <div className="flex items-center gap-2.5">
           <Globe className="h-5 w-5 text-[#818CF8]" />
@@ -1085,6 +1374,7 @@ export function SettingsPage() {
           <option value="en">English</option>
         </select>
       </section>
+      )}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { RefreshCw, Search } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Cloud, Loader2, RefreshCw, Search } from "lucide-react";
 import { usePreferences } from "../hooks/usePreferences";
 import { isMobileOS, useIsMobileLayout } from "../lib/platform";
 import { api } from "../lib/tauri";
@@ -8,6 +8,7 @@ import { useAppStore } from "../store/appStore";
 
 export function TopBar() {
   const { t } = usePreferences();
+  const queryClient = useQueryClient();
   const mobileOS = isMobileOS();
   const isMobileLayout = useIsMobileLayout();
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -29,6 +30,26 @@ export function TopBar() {
     queryFn: api.getPairedDevices,
   });
 
+  const { data: cloudStatus } = useQuery({
+    queryKey: ["cloudSyncStatus"],
+    queryFn: api.cloudSyncStatus,
+  });
+
+  const quickCloudSyncMutation = useMutation({
+    mutationFn: api.cloudSyncNow,
+    onSuccess: (res) => {
+      queryClient.setQueryData(["cloudSyncStatus"], res.status);
+      if (res.pulledCount > 0) {
+        queryClient.invalidateQueries({ queryKey: ["sources"] });
+        queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+        queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
+        queryClient.invalidateQueries({ queryKey: ["allProgress"] });
+        queryClient.invalidateQueries({ queryKey: ["sourceRepositories"] });
+      }
+    },
+  });
+
+  const cloudActive = Boolean(cloudStatus?.signedIn);
   const enabledSources = sources.filter((s) => s.enabled);
 
   useEffect(() => {
@@ -89,31 +110,53 @@ export function TopBar() {
           ))}
         </select>
 
-        {/* Cross-Device Sync Status Pill */}
-        <button
-          type="button"
-          onClick={openSyncTab}
-          title={t.resources.tabTvSync}
-          className={`relative flex min-h-[38px] items-center gap-1.5 rounded-[10px] border px-2.5 py-1.5 text-xs font-medium transition-colors sm:gap-2 sm:px-3 ${
-            pairedDevices.length > 0
-              ? "border-[var(--accent-ice)]/[0.32] bg-[var(--accent-ice)]/[0.11] text-[#E0F2FE] hover:bg-[var(--accent-ice)]/[0.18]"
-              : "border-white/[0.08] bg-[#111318] text-[#8B95A7] hover:border-white/[0.16] hover:bg-[#171A21] hover:text-[#F8FAFC]"
-          }`}
-        >
-          <RefreshCw
-            className={`h-3.5 w-3.5 ${
-              pairedDevices.length > 0 ? "text-[var(--accent-ice)]" : ""
+        {/* Minimalist Cross-Device Sync Icon Button (Cloud-aware) */}
+        {cloudActive ? (
+          <button
+            type="button"
+            onClick={() => {
+              if (!quickCloudSyncMutation.isPending) {
+                quickCloudSyncMutation.mutate();
+              }
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              openSyncTab();
+            }}
+            disabled={quickCloudSyncMutation.isPending}
+            title={`${t.resources.cloudSyncTitle} · ${cloudStatus?.email || ""}`}
+            aria-label={t.resources.cloudSyncTitle}
+            className="relative flex h-[38px] w-[38px] items-center justify-center rounded-[10px] border border-sky-400/30 bg-sky-400/10 text-sky-300 transition-colors hover:border-sky-400/50 hover:bg-sky-400/18 disabled:opacity-60"
+          >
+            {quickCloudSyncMutation.isPending ? (
+              <Loader2 className="h-4 w-4 animate-spin text-sky-300" />
+            ) : (
+              <Cloud className="h-4 w-4" />
+            )}
+            <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={openSyncTab}
+            title={
+              pairedDevices.length > 0
+                ? `${t.topbar.tvSynced} (${pairedDevices.length})`
+                : t.resources.tabTvSync
+            }
+            aria-label={t.resources.tabTvSync}
+            className={`relative flex h-[38px] w-[38px] items-center justify-center rounded-[10px] border transition-colors ${
+              pairedDevices.length > 0
+                ? "border-[var(--accent-ice)]/[0.32] bg-[var(--accent-ice)]/[0.11] text-[var(--accent-ice)] hover:bg-[var(--accent-ice)]/[0.18]"
+                : "border-white/[0.08] bg-[#111318] text-[#8B95A7] hover:border-white/[0.16] hover:bg-[#171A21] hover:text-[#F8FAFC]"
             }`}
-          />
-          {pairedDevices.length > 0 && (
-            <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)] sm:hidden" />
-          )}
-          <span className="hidden sm:inline">
-            {pairedDevices.length > 0
-              ? `${t.topbar.tvSynced} (${pairedDevices.length})`
-              : t.topbar.tvNotPaired}
-          </span>
-        </button>
+          >
+            <RefreshCw className="h-4 w-4" />
+            {pairedDevices.length > 0 && (
+              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" />
+            )}
+          </button>
+        )}
       </div>
     </header>
   );

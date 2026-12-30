@@ -4,16 +4,10 @@ mod frameless_nc_guard {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    };
-    use windows_sys::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     };
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IsIconic, IsZoomed, SetWindowPos, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, WM_NCACTIVATE, WM_NCCALCSIZE,
-        WM_NCDESTROY,
-    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, WM_NCACTIVATE, WM_NCDESTROY};
 
     const SUBCLASS_ID: usize = 0x4154_524E;
     // COLORREF is 0x00BBGGRR — matches #111318 dark app surface
@@ -31,26 +25,11 @@ mod frameless_nc_guard {
             // Keep tao's internal active/focus tracking intact while telling
             // DefWindowProcW (lParam = -1) not to repaint the legacy Win32
             // non-client caption strip when focus changes.
+            // Do NOT intercept WM_NCCALCSIZE or WM_NCPAINT so tao preserves
+            // native edge resizing, Windows 11 rounded corners, and true fullscreen.
             WM_NCACTIVATE => {
                 let nc_lparam = if IsIconic(hwnd) != 0 { lparam } else { -1 };
                 DefSubclassProc(hwnd, WM_NCACTIVATE, wparam, nc_lparam)
-            }
-            // Make client area fill 100% of the undecorated window rect (no 7px white
-            // left/right/bottom non-client border), while clamping maximized bounds to
-            // the monitor work area so maximized windows don't bleed onto adjacent displays.
-            WM_NCCALCSIZE => {
-                if wparam != 0 && lparam != 0 && IsZoomed(hwnd) != 0 {
-                    let params = &mut *(lparam as *mut NCCALCSIZE_PARAMS);
-                    let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                    if !monitor.is_null() {
-                        let mut mi: MONITORINFO = core::mem::zeroed();
-                        mi.cbSize = core::mem::size_of::<MONITORINFO>() as u32;
-                        if GetMonitorInfoW(monitor, &mut mi) != 0 {
-                            params.rgrc[0] = mi.rcWork;
-                        }
-                    }
-                }
-                0
             }
             WM_NCDESTROY => {
                 RemoveWindowSubclass(hwnd, Some(frameless_nc_subclass_proc), uidsubclass);
@@ -71,6 +50,13 @@ mod frameless_nc_guard {
                     &dark as *const i32 as *const c_void,
                     core::mem::size_of::<i32>() as u32,
                 );
+                let corner = DWMWCP_ROUND as u32;
+                let _ = DwmSetWindowAttribute(
+                    raw_hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                    &corner as *const u32 as *const c_void,
+                    core::mem::size_of::<u32>() as u32,
+                );
                 let border_color = DARK_BORDER_COLORREF;
                 let _ = DwmSetWindowAttribute(
                     raw_hwnd,
@@ -83,21 +69,6 @@ mod frameless_nc_guard {
                     Some(frameless_nc_subclass_proc),
                     SUBCLASS_ID,
                     0,
-                );
-                // Recompute the non-client frame immediately so zero-border layout takes effect.
-                SetWindowPos(
-                    raw_hwnd,
-                    core::ptr::null_mut(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_FRAMECHANGED
-                        | SWP_NOMOVE
-                        | SWP_NOSIZE
-                        | SWP_NOZORDER
-                        | SWP_NOOWNERZORDER
-                        | SWP_NOACTIVATE,
                 );
             }
         }

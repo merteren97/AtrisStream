@@ -1,19 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { getVersion } from "@tauri-apps/api/app";
 import {
   Bookmark,
-  ChevronLeft,
-  ChevronRight,
   Film,
   Home,
+  Pin,
+  PinOff,
   Search,
   Server,
   Settings,
   Sparkles,
   Tv,
 } from "lucide-react";
-import { AtrisStreamLogo } from "./AtrisStreamLogo";
 import { usePreferences } from "../hooks/usePreferences";
 import { useSourceUpdates } from "../hooks/useSourceUpdates";
 import { categoryToRoute, resolveCategoryOrder } from "../lib/categories";
@@ -27,15 +25,25 @@ export function Sidebar() {
   const collapsed = useAppStore((s) => s.sidebarCollapsed);
   const navigate = useAppStore((s) => s.navigate);
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
-  const [appVersion, setAppVersion] = useState("0.2.3");
+
+  // pinned === !collapsed:
+  // - When pinned: stays docked at 224px (hover-expand disabled).
+  // - When unpinned: sits as a 68px icon rail and smoothly expands as an overlay on hover.
+  const pinned = !collapsed;
+  const [hovered, setHovered] = useState(false);
+  const expanded = pinned || hovered;
 
   useEffect(() => {
-    getVersion()
-      .then((v) => setAppVersion(v))
-      .catch(() => {
-        // fallback when running outside Tauri
-      });
-  }, []);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (useAppStore.getState().playerSession) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleSidebar();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [toggleSidebar]);
 
   const { data: sources = [] } = useQuery({
     queryKey: ["sources"],
@@ -65,125 +73,146 @@ export function Sidebar() {
     { id: "settings", label: t.nav.settings, icon: Settings },
   ];
 
+  const isTr = prefs.language !== "en";
+  const pinTooltip = pinned
+    ? isTr
+      ? "Menü kilidini aç (hover moduna geç · Ctrl+B)"
+      : "Unlock sidebar (hover-expand rail · Ctrl+B)"
+    : isTr
+      ? "Menüyü açık kilitle (Ctrl+B)"
+      : "Pin sidebar open (Ctrl+B)";
+
   return (
-    <aside
-      className={`flex h-full shrink-0 flex-col border-r border-white/[0.08] bg-[#0B0C10] transition-all duration-200 ${
-        collapsed ? "w-[72px]" : "w-[228px]"
+    <div
+      className={`relative h-full shrink-0 transition-[width] duration-200 ${
+        pinned ? "w-[224px]" : "w-[68px]"
       }`}
     >
-      {/* Brand / Collapse Toggle */}
-      <div
-        className={`flex h-16 items-center border-b border-white/[0.08] ${
-          collapsed ? "justify-center px-0" : "justify-between px-4"
+      <aside
+        onMouseEnter={() => {
+          if (!pinned) setHovered(true);
+        }}
+        onMouseLeave={() => {
+          if (!pinned) setHovered(false);
+        }}
+        className={`flex h-full flex-col border-r bg-[#0B0C10]/96 backdrop-blur-xl transition-all duration-200 ${
+          pinned
+            ? "w-[224px] border-white/[0.08]"
+            : hovered
+              ? "absolute inset-y-0 left-0 z-40 w-[224px] border-white/[0.14] shadow-[14px_0_36px_rgba(0,0,0,0.65)]"
+              : "w-[68px] border-white/[0.08]"
         }`}
       >
-        {!collapsed && (
-          <div className="flex items-center gap-2.5 overflow-hidden">
-            <AtrisStreamLogo
-              themeId={prefs.accentTheme}
-              showTile
-              className="h-9 w-9 shrink-0 rounded-xl shadow-lg"
-            />
-            <span className="truncate text-lg font-bold tracking-tight text-[#F8FAFC]">
-              {t.appName}
-            </span>
-          </div>
-        )}
-        <button
-          onClick={toggleSidebar}
-          className="rounded-[9px] p-1.5 text-[#8B95A7] transition-colors hover:bg-[#171A21] hover:text-[#F8FAFC]"
-          title="Toggle sidebar"
-        >
-          {collapsed ? (
-            <ChevronRight className="h-4 w-4" />
-          ) : (
-            <ChevronLeft className="h-4 w-4" />
-          )}
-        </button>
-      </div>
-
-      {/* Navigation */}
-      <nav className="flex-1 space-y-1 overflow-y-auto p-3">
-        {items.map((item) => {
-          const Icon = item.icon;
-          const active = route === item.id;
-          const badgeCount = item.id === "resources" ? totalUpdates : 0;
-          const hasBadge = badgeCount > 0;
-          const badgeText = badgeCount > 9 ? "9+" : String(badgeCount);
-          const tooltip = hasBadge
-            ? `${item.label} (${badgeCount})`
-            : collapsed
-              ? item.label
-              : undefined;
-          return (
-            <button
-              key={item.id}
-              onClick={() => navigate(item.id)}
-              title={tooltip}
-              className={`group flex items-center rounded-[10px] text-sm font-medium transition-all ${
-                collapsed
-                  ? "relative mx-auto h-10 w-11 justify-center gap-0 px-0"
-                  : "w-full gap-3 px-3 py-2.5"
-              } ${
-                active
-                  ? "text-[#F8FAFC]"
-                  : hasBadge
-                    ? "bg-amber-500/[0.08] text-amber-200 hover:bg-amber-500/[0.14] hover:text-[#F8FAFC]"
-                    : "text-[#8B95A7] hover:bg-[#171A21] hover:text-[#F8FAFC]"
-              }`}
-              style={
-                active
-                  ? {
-                      backgroundColor: "rgba(var(--accent-rgb), 0.12)",
-                      boxShadow: "inset 0 0 0 1px rgba(var(--accent-rgb), 0.32)",
-                    }
-                  : hasBadge
+        {/* Navigation */}
+        <nav className="flex-1 space-y-1 overflow-y-auto p-3 pt-4">
+          {items.map((item) => {
+            const Icon = item.icon;
+            const active = route === item.id;
+            const badgeCount = item.id === "resources" ? totalUpdates : 0;
+            const hasBadge = badgeCount > 0;
+            const badgeText = badgeCount > 9 ? "9+" : String(badgeCount);
+            const tooltip = hasBadge
+              ? `${item.label} (${badgeCount})`
+              : !expanded
+                ? item.label
+                : undefined;
+            return (
+              <button
+                key={item.id}
+                onClick={() => {
+                  navigate(item.id);
+                  if (!pinned) setHovered(false);
+                }}
+                title={tooltip}
+                className={`group flex items-center rounded-[10px] text-sm font-medium transition-all ${
+                  !expanded
+                    ? "relative mx-auto h-10 w-11 justify-center gap-0 px-0"
+                    : "w-full gap-3 px-3 py-2.5"
+                } ${
+                  active
+                    ? "text-[#F8FAFC]"
+                    : hasBadge
+                      ? "bg-amber-500/[0.08] text-amber-200 hover:bg-amber-500/[0.14] hover:text-[#F8FAFC]"
+                      : "text-[#8B95A7] hover:bg-[#171A21] hover:text-[#F8FAFC]"
+                }`}
+                style={
+                  active
                     ? {
-                        boxShadow: "inset 0 0 0 1px rgba(245, 158, 11, 0.30)",
+                        backgroundColor: "rgba(var(--accent-rgb), 0.12)",
+                        boxShadow:
+                          "inset 0 0 0 1px rgba(var(--accent-rgb), 0.32)",
                       }
-                    : undefined
-              }
-            >
-              <span className="relative inline-flex shrink-0">
-                <Icon
-                  className={`h-5 w-5 shrink-0 transition-transform group-hover:scale-105 ${
-                    active
-                      ? ""
-                      : hasBadge
-                        ? "text-amber-300"
-                        : "text-[#8B95A7] group-hover:text-[#F8FAFC]"
-                  }`}
-                  style={active ? { color: "var(--accent-ice)" } : undefined}
-                />
-                {collapsed && hasBadge && (
-                  <span className="absolute -top-1.5 -right-2 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-bold leading-none text-[#08090C] tabular-nums ring-2 ring-[#0B0C10]">
-                    {badgeText}
-                  </span>
-                )}
-              </span>
-              {!collapsed && (
-                <>
-                  <span className="min-w-0 flex-1 truncate text-left">
-                    {item.label}
-                  </span>
-                  {hasBadge && (
-                    <span className="inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-amber-400 px-1.5 text-[11px] font-bold leading-none text-[#08090C] tabular-nums shadow-[0_0_10px_rgba(245,158,11,0.35)]">
+                    : hasBadge
+                      ? {
+                          boxShadow:
+                            "inset 0 0 0 1px rgba(245, 158, 11, 0.30)",
+                        }
+                      : undefined
+                }
+              >
+                <span className="relative inline-flex shrink-0">
+                  <Icon
+                    className={`h-5 w-5 shrink-0 transition-transform group-hover:scale-105 ${
+                      active
+                        ? ""
+                        : hasBadge
+                          ? "text-amber-300"
+                          : "text-[#8B95A7] group-hover:text-[#F8FAFC]"
+                    }`}
+                    style={active ? { color: "var(--accent-ice)" } : undefined}
+                  />
+                  {!expanded && hasBadge && (
+                    <span className="absolute -top-1.5 -right-2 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-bold leading-none text-[#08090C] tabular-nums ring-2 ring-[#0B0C10]">
                       {badgeText}
                     </span>
                   )}
-                </>
-              )}
-            </button>
-          );
-        })}
-      </nav>
+                </span>
+                {expanded && (
+                  <>
+                    <span className="min-w-0 flex-1 truncate text-left">
+                      {item.label}
+                    </span>
+                    {hasBadge && (
+                      <span className="inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-amber-400 px-1.5 text-[11px] font-bold leading-none text-[#08090C] tabular-nums shadow-[0_0_10px_rgba(245,158,11,0.35)]">
+                        {badgeText}
+                      </span>
+                    )}
+                  </>
+                )}
+              </button>
+            );
+          })}
+        </nav>
 
-      {/* Version badge */}
-      {!collapsed && (
-        <div className="border-t border-white/[0.08] px-4 py-3 text-xs text-[#8B95A7]">
-          AtrisStream Desktop v{appVersion}
+        {/* Minimalist Pin / Lock Toggle (locks sidebar open and disables hover-expand) */}
+        <div
+          className={`flex items-center border-t border-white/[0.06] p-3 ${
+            expanded ? "justify-end" : "justify-center"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              if (pinned) setHovered(false);
+              toggleSidebar();
+            }}
+            className={`flex h-9 w-9 items-center justify-center rounded-[10px] transition-colors ${
+              pinned
+                ? "bg-white/[0.06] text-[var(--accent-ice)] hover:bg-white/[0.10]"
+                : "text-[#8B95A7] hover:bg-[#171A21] hover:text-[#F8FAFC]"
+            }`}
+            title={pinTooltip}
+            aria-label={pinTooltip}
+            aria-pressed={pinned}
+          >
+            {pinned ? (
+              <PinOff className="h-4 w-4" />
+            ) : (
+              <Pin className="h-4 w-4" />
+            )}
+          </button>
         </div>
-      )}
-    </aside>
+      </aside>
+    </div>
   );
 }
