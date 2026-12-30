@@ -7,6 +7,9 @@ import type {
   AppPreferences,
   BrowseFilter,
   BrowsePreset,
+  CloudAuthResult,
+  CloudSyncResult,
+  CloudSyncStatus,
   DeviceSyncOutcome,
   DiscoveredDevice,
   Episode,
@@ -1387,6 +1390,56 @@ export const mockApi = {
     mergedProgress: 0,
     mergedWatchlist: 0,
   }),
+  cloudSyncStatus: async (): Promise<CloudSyncStatus> => ({
+    signedIn: false,
+    email: null,
+    userId: null,
+    lastSyncedAt: null,
+    lastError: null,
+  }),
+  cloudSignUp: async (email: string, _password: string): Promise<CloudAuthResult> => ({
+    status: {
+      signedIn: false,
+      email,
+      userId: null,
+      lastSyncedAt: null,
+      lastError: null,
+    },
+    emailConfirmationRequired: true,
+  }),
+  cloudSignIn: async (email: string, _password: string): Promise<CloudAuthResult> => ({
+    status: {
+      signedIn: true,
+      email,
+      userId: "mock-user-id",
+      lastSyncedAt: Date.now(),
+      lastError: null,
+    },
+    emailConfirmationRequired: false,
+  }),
+  cloudSignOut: async (): Promise<CloudSyncStatus> => ({
+    signedIn: false,
+    email: null,
+    userId: null,
+    lastSyncedAt: null,
+    lastError: null,
+  }),
+  cloudSyncNow: async (): Promise<CloudSyncResult> => {
+    const now = Date.now();
+    return {
+      pushedCount: 0,
+      pulledCount: 0,
+      serverTimeMs: now,
+      status: {
+        signedIn: true,
+        email: "demo@atrisstream.local",
+        userId: "mock-user-id",
+        lastSyncedAt: now,
+        lastError: null,
+      },
+    };
+  },
+  cloudApproveDeviceCode: async (_code: string): Promise<boolean> => true,
   checkForUpdates: async (): Promise<UpdateCheckResult> => ({
     currentVersion: "1.0.0",
     latestVersion: "1.0.0",

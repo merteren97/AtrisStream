@@ -490,3 +490,23 @@ export interface UpdateInstallOutcome {
   sha256Verified: boolean;
   message: string;
 }
+
+export interface CloudSyncStatus {
+  signedIn: boolean;
+  email?: string | null;
+  userId?: string | null;
+  lastSyncedAt?: number | null;
+  lastError?: string | null;
+}
+
+export interface CloudAuthResult {
+  status: CloudSyncStatus;
+  emailConfirmationRequired: boolean;
+}
+
+export interface CloudSyncResult {
+  pushedCount: number;
+  pulledCount: number;
+  serverTimeMs: number;
+  status: CloudSyncStatus;
+}

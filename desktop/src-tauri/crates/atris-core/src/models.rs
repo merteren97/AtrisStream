@@ -804,6 +804,37 @@ pub struct SyncSummary {
     pub merged_watchlist: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSyncStatus {
+    pub signed_in: bool,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub user_id: Option<String>,
+    #[serde(default)]
+    pub last_synced_at: Option<i64>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAuthResult {
+    pub status: CloudSyncStatus,
+    #[serde(default)]
+    pub email_confirmation_required: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSyncResult {
+    pub pushed_count: usize,
+    pub pulled_count: usize,
+    pub server_time_ms: i64,
+    pub status: CloudSyncStatus,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

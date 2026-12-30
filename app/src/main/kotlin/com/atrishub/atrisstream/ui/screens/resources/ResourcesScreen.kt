@@ -21,6 +21,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
@@ -48,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,6 +60,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.atrishub.atrisstream.AtrisApplication
 import com.atrishub.atrisstream.R
 import com.atrishub.atrisstream.core.model.InstalledSource
 import com.atrishub.atrisstream.core.model.MediaType
@@ -65,6 +69,7 @@ import com.atrishub.atrisstream.core.model.RepoSourceInstallState
 import com.atrishub.atrisstream.core.model.SourceRepositoryView
 import com.atrishub.atrisstream.core.sourceengine.SourceHealthResult
 import com.atrishub.atrisstream.server.LanServerState
+import com.atrishub.atrisstream.sync.CloudSyncState
 import com.atrishub.atrisstream.ui.theme.AtrisColors
 import com.atrishub.atrisstream.ui.theme.TvFilterChip
 import com.atrishub.atrisstream.ui.theme.TvFocusButton
@@ -103,9 +108,17 @@ fun ResourcesScreen(viewModel: ResourcesViewModel) {
     val lanUrl by viewModel.lanServerUrl.collectAsState()
     val lanStatus by viewModel.lanLastStatus.collectAsState()
     val lanPin by viewModel.lanPairingPin.collectAsState()
+    val cloudState by viewModel.cloudSyncState.collectAsState()
     val primaryMovieId by viewModel.primaryMovieSourceId.collectAsState()
     val primaryTvId by viewModel.primaryTvSourceId.collectAsState()
     val primaryAnimeId by viewModel.primaryAnimeSourceId.collectAsState()
+
+    val appContext = LocalContext.current.applicationContext
+    LaunchedEffect(viewModel, appContext) {
+        (appContext as? AtrisApplication)?.container?.cloudSyncManager?.let {
+            viewModel.attachCloudSyncManager(it)
+        }
+    }
 
     var activeTab by remember {
         mutableStateOf(
@@ -479,6 +492,16 @@ fun ResourcesScreen(viewModel: ResourcesViewModel) {
                         lastStatus = lanStatus,
                         onToggle = { viewModel.toggleLanServer() },
                         onRegeneratePin = { viewModel.regenerateLanPin() }
+                    )
+                }
+
+                item(key = "cloud_sync") {
+                    CloudSyncCard(
+                        state = cloudState,
+                        onStartDeviceLogin = { viewModel.startCloudDeviceLogin() },
+                        onCancelDeviceLogin = { viewModel.cancelCloudDeviceLogin() },
+                        onSyncNow = { viewModel.syncCloudNow() },
+                        onSignOut = { viewModel.signOutCloud() }
                     )
                 }
             }
@@ -911,6 +934,180 @@ private fun LanPasteCard(
                 isPrimary = !isEnabled,
                 onClick = onToggle
             )
+        }
+    }
+}
+
+@Composable
+private fun CloudSyncCard(
+    state: CloudSyncState,
+    onStartDeviceLogin: () -> Unit,
+    onCancelDeviceLogin: () -> Unit,
+    onSyncNow: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    val lastSyncedText = remember(state.lastSyncedAt) {
+        if (state.lastSyncedAt > 0L) {
+            DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                .format(Date(state.lastSyncedAt))
+        } else {
+            null
+        }
+    }
+
+    val countdownText = remember(state.remainingSeconds) {
+        val mins = state.remainingSeconds / 60
+        val secs = state.remainingSeconds % 60
+        "%d:%02d".format(mins, secs)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(AtrisColors.Surface)
+            .border(1.dp, AtrisColors.CardBorder, RoundedCornerShape(14.dp))
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f).padding(end = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Cloud,
+                        contentDescription = null,
+                        tint = if (state.isSignedIn) AtrisColors.Success else AtrisColors.AccentCyan
+                    )
+                    Text(
+                        text = "Cloud Sync (Optional)",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    BadgePill(
+                        text = if (state.isSignedIn) "Connected" else "Optional",
+                        color = if (state.isSignedIn) AtrisColors.Success else AtrisColors.TextSecondary
+                    )
+                }
+
+                Text(
+                    text = if (state.isSignedIn) {
+                        "Signed in as ${state.email ?: "Account"}. Sync watch progress, watchlist, and sources across devices."
+                    } else {
+                        "Keep Local LAN Sync as your primary offline method, or optionally link a cloud account using a 6-digit code from another device."
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+
+                if (state.isSignedIn && lastSyncedText != null) {
+                    Text(
+                        text = "Last synced: $lastSyncedText",
+                        color = AtrisColors.AccentCyan,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                state.statusMessage?.let { msg ->
+                    Text(
+                        text = msg,
+                        color = AtrisColors.SecondaryIndigo,
+                        fontSize = 13.sp
+                    )
+                }
+
+                state.error?.let { err ->
+                    Text(
+                        text = err,
+                        color = AtrisColors.Error,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (state.isSignedIn) {
+                    TvFocusButton(
+                        text = if (state.isSyncing) "Syncing..." else "Sync Now",
+                        icon = Icons.Default.Refresh,
+                        isPrimary = true,
+                        enabled = !state.isSyncing,
+                        onClick = onSyncNow
+                    )
+                    TvFocusButton(
+                        text = "Sign Out",
+                        icon = Icons.Default.Close,
+                        enabled = !state.isSyncing,
+                        onClick = onSignOut
+                    )
+                } else if (state.isDeviceLoginPending) {
+                    TvFocusButton(
+                        text = "Cancel",
+                        icon = Icons.Default.Close,
+                        onClick = onCancelDeviceLogin
+                    )
+                } else {
+                    TvFocusButton(
+                        text = "Link via 6-Digit Code",
+                        icon = Icons.Default.Link,
+                        isPrimary = true,
+                        onClick = onStartDeviceLogin
+                    )
+                }
+            }
+        }
+
+        if (!state.isSignedIn && state.isDeviceLoginPending && !state.deviceLoginCode.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(AtrisColors.ElevatedCard)
+                    .border(1.5.dp, AtrisColors.AccentCyan.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Enter this code on Desktop or Mobile (Cloud Sync -> Approve TV)",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = state.deviceLoginCode,
+                        color = AtrisColors.Success,
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 6.sp
+                    )
+                }
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Waiting for approval...",
+                        color = AtrisColors.AccentCyan,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Expires in $countdownText",
+                        color = AtrisColors.TextSecondary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
     }
 }

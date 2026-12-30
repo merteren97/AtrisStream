@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Cloud,
   Copy,
   Download,
   ExternalLink,
@@ -15,6 +16,7 @@ import {
   HardDriveDownload,
   Layers,
   Loader2,
+  LogOut,
   Monitor,
   Plus,
   Radio,
@@ -249,6 +251,25 @@ export function ResourcesPage() {
   const [backupInput, setBackupInput] = useState("");
   const [backupStatus, setBackupStatus] = useState<string | null>(null);
 
+  // Cloud Sync (Optional - Option 2) State
+  const [cloudAuthMode, setCloudAuthMode] = useState<"signin" | "signup">(
+    "signin"
+  );
+  const [cloudEmail, setCloudEmail] = useState("");
+  const [cloudPassword, setCloudPassword] = useState("");
+  const [cloudAuthError, setCloudAuthError] = useState<string | null>(null);
+  const [cloudEmailConfirmRequired, setCloudEmailConfirmRequired] =
+    useState(false);
+  const [cloudSyncFeedback, setCloudSyncFeedback] = useState<{
+    kind: "success" | "error";
+    message: string;
+  } | null>(null);
+  const [cloudDeviceCode, setCloudDeviceCode] = useState("");
+  const [cloudLinkFeedback, setCloudLinkFeedback] = useState<{
+    kind: "success" | "error";
+    message: string;
+  } | null>(null);
+
   const { data: sources = [], isLoading: loadingSources } = useQuery({
     queryKey: ["sources"],
     queryFn: api.getSources,
@@ -272,6 +293,12 @@ export function ResourcesPage() {
   const { data: pairedDevices = [] } = useQuery({
     queryKey: ["pairedDevices"],
     queryFn: api.getPairedDevices,
+  });
+
+  const { data: cloudStatus } = useQuery({
+    queryKey: ["cloudSyncStatus"],
+    queryFn: api.cloudSyncStatus,
+    enabled: activeTab === "sync",
   });
 
   const iosRuntime = isIOSRuntime();
@@ -674,6 +701,76 @@ export function ResourcesPage() {
       queryClient.invalidateQueries({ queryKey: ["sourceRepositories"] });
     },
     onError: (err) => setBackupStatus(String(err)),
+  });
+
+  // Cloud Sync (Optional - Option 2) mutations
+  const cloudAuthMutation = useMutation({
+    mutationFn: () =>
+      cloudAuthMode === "signup"
+        ? api.cloudSignUp(cloudEmail.trim(), cloudPassword)
+        : api.cloudSignIn(cloudEmail.trim(), cloudPassword),
+    onSuccess: (result) => {
+      queryClient.setQueryData(["cloudSyncStatus"], result.status);
+      setCloudAuthError(null);
+      setCloudSyncFeedback(null);
+      setCloudLinkFeedback(null);
+      setCloudEmailConfirmRequired(result.emailConfirmationRequired);
+      if (result.status.signedIn) {
+        setCloudPassword("");
+      }
+    },
+    onError: (err: unknown) => {
+      setCloudEmailConfirmRequired(false);
+      setCloudAuthError(String(err));
+    },
+  });
+
+  const cloudSignOutMutation = useMutation({
+    mutationFn: api.cloudSignOut,
+    onSuccess: (status) => {
+      queryClient.setQueryData(["cloudSyncStatus"], status);
+      setCloudSyncFeedback(null);
+      setCloudLinkFeedback(null);
+      setCloudAuthError(null);
+      setCloudEmailConfirmRequired(false);
+      setCloudDeviceCode("");
+    },
+    onError: (err: unknown) => {
+      setCloudSyncFeedback({ kind: "error", message: String(err) });
+    },
+  });
+
+  const cloudSyncNowMutation = useMutation({
+    mutationFn: api.cloudSyncNow,
+    onSuccess: (res) => {
+      queryClient.setQueryData(["cloudSyncStatus"], res.status);
+      setCloudSyncFeedback({
+        kind: "success",
+        message: `${t.resources.cloudSyncDone} · ↑ ${res.pushedCount} ${t.resources.cloudPushedLabel}, ↓ ${res.pulledCount} ${t.resources.cloudPulledLabel}`,
+      });
+      queryClient.invalidateQueries({ queryKey: ["sources"] });
+      queryClient.invalidateQueries({ queryKey: ["sourceRepositories"] });
+      queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
+      queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+      queryClient.invalidateQueries({ queryKey: ["allProgress"] });
+    },
+    onError: (err: unknown) => {
+      setCloudSyncFeedback({ kind: "error", message: String(err) });
+    },
+  });
+
+  const cloudApproveDeviceMutation = useMutation({
+    mutationFn: (code: string) => api.cloudApproveDeviceCode(code),
+    onSuccess: () => {
+      setCloudDeviceCode("");
+      setCloudLinkFeedback({
+        kind: "success",
+        message: t.resources.cloudLinkTvSuccess,
+      });
+    },
+    onError: (err: unknown) => {
+      setCloudLinkFeedback({ kind: "error", message: String(err) });
+    },
   });
 
   const handleCopyBackupJson = async () => {
@@ -2164,6 +2261,306 @@ export function ResourcesPage() {
               {syncSummary.mergedWatchlist} izleme listesi
             </div>
           )}
+          </section>
+
+          {/* Option 2: Cloud Sync (Optional) */}
+          <section className="space-y-5 rounded-2xl border border-white/[0.08] bg-[#111318] p-5 sm:p-6">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-sky-400/30 bg-sky-400/10 text-sky-400">
+                  <Cloud className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base font-semibold text-[#F8FAFC] sm:text-lg">
+                      {t.resources.cloudSyncTitle}
+                    </h2>
+                    <span className="rounded-md border border-sky-400/25 bg-sky-400/10 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
+                      {t.resources.cloudSyncBadge}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 max-w-2xl text-xs text-[#8B95A7]">
+                    {t.resources.cloudSyncDesc}
+                  </p>
+                </div>
+              </div>
+
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                  cloudStatus?.signedIn
+                    ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-300"
+                    : "border-white/[0.08] bg-[#0B0C10] text-[#8B95A7]"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    cloudStatus?.signedIn ? "bg-emerald-400" : "bg-[#64748B]"
+                  }`}
+                />
+                {cloudStatus?.signedIn
+                  ? t.resources.cloudSignedInBadge
+                  : t.resources.cloudSignedOutBadge}
+              </span>
+            </div>
+
+            {!cloudStatus?.signedIn ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (
+                    !cloudEmail.trim() ||
+                    !cloudPassword ||
+                    cloudAuthMutation.isPending
+                  ) {
+                    return;
+                  }
+                  cloudAuthMutation.mutate();
+                }}
+                className="space-y-4"
+              >
+                <div className="inline-flex items-center gap-1 rounded-xl border border-white/[0.08] bg-[#0B0C10] p-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCloudAuthMode("signin");
+                      setCloudAuthError(null);
+                    }}
+                    className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all ${
+                      cloudAuthMode === "signin"
+                        ? "bg-[#1F242E] text-[#F8FAFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+                        : "text-[#8B95A7] hover:text-[#F8FAFC]"
+                    }`}
+                  >
+                    {t.resources.cloudModeSignIn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCloudAuthMode("signup");
+                      setCloudAuthError(null);
+                    }}
+                    className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all ${
+                      cloudAuthMode === "signup"
+                        ? "bg-[#1F242E] text-[#F8FAFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+                        : "text-[#8B95A7] hover:text-[#F8FAFC]"
+                    }`}
+                  >
+                    {t.resources.cloudModeSignUp}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <input
+                    type="email"
+                    autoComplete="email"
+                    value={cloudEmail}
+                    onChange={(e) => setCloudEmail(e.target.value)}
+                    placeholder={t.resources.cloudEmailPlaceholder}
+                    aria-label={t.resources.cloudEmailLabel}
+                    className="min-h-[44px] w-full min-w-0 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[var(--accent-ice)]/60"
+                  />
+                  <input
+                    type="password"
+                    autoComplete={
+                      cloudAuthMode === "signup"
+                        ? "new-password"
+                        : "current-password"
+                    }
+                    value={cloudPassword}
+                    onChange={(e) => setCloudPassword(e.target.value)}
+                    placeholder={t.resources.cloudPasswordPlaceholder}
+                    aria-label={t.resources.cloudPasswordLabel}
+                    className="min-h-[44px] w-full min-w-0 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-sm text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[var(--accent-ice)]/60"
+                  />
+                  <button
+                    type="submit"
+                    disabled={
+                      cloudAuthMutation.isPending ||
+                      !cloudEmail.trim() ||
+                      cloudPassword.length < 6
+                    }
+                    className="btn-obsidian-primary flex min-h-[44px] items-center justify-center gap-2 px-4 py-2 text-sm"
+                  >
+                    {cloudAuthMutation.isPending ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Cloud className="h-4 w-4" />
+                    )}
+                    <span>
+                      {cloudAuthMutation.isPending
+                        ? cloudAuthMode === "signup"
+                          ? t.resources.cloudSigningUp
+                          : t.resources.cloudSigningIn
+                        : cloudAuthMode === "signup"
+                          ? t.resources.cloudSignUpBtn
+                          : t.resources.cloudSignInBtn}
+                    </span>
+                  </button>
+                </div>
+
+                {cloudEmailConfirmRequired && (
+                  <div className="flex items-start gap-2 rounded-xl border border-amber-400/30 bg-amber-400/10 p-3 text-xs font-medium text-amber-200">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                    <span>{t.resources.cloudEmailConfirmBanner}</span>
+                  </div>
+                )}
+
+                {cloudAuthError && (
+                  <div className="flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs font-medium text-rose-300">
+                    <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                    <span className="break-all">{cloudAuthError}</span>
+                  </div>
+                )}
+              </form>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#171A21] p-4">
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-[11px] font-medium uppercase tracking-wider text-[#8B95A7]">
+                      {t.resources.cloudAccountLabel}
+                    </p>
+                    <p className="truncate text-sm font-semibold text-[#F8FAFC]">
+                      {cloudStatus.email || cloudStatus.userId}
+                    </p>
+                    <p className="text-xs text-[#8B95A7]">
+                      {t.resources.lastSynced}{" "}
+                      {cloudStatus.lastSyncedAt
+                        ? formatTimestamp(cloudStatus.lastSyncedAt)
+                        : t.resources.never}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => cloudSyncNowMutation.mutate()}
+                      disabled={
+                        cloudSyncNowMutation.isPending ||
+                        cloudSignOutMutation.isPending
+                      }
+                      className="btn-obsidian-primary flex min-h-[40px] items-center gap-1.5 px-4 py-2 text-xs"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${
+                          cloudSyncNowMutation.isPending ? "animate-spin" : ""
+                        }`}
+                      />
+                      <span>
+                        {cloudSyncNowMutation.isPending
+                          ? t.resources.cloudSyncing
+                          : t.resources.cloudSyncNowBtn}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => cloudSignOutMutation.mutate()}
+                      disabled={cloudSignOutMutation.isPending}
+                      className="btn-obsidian-glass flex min-h-[40px] items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/15"
+                    >
+                      {cloudSignOutMutation.isPending ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <LogOut className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {cloudSignOutMutation.isPending
+                          ? t.resources.cloudSigningOut
+                          : t.resources.cloudSignOutBtn}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {(cloudSyncFeedback || cloudStatus.lastError) && (
+                  <div
+                    className={`flex items-start gap-2 rounded-xl border p-3 text-xs font-medium ${
+                      cloudSyncFeedback?.kind === "success"
+                        ? "border-emerald-400/[0.28] bg-emerald-400/[0.12] text-emerald-300"
+                        : "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                    }`}
+                  >
+                    {cloudSyncFeedback?.kind === "success" ? (
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                    ) : (
+                      <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                    )}
+                    <span className="break-all">
+                      {cloudSyncFeedback?.message || cloudStatus.lastError}
+                    </span>
+                  </div>
+                )}
+
+                <div className="space-y-2.5 border-t border-white/[0.08] pt-4">
+                  <div className="flex items-center gap-2">
+                    <Tv className="h-4 w-4 text-[var(--accent-ice)]" />
+                    <p className="text-sm font-semibold text-[#F8FAFC]">
+                      {t.resources.cloudLinkTvTitle}
+                    </p>
+                  </div>
+                  <p className="text-xs text-[#8B95A7]">
+                    {t.resources.cloudLinkTvDesc}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="text"
+                      maxLength={6}
+                      value={cloudDeviceCode}
+                      onChange={(e) =>
+                        setCloudDeviceCode(
+                          e.target.value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase()
+                        )
+                      }
+                      placeholder={t.resources.cloudLinkTvPlaceholder}
+                      className="min-h-[44px] w-full flex-1 rounded-[10px] border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 font-mono text-sm tracking-[0.2em] text-[#F8FAFC] placeholder-[#8B95A7] outline-none focus:border-[var(--accent-ice)]/60 sm:max-w-[220px]"
+                    />
+                    <button
+                      type="button"
+                      disabled={
+                        cloudApproveDeviceMutation.isPending ||
+                        cloudDeviceCode.trim().length !== 6
+                      }
+                      onClick={() =>
+                        cloudApproveDeviceMutation.mutate(
+                          cloudDeviceCode.trim()
+                        )
+                      }
+                      className="btn-obsidian-ice flex min-h-[44px] items-center justify-center gap-2 px-4 py-2 text-xs font-semibold"
+                    >
+                      {cloudApproveDeviceMutation.isPending ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-ice)]" />
+                      ) : (
+                        <Check className="h-3.5 w-3.5 text-[var(--accent-ice)]" />
+                      )}
+                      <span>
+                        {cloudApproveDeviceMutation.isPending
+                          ? t.resources.cloudLinkTvApproving
+                          : t.resources.cloudLinkTvApproveBtn}
+                      </span>
+                    </button>
+                  </div>
+
+                  {cloudLinkFeedback && (
+                    <div
+                      className={`flex items-start gap-2 rounded-xl border p-3 text-xs font-medium ${
+                        cloudLinkFeedback.kind === "success"
+                          ? "border-emerald-400/[0.28] bg-emerald-400/[0.12] text-emerald-300"
+                          : "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                      }`}
+                    >
+                      {cloudLinkFeedback.kind === "success" ? (
+                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                      ) : (
+                        <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                      )}
+                      <span className="break-all">
+                        {cloudLinkFeedback.message}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </section>
 
           {/* JSON Backup / Restore */}

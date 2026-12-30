@@ -10,6 +10,9 @@ import com.atrishub.atrisstream.core.sourceengine.SourceHealthResult
 import com.atrishub.atrisstream.core.sourceengine.SourceManager
 import com.atrishub.atrisstream.server.LanPasteServer
 import com.atrishub.atrisstream.server.LanServerState
+import com.atrishub.atrisstream.sync.CloudSyncManager
+import com.atrishub.atrisstream.sync.CloudSyncState
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -35,8 +38,54 @@ data class ResourcesUiState(
 class ResourcesViewModel(
     private val sourceManager: SourceManager,
     private val lanPasteServer: LanPasteServer,
-    private val preferencesRepository: UserPreferencesRepository
+    private val preferencesRepository: UserPreferencesRepository,
+    cloudSyncManager: CloudSyncManager? = null
 ) : ViewModel() {
+
+    private var cloudSync: CloudSyncManager? = cloudSyncManager
+    private var cloudObserverJob: Job? = null
+    private val _cloudSyncState = MutableStateFlow(cloudSyncManager?.state?.value ?: CloudSyncState())
+    val cloudSyncState: StateFlow<CloudSyncState> = _cloudSyncState.asStateFlow()
+
+    init {
+        cloudSyncManager?.let(::observeCloudSync)
+    }
+
+    fun attachCloudSyncManager(manager: CloudSyncManager) {
+        if (cloudSync === manager) return
+        cloudSync = manager
+        observeCloudSync(manager)
+    }
+
+    private fun observeCloudSync(manager: CloudSyncManager) {
+        cloudObserverJob?.cancel()
+        _cloudSyncState.value = manager.state.value
+        cloudObserverJob = viewModelScope.launch {
+            manager.state.collect { _cloudSyncState.value = it }
+        }
+    }
+
+    fun startCloudDeviceLogin() {
+        val manager = cloudSync ?: return
+        viewModelScope.launch {
+            manager.startDeviceLogin()
+        }
+    }
+
+    fun cancelCloudDeviceLogin() {
+        cloudSync?.cancelDeviceLogin()
+    }
+
+    fun syncCloudNow() {
+        val manager = cloudSync ?: return
+        viewModelScope.launch {
+            manager.syncNow()
+        }
+    }
+
+    fun signOutCloud() {
+        cloudSync?.signOut()
+    }
 
     val sources: StateFlow<List<InstalledSource>> = sourceManager.observeSources()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -269,10 +318,11 @@ class ResourcesViewModel(
     class Factory(
         private val sourceManager: SourceManager,
         private val lanPasteServer: LanPasteServer,
-        private val preferencesRepository: UserPreferencesRepository
+        private val preferencesRepository: UserPreferencesRepository,
+        private val cloudSyncManager: CloudSyncManager? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            ResourcesViewModel(sourceManager, lanPasteServer, preferencesRepository) as T
+            ResourcesViewModel(sourceManager, lanPasteServer, preferencesRepository, cloudSyncManager) as T
     }
 }

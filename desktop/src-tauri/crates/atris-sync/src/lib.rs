@@ -9,7 +9,9 @@ use std::{
 };
 use uuid::Uuid;
 
+pub mod cloud;
 pub mod server;
+pub use cloud::{CloudSyncClient, SUPABASE_ANON_KEY, SUPABASE_URL};
 pub use server::{AddSourceCallback, DeviceSyncOutcome, LocalSyncServer, LocalSyncServerInfo};
 
 const SERVICE_TYPE: &str = "_atrisstream._tcp.local.";

@@ -2226,6 +2226,508 @@ function sessionActivity(manager) {
 // service-src/index.ts
 var http4 = __toESM(require("http"), 1);
 
+// service-src/cloudSync.ts
+var crypto2 = __toESM(require("crypto"), 1);
+var SUPABASE_URL = "https://unlvqopiblwmjeeosyoj.supabase.co";
+var SUPABASE_ANON_KEY = "sb_publishable_mZ9btJVWDve6r_AT6xBoDA_UHCF0a_t";
+var CLOUD_PREF_KEY = "cloudSyncSession";
+function safeJsonParse(raw, fallback) {
+  if (!raw || typeof raw !== "string") return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+function sha256Hex2(input) {
+  return crypto2.createHash("sha256").update(input, "utf8").digest("hex");
+}
+function parseExpiresAtMs(value, expiresIn) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value > 1e12 ? value : value * 1e3;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  if (typeof expiresIn === "number" && Number.isFinite(expiresIn)) {
+    return Date.now() + expiresIn * 1e3;
+  }
+  return Date.now() + 3600 * 1e3;
+}
+function buildProgressKey(p) {
+  var _a, _b;
+  return `${p.sourceId}:${p.mediaId}:${(_a = p.seasonNumber) != null ? _a : -1}:${(_b = p.episodeNumber) != null ? _b : -1}`;
+}
+function buildWatchlistKey(w) {
+  return `${w.sourceId}:${w.mediaId}`;
+}
+function normalizeDriverType(raw) {
+  const s = String(raw || "JS_PLUGIN").toUpperCase();
+  if (s === "JSON_MANIFEST") return "JSON_MANIFEST";
+  if (s === "M3U_PLAYLIST") return "M3U_PLAYLIST";
+  if (s === "BUILTIN") return "BUILTIN";
+  return "JS_PLUGIN";
+}
+function normalizeMediaType2(raw) {
+  const s = String(raw || "MOVIE").toUpperCase();
+  if (s === "TV") return "TV";
+  if (s === "ANIME") return "ANIME";
+  if (s === "LIVE") return "LIVE";
+  return "MOVIE";
+}
+var CloudSyncManager = class {
+  storage;
+  pendingSecret = null;
+  pendingCode = null;
+  pendingExpiresAt = 0;
+  constructor(storage) {
+    this.storage = storage;
+  }
+  readSession() {
+    const prefs = this.storage.getPreferences();
+    const raw = prefs[CLOUD_PREF_KEY];
+    if (!raw || typeof raw !== "object") return null;
+    const obj = raw;
+    if (typeof obj.accessToken !== "string" || !obj.accessToken) return null;
+    return {
+      email: typeof obj.email === "string" ? obj.email : "",
+      userId: typeof obj.userId === "string" ? obj.userId : "",
+      accessToken: obj.accessToken,
+      refreshToken: typeof obj.refreshToken === "string" ? obj.refreshToken : "",
+      expiresAt: typeof obj.expiresAt === "number" ? obj.expiresAt : 0,
+      lastSyncedAt: typeof obj.lastSyncedAt === "number" ? obj.lastSyncedAt : 0
+    };
+  }
+  writeSession(session) {
+    this.storage.savePreferences({
+      [CLOUD_PREF_KEY]: session
+    });
+  }
+  baseHeaders(bearerToken) {
+    const headers = {
+      apikey: SUPABASE_ANON_KEY,
+      "Content-Type": "application/json"
+    };
+    if (bearerToken) {
+      headers.Authorization = `Bearer ${bearerToken}`;
+    } else {
+      headers.Authorization = `Bearer ${SUPABASE_ANON_KEY}`;
+    }
+    return headers;
+  }
+  async postJson(pathName, body, bearerToken) {
+    const res = await httpRequestRaw(`${SUPABASE_URL}${pathName}`, {
+      method: "POST",
+      headers: this.baseHeaders(bearerToken),
+      body: JSON.stringify(body),
+      timeoutMs: 2e4,
+      maxBytes: 4 * 1024 * 1024
+    });
+    const text = res.buffer.toString("utf8").trim();
+    const data = text ? safeJsonParse(text, {}) : {};
+    return { status: res.status, data };
+  }
+  getStatus() {
+    const session = this.readSession();
+    const activePending = this.pendingCode && this.pendingExpiresAt > Date.now() ? { code: this.pendingCode, expiresAt: this.pendingExpiresAt } : null;
+    return {
+      signedIn: session !== null,
+      email: session ? session.email : null,
+      userId: session ? session.userId : null,
+      lastSyncedAt: session ? session.lastSyncedAt : 0,
+      pendingCode: activePending ? activePending.code : null,
+      pendingExpiresAt: activePending ? activePending.expiresAt : 0
+    };
+  }
+  async startDeviceLogin(deviceName) {
+    const secret = crypto2.randomBytes(32).toString("hex");
+    const secretHash = sha256Hex2(secret);
+    const { status, data } = await this.postJson("/rest/v1/rpc/create_device_login_code", {
+      p_device_secret_hash: secretHash,
+      p_device_name: deviceName || "LG webOS TV"
+    });
+    if (status < 200 || status >= 300 || typeof data.code !== "string") {
+      throw new Error("CLOUD_DEVICE_CODE_FAILED");
+    }
+    const expiresAt = parseExpiresAtMs(data.expiresAt, 600);
+    this.pendingSecret = secret;
+    this.pendingCode = data.code;
+    this.pendingExpiresAt = expiresAt;
+    return { code: data.code, expiresAt };
+  }
+  async pollDeviceLogin(code) {
+    var _a, _b;
+    const targetCode = (code || this.pendingCode || "").trim().toUpperCase();
+    const secret = this.pendingSecret;
+    if (!targetCode || !secret) {
+      return { status: "expired" };
+    }
+    if (this.pendingExpiresAt > 0 && Date.now() > this.pendingExpiresAt) {
+      this.pendingSecret = null;
+      this.pendingCode = null;
+      this.pendingExpiresAt = 0;
+      return { status: "expired" };
+    }
+    const { status, data } = await this.postJson("/rest/v1/rpc/poll_device_login_code", {
+      p_code: targetCode,
+      p_device_secret_hash: sha256Hex2(secret)
+    });
+    if (status < 200 || status >= 300) {
+      throw new Error("CLOUD_POLL_FAILED");
+    }
+    const state = String(data.status || "expired");
+    if (state === "pending") {
+      return { status: "pending" };
+    }
+    if (state === "approved" && data.session && typeof data.session === "object") {
+      const s = data.session;
+      const userObj = s.user && typeof s.user === "object" ? s.user : {};
+      const session = {
+        accessToken: String(s.access_token || s.accessToken || ""),
+        refreshToken: String(s.refresh_token || s.refreshToken || ""),
+        expiresAt: parseExpiresAtMs((_a = s.expires_at) != null ? _a : s.expiresAt, (_b = s.expires_in) != null ? _b : s.expiresIn),
+        userId: String(userObj.id || s.user_id || s.userId || ""),
+        email: String(userObj.email || s.email || ""),
+        lastSyncedAt: 0
+      };
+      if (!session.accessToken) {
+        throw new Error("CLOUD_SESSION_INVALID");
+      }
+      this.writeSession(session);
+      this.pendingSecret = null;
+      this.pendingCode = null;
+      this.pendingExpiresAt = 0;
+      return { status: "approved", session: this.getStatus() };
+    }
+    this.pendingSecret = null;
+    this.pendingCode = null;
+    this.pendingExpiresAt = 0;
+    return { status: "expired" };
+  }
+  async signInWithPassword(email, password) {
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !password) {
+      throw new Error("INVALID_ARGUMENTS");
+    }
+    const { status, data } = await this.postJson("/auth/v1/token?grant_type=password", {
+      email: cleanEmail,
+      password
+    });
+    if (status < 200 || status >= 300 || typeof data.access_token !== "string") {
+      throw new Error("CLOUD_AUTH_FAILED");
+    }
+    const userObj = data.user && typeof data.user === "object" ? data.user : {};
+    const existing = this.readSession();
+    const session = {
+      accessToken: data.access_token,
+      refreshToken: typeof data.refresh_token === "string" ? data.refresh_token : "",
+      expiresAt: parseExpiresAtMs(data.expires_at, data.expires_in),
+      userId: String(userObj.id || ""),
+      email: String(userObj.email || cleanEmail),
+      lastSyncedAt: existing && existing.userId === String(userObj.id || "") ? existing.lastSyncedAt : 0
+    };
+    this.writeSession(session);
+    return this.getStatus();
+  }
+  signOut() {
+    this.pendingSecret = null;
+    this.pendingCode = null;
+    this.pendingExpiresAt = 0;
+    this.writeSession(null);
+    return this.getStatus();
+  }
+  async refreshSessionIfNeeded() {
+    const session = this.readSession();
+    if (!session) {
+      throw new Error("CLOUD_NOT_SIGNED_IN");
+    }
+    if (session.expiresAt > Date.now() + 6e4) {
+      return session;
+    }
+    if (!session.refreshToken) {
+      return session;
+    }
+    const { status, data } = await this.postJson("/auth/v1/token?grant_type=refresh_token", {
+      refresh_token: session.refreshToken
+    });
+    if (status < 200 || status >= 300 || typeof data.access_token !== "string") {
+      throw new Error("CLOUD_REFRESH_FAILED");
+    }
+    const userObj = data.user && typeof data.user === "object" ? data.user : {};
+    const updated = {
+      accessToken: data.access_token,
+      refreshToken: typeof data.refresh_token === "string" ? data.refresh_token : session.refreshToken,
+      expiresAt: parseExpiresAtMs(data.expires_at, data.expires_in),
+      userId: String(userObj.id || session.userId),
+      email: String(userObj.email || session.email),
+      lastSyncedAt: session.lastSyncedAt
+    };
+    this.writeSession(updated);
+    return updated;
+  }
+  async syncNow() {
+    var _a, _b, _c, _d, _e;
+    const session = await this.refreshSessionIfNeeded();
+    const now = Date.now();
+    const localProgress = this.storage.getAllWatchProgress();
+    const localWatchlist = this.storage.getWatchlist();
+    const localSources = this.storage.getAllSources().filter((s) => !(s.isBuiltIn && s.driverType === "BUILTIN"));
+    const localRepos = this.storage.getRepositories().map((r) => r.repository);
+    const localCanonical = this.storage.getCanonicalMedia();
+    const localLinks = this.storage.getMediaSourceLinks();
+    const pushPayload = {
+      watchProgress: localProgress.map((p) => {
+        var _a2, _b2;
+        return {
+          key_id: buildProgressKey(p),
+          media_id: p.mediaId,
+          source_id: p.sourceId,
+          type: p.type,
+          title: p.title,
+          poster_url: p.posterUrl || null,
+          season_number: (_a2 = p.seasonNumber) != null ? _a2 : null,
+          episode_number: (_b2 = p.episodeNumber) != null ? _b2 : null,
+          position_ms: p.positionMs,
+          duration_ms: p.durationMs,
+          is_completed: Boolean(p.isCompleted),
+          canonical_id: p.canonicalId || null,
+          updated_at: p.updatedAt || now
+        };
+      }),
+      watchlist: localWatchlist.map((w) => {
+        var _a2, _b2, _c2;
+        return {
+          key_id: buildWatchlistKey(w),
+          media_id: w.mediaId,
+          source_id: w.sourceId,
+          type: w.type,
+          title: w.title,
+          poster_url: w.posterUrl || null,
+          year: (_a2 = w.year) != null ? _a2 : null,
+          rating: (_b2 = w.rating) != null ? _b2 : null,
+          canonical_id: w.canonicalId || null,
+          external_ids_json: w.externalIds ? JSON.stringify(w.externalIds) : null,
+          added_at: w.addedAt || now,
+          last_checked_at: (_c2 = w.lastCheckedAt) != null ? _c2 : null,
+          updated_at: Math.max(w.lastCheckedAt || 0, w.addedAt || 0) || now
+        };
+      }),
+      installedSources: localSources.map((s) => ({
+        id: s.id,
+        name: s.name,
+        version: s.version,
+        base_url: s.baseUrl,
+        manifest_url: s.manifestUrl || null,
+        driver_type: s.driverType,
+        enabled: Boolean(s.enabled),
+        supported_types_json: JSON.stringify(s.supportedTypes || []),
+        languages_json: JSON.stringify(s.languages || []),
+        repo_url: s.repoUrl || null,
+        sha256: s.sha256 || null,
+        status: s.status || null,
+        playback_mode: s.playbackMode || null,
+        added_at: s.addedAt || now,
+        updated_at: s.addedAt || now
+      })),
+      sourceRepositories: localRepos.map((r) => ({
+        url: r.url,
+        name: r.name,
+        description: r.description || null,
+        homepage: r.homepage || null,
+        version: r.version || null,
+        added_at: r.addedAt || now,
+        updated_at: Math.max(r.lastSyncedAt || 0, r.addedAt || 0) || now
+      })),
+      canonicalMedia: localCanonical.map((c) => {
+        var _a2, _b2, _c2, _d2, _e2, _f;
+        return {
+          canonical_id: c.canonicalId,
+          type: c.mediaType,
+          title: c.primaryTitle,
+          poster_url: c.posterUrl || null,
+          year: (_a2 = c.year) != null ? _a2 : null,
+          external_ids_json: JSON.stringify({
+            anilistId: (_b2 = c.anilistId) != null ? _b2 : null,
+            malId: (_c2 = c.malId) != null ? _c2 : null,
+            tmdbId: (_d2 = c.tmdbId) != null ? _d2 : null,
+            imdbId: (_e2 = c.imdbId) != null ? _e2 : null,
+            livechartId: (_f = c.livechartId) != null ? _f : null
+          }),
+          updated_at: c.updatedAt || now
+        };
+      }),
+      mediaSourceLinks: localLinks.map((l) => ({
+        source_id: l.sourceId,
+        media_id: l.mediaId,
+        canonical_id: l.canonicalId,
+        updated_at: l.linkedAt || now
+      }))
+    };
+    const pushRes = await this.postJson(
+      "/rest/v1/rpc/sync_push_batch",
+      { payload: pushPayload },
+      session.accessToken
+    );
+    if (pushRes.status < 200 || pushRes.status >= 300) {
+      throw new Error("CLOUD_PUSH_FAILED");
+    }
+    const pullRes = await this.postJson(
+      "/rest/v1/rpc/sync_pull_since",
+      { since_ms: session.lastSyncedAt || 0 },
+      session.accessToken
+    );
+    if (pullRes.status < 200 || pullRes.status >= 300) {
+      throw new Error("CLOUD_PULL_FAILED");
+    }
+    const pulled = pullRes.data;
+    const remoteProgressRows = Array.isArray(pulled.watchProgress) ? pulled.watchProgress : [];
+    const remoteWatchlistRows = Array.isArray(pulled.watchlist) ? pulled.watchlist : [];
+    const remoteSourceRows = Array.isArray(pulled.installedSources) ? pulled.installedSources : [];
+    const remoteRepoRows = Array.isArray(pulled.sourceRepositories) ? pulled.sourceRepositories : [];
+    const remoteCanonicalRows = Array.isArray(pulled.canonicalMedia) ? pulled.canonicalMedia : [];
+    const remoteLinkRows = Array.isArray(pulled.mediaSourceLinks) ? pulled.mediaSourceLinks : [];
+    const incomingSources = [];
+    for (let i = 0; i < remoteSourceRows.length; i += 1) {
+      const r = remoteSourceRows[i];
+      if (r.deleted_at != null || !r.id) continue;
+      incomingSources.push({
+        id: String(r.id),
+        name: String(r.name || r.id),
+        version: String(r.version || "1.0.0"),
+        baseUrl: String(r.base_url || ""),
+        manifestUrl: typeof r.manifest_url === "string" ? r.manifest_url : null,
+        driverType: normalizeDriverType(r.driver_type),
+        enabled: r.enabled !== false,
+        isBuiltIn: false,
+        supportedTypes: safeJsonParse(String(r.supported_types_json || "[]"), []),
+        languages: safeJsonParse(String(r.languages_json || "[]"), []),
+        addedAt: Number(r.added_at || 0),
+        repoUrl: typeof r.repo_url === "string" ? r.repo_url : null,
+        sha256: typeof r.sha256 === "string" ? r.sha256 : null,
+        status: typeof r.status === "string" ? r.status : null,
+        playbackMode: typeof r.playback_mode === "string" ? r.playback_mode : null
+      });
+    }
+    const incomingRepos = [];
+    for (let i = 0; i < remoteRepoRows.length; i += 1) {
+      const r = remoteRepoRows[i];
+      if (r.deleted_at != null || !r.url) continue;
+      incomingRepos.push({
+        url: String(r.url),
+        name: String(r.name || r.url),
+        description: typeof r.description === "string" ? r.description : null,
+        homepage: typeof r.homepage === "string" ? r.homepage : null,
+        version: typeof r.version === "string" ? r.version : null,
+        addedAt: Number(r.added_at || 0),
+        lastSyncedAt: Number(r.updated_at || 0),
+        lastError: null
+      });
+    }
+    const incomingCanonical = [];
+    for (let i = 0; i < remoteCanonicalRows.length; i += 1) {
+      const r = remoteCanonicalRows[i];
+      if (r.deleted_at != null || !r.canonical_id) continue;
+      const ext = safeJsonParse(
+        typeof r.external_ids_json === "string" ? r.external_ids_json : null,
+        null
+      );
+      incomingCanonical.push({
+        canonicalId: String(r.canonical_id),
+        mediaType: normalizeMediaType2(r.type),
+        primaryTitle: String(r.title || r.canonical_id),
+        posterUrl: typeof r.poster_url === "string" ? r.poster_url : null,
+        year: typeof r.year === "number" ? r.year : null,
+        anilistId: (_a = ext == null ? void 0 : ext.anilistId) != null ? _a : null,
+        malId: (_b = ext == null ? void 0 : ext.malId) != null ? _b : null,
+        tmdbId: (_c = ext == null ? void 0 : ext.tmdbId) != null ? _c : null,
+        imdbId: (_d = ext == null ? void 0 : ext.imdbId) != null ? _d : null,
+        livechartId: (_e = ext == null ? void 0 : ext.livechartId) != null ? _e : null,
+        updatedAt: Number(r.updated_at || 0)
+      });
+    }
+    const incomingLinks = [];
+    for (let i = 0; i < remoteLinkRows.length; i += 1) {
+      const r = remoteLinkRows[i];
+      if (r.deleted_at != null || !r.source_id || !r.media_id || !r.canonical_id) continue;
+      incomingLinks.push({
+        sourceId: String(r.source_id),
+        mediaId: String(r.media_id),
+        canonicalId: String(r.canonical_id),
+        mediaType: "MOVIE",
+        sourceTitle: null,
+        matchKind: "cloud",
+        episodeOffset: 0,
+        linkedAt: Number(r.updated_at || 0)
+      });
+    }
+    const incomingProgress = [];
+    for (let i = 0; i < remoteProgressRows.length; i += 1) {
+      const r = remoteProgressRows[i];
+      if (r.deleted_at != null || !r.source_id || !r.media_id) continue;
+      incomingProgress.push({
+        sourceId: String(r.source_id),
+        mediaId: String(r.media_id),
+        type: normalizeMediaType2(r.type),
+        title: String(r.title || ""),
+        posterUrl: typeof r.poster_url === "string" ? r.poster_url : null,
+        seasonNumber: typeof r.season_number === "number" ? r.season_number : null,
+        episodeNumber: typeof r.episode_number === "number" ? r.episode_number : null,
+        positionMs: Number(r.position_ms || 0),
+        durationMs: Number(r.duration_ms || 0),
+        isCompleted: Boolean(r.is_completed),
+        canonicalId: typeof r.canonical_id === "string" ? r.canonical_id : null,
+        updatedAt: Number(r.updated_at || 0)
+      });
+    }
+    const incomingWatchlist = [];
+    for (let i = 0; i < remoteWatchlistRows.length; i += 1) {
+      const r = remoteWatchlistRows[i];
+      if (r.deleted_at != null || !r.source_id || !r.media_id) continue;
+      const ext = safeJsonParse(
+        typeof r.external_ids_json === "string" ? r.external_ids_json : null,
+        null
+      );
+      incomingWatchlist.push({
+        sourceId: String(r.source_id),
+        mediaId: String(r.media_id),
+        type: normalizeMediaType2(r.type),
+        title: String(r.title || ""),
+        posterUrl: typeof r.poster_url === "string" ? r.poster_url : null,
+        year: typeof r.year === "number" ? r.year : null,
+        rating: typeof r.rating === "number" ? r.rating : null,
+        canonicalId: typeof r.canonical_id === "string" ? r.canonical_id : null,
+        externalIds: ext,
+        addedAt: Number(r.added_at || 0),
+        lastCheckedAt: typeof r.last_checked_at === "number" ? r.last_checked_at : void 0
+      });
+    }
+    const merged = this.storage.mergeIncomingSync({
+      sources: incomingSources,
+      watchProgress: incomingProgress,
+      watchlist: incomingWatchlist,
+      repositories: incomingRepos,
+      canonicalMedia: incomingCanonical,
+      mediaSourceLinks: incomingLinks
+    });
+    const serverTimeMs = typeof pulled.serverTimeMs === "number" && Number.isFinite(pulled.serverTimeMs) ? pulled.serverTimeMs : now;
+    this.writeSession({
+      ...session,
+      lastSyncedAt: serverTimeMs
+    });
+    return {
+      pushedProgress: localProgress.length,
+      pushedWatchlist: localWatchlist.length,
+      pushedSources: localSources.length,
+      pushedRepositories: localRepos.length,
+      pulledSources: merged.pulledSources,
+      mergedProgress: merged.mergedProgress,
+      mergedWatchlist: merged.mergedWatchlist,
+      lastSyncedAt: serverTimeMs
+    };
+  }
+};
+
 // service-src/lanSync.ts
 var http2 = __toESM(require("http"), 1);
 var os2 = __toESM(require("os"), 1);
@@ -2563,7 +3065,7 @@ var LanSyncManager = class {
 var fs2 = __toESM(require("fs"), 1);
 var os3 = __toESM(require("os"), 1);
 var path2 = __toESM(require("path"), 1);
-var crypto2 = __toESM(require("crypto"), 1);
+var crypto3 = __toESM(require("crypto"), 1);
 var DEFAULT_PREFERENCES = {
   language: "tr",
   accentTheme: "cyan",
@@ -2585,7 +3087,7 @@ var DEFAULT_PREFERENCES = {
   hasSeenCategoryOrderHint: false
 };
 function generatePin() {
-  const num = crypto2.randomInt ? crypto2.randomInt(1e5, 1e6) : Math.floor(1e5 + Math.random() * 9e5);
+  const num = crypto3.randomInt ? crypto3.randomInt(1e5, 1e6) : Math.floor(1e5 + Math.random() * 9e5);
   return String(num);
 }
 function resolveDefaultDataDir() {
@@ -2685,7 +3187,7 @@ var ServiceStorage = class {
     const destination = small ? this.checkpointPath : this.filePath;
     const tmpPath = `${destination}.${process.pid}.tmp`;
     try {
-      if (!small) this.state.revision = crypto2.randomBytes(12).toString("hex");
+      if (!small) this.state.revision = crypto3.randomBytes(12).toString("hex");
       const data = small ? { revision: this.state.revision, watchProgress: this.state.watchProgress } : this.state;
       fs2.writeFileSync(tmpPath, JSON.stringify(data), "utf8");
       fs2.renameSync(tmpPath, destination);
@@ -3092,7 +3594,7 @@ var ServiceStorage = class {
     return this.state.authorizedSyncTokens.indexOf(token) >= 0;
   }
   issueSyncToken() {
-    const token = crypto2.randomBytes(24).toString("hex");
+    const token = crypto3.randomBytes(24).toString("hex");
     this.state.authorizedSyncTokens.push(token);
     if (this.state.authorizedSyncTokens.length > 32) {
       this.state.authorizedSyncTokens = this.state.authorizedSyncTokens.slice(-32);
@@ -3210,7 +3712,7 @@ var ServiceStorage = class {
 };
 
 // service-src/streamProxy.ts
-var crypto3 = __toESM(require("crypto"), 1);
+var crypto4 = __toESM(require("crypto"), 1);
 var http3 = __toESM(require("http"), 1);
 var zlib2 = __toESM(require("zlib"), 1);
 var import_url2 = require("url");
@@ -3515,7 +4017,7 @@ var LocalStreamProxy = class {
   server = null;
   port = 0;
   constructor() {
-    this.token = crypto3.randomBytes(16).toString("hex");
+    this.token = crypto4.randomBytes(16).toString("hex");
   }
   starting;
   ensureStarted() {
@@ -3560,7 +4062,7 @@ var LocalStreamProxy = class {
     return `http://127.0.0.1:${this.port}`;
   }
   registerStream(url, headers) {
-    const id = crypto3.randomBytes(10).toString("hex");
+    const id = crypto4.randomBytes(10).toString("hex");
     this.streams.set(id, { url, headers: headers || {} });
     this.streamOrder.push(id);
     if (this.streamOrder.length > MAX_REGISTRY_SIZE) {
@@ -3570,7 +4072,7 @@ var LocalStreamProxy = class {
     return `${this.getBaseUrl()}/stream/${id}?token=${encodeURIComponent(this.token)}`;
   }
   registerSubtitle(url, headers, format) {
-    const id = crypto3.randomBytes(10).toString("hex");
+    const id = crypto4.randomBytes(10).toString("hex");
     this.subtitles.set(id, { url, headers: headers || {}, format });
     this.subtitleOrder.push(id);
     if (this.subtitleOrder.length > MAX_REGISTRY_SIZE) {
@@ -3580,7 +4082,7 @@ var LocalStreamProxy = class {
     return `${this.getBaseUrl()}/subtitle/${id}.vtt?token=${encodeURIComponent(this.token)}`;
   }
   registerInlineSubtitle(content, format) {
-    const id = crypto3.randomBytes(10).toString("hex");
+    const id = crypto4.randomBytes(10).toString("hex");
     this.subtitles.set(id, {
       url: "",
       inlineContent: content,
@@ -3932,11 +4434,13 @@ var ServiceRuntime = class {
   proxy;
   sourceEngine;
   lanSync;
+  cloudSync;
   constructor(dataDir) {
     this.storage = new ServiceStorage(dataDir);
     this.proxy = new LocalStreamProxy();
     this.sourceEngine = new SourceEngine(this.storage);
     this.lanSync = new LanSyncManager(this.storage);
+    this.cloudSync = new CloudSyncManager(this.storage);
   }
   lanStart;
   syncPort = 8787;
@@ -4221,6 +4725,26 @@ var ServiceRuntime = class {
         return this.lanSync.syncWithDevice(String(params.deviceId || ""));
       case "syncAllPairedDevices":
         return this.lanSync.syncAllPairedDevices();
+      // Cloud Sync (Supabase - optional)
+      case "getCloudSyncStatus":
+        return this.cloudSync.getStatus();
+      case "cloudStartDeviceLogin":
+        return this.cloudSync.startDeviceLogin(
+          typeof params.deviceName === "string" ? params.deviceName : void 0
+        );
+      case "cloudPollDeviceLogin":
+        return this.cloudSync.pollDeviceLogin(
+          typeof params.code === "string" ? params.code : void 0
+        );
+      case "cloudSignIn":
+        return this.cloudSync.signInWithPassword(
+          String(params.email || ""),
+          String(params.password || "")
+        );
+      case "cloudSignOut":
+        return this.cloudSync.signOut();
+      case "cloudSyncNow":
+        return this.cloudSync.syncNow();
       default:
         throw new Error(`Unknown RPC method: ${method}`);
     }
@@ -4283,7 +4807,13 @@ var RPC_METHODS = [
   "pairDevice",
   "removePairedDevice",
   "syncWithDevice",
-  "syncAllPairedDevices"
+  "syncAllPairedDevices",
+  "getCloudSyncStatus",
+  "cloudStartDeviceLogin",
+  "cloudPollDeviceLogin",
+  "cloudSignIn",
+  "cloudSignOut",
+  "cloudSyncNow"
 ];
 function startHttpRpcServer(runtime, port) {
   const srv = http4.createServer((req, res) => {
@@ -4375,7 +4905,7 @@ function registerLunaService() {
         void handle().then(
           (result) => message.respond({ returnValue: true, result }),
           (err) => {
-            const category = /^(STORAGE_UNAVAILABLE|INVALID_ARGUMENTS|REPO_[A-Z0-9_]+|LAN_UNAVAILABLE|LAN_PIN|LAN_TOKEN|LAN_INFO_FAILED|LAN_HTTP_[0-9]+)$/.test(err == null ? void 0 : err.message) ? err.message : "RPC_FAILURE";
+            const category = /^(STORAGE_UNAVAILABLE|INVALID_ARGUMENTS|REPO_[A-Z0-9_]+|LAN_UNAVAILABLE|LAN_PIN|LAN_TOKEN|LAN_INFO_FAILED|LAN_HTTP_[0-9]+|CLOUD_[A-Z0-9_]+)$/.test(err == null ? void 0 : err.message) ? err.message : "RPC_FAILURE";
             console.error("[webOS]", method, category);
             message.respond({
               returnValue: false,

@@ -10,6 +10,9 @@ import type {
   AppPreferences,
   BrowseFilter,
   BrowsePreset,
+  CloudAuthResult,
+  CloudSyncResult,
+  CloudSyncStatus,
   DeviceSyncOutcome,
   DiscoveredDevice,
   Episode,
@@ -648,6 +651,32 @@ export const api = {
     isTauriRuntime()
       ? invoke<SyncSummary>("import_backup_json", { json })
       : mockApi.importBackupJson(),
+
+  // Cloud Sync (Supabase - Optional)
+  cloudSyncStatus: () =>
+    isTauriRuntime()
+      ? invoke<CloudSyncStatus>("cloud_sync_status")
+      : mockApi.cloudSyncStatus(),
+  cloudSignUp: (email: string, password: string) =>
+    isTauriRuntime()
+      ? invoke<CloudAuthResult>("cloud_sign_up", { email, password })
+      : mockApi.cloudSignUp(email, password),
+  cloudSignIn: (email: string, password: string) =>
+    isTauriRuntime()
+      ? invoke<CloudAuthResult>("cloud_sign_in", { email, password })
+      : mockApi.cloudSignIn(email, password),
+  cloudSignOut: () =>
+    isTauriRuntime()
+      ? invoke<CloudSyncStatus>("cloud_sign_out")
+      : mockApi.cloudSignOut(),
+  cloudSyncNow: () =>
+    isTauriRuntime()
+      ? invoke<CloudSyncResult>("cloud_sync_now")
+      : mockApi.cloudSyncNow(),
+  cloudApproveDeviceCode: (code: string) =>
+    isTauriRuntime()
+      ? invoke<boolean>("cloud_approve_device_code", { code })
+      : mockApi.cloudApproveDeviceCode(code),
 
   // Auto-Updater & LAN TV APK Relay
   checkForUpdates: () =>

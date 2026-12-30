@@ -1,5 +1,6 @@
 import { APP_VERSION } from "./version";
 import { fetchSeasonalAnime, fetchWeeklyAnimeSchedule } from "./animeSchedule";
+import { CloudSyncManager } from "./cloudSync";
 import { LanSyncManager } from "./lanSync";
 import { SourceEngine } from "./sourceEngine";
 import { ServiceStorage } from "./storage";
@@ -22,12 +23,14 @@ export class ServiceRuntime {
   readonly proxy: LocalStreamProxy;
   readonly sourceEngine: SourceEngine;
   readonly lanSync: LanSyncManager;
+  readonly cloudSync: CloudSyncManager;
 
   constructor(dataDir?: string) {
     this.storage = new ServiceStorage(dataDir);
     this.proxy = new LocalStreamProxy();
     this.sourceEngine = new SourceEngine(this.storage);
     this.lanSync = new LanSyncManager(this.storage);
+    this.cloudSync = new CloudSyncManager(this.storage);
   }
 
   private lanStart?: Promise<unknown>;
@@ -327,6 +330,27 @@ export class ServiceRuntime {
         return this.lanSync.syncWithDevice(String(params.deviceId || ""));
       case "syncAllPairedDevices":
         return this.lanSync.syncAllPairedDevices();
+
+      // Cloud Sync (Supabase - optional)
+      case "getCloudSyncStatus":
+        return this.cloudSync.getStatus();
+      case "cloudStartDeviceLogin":
+        return this.cloudSync.startDeviceLogin(
+          typeof params.deviceName === "string" ? params.deviceName : undefined
+        );
+      case "cloudPollDeviceLogin":
+        return this.cloudSync.pollDeviceLogin(
+          typeof params.code === "string" ? params.code : undefined
+        );
+      case "cloudSignIn":
+        return this.cloudSync.signInWithPassword(
+          String(params.email || ""),
+          String(params.password || "")
+        );
+      case "cloudSignOut":
+        return this.cloudSync.signOut();
+      case "cloudSyncNow":
+        return this.cloudSync.syncNow();
 
       default:
         throw new Error(`Unknown RPC method: ${method}`);

@@ -5,14 +5,14 @@ use crate::{
 };
 use atris_core::{
     AddScheduleAnimeResult, AnimeScheduleItem, AnimeScheduleResponse, AnimeSeason, AppPreferences,
-    BrowseFilter, BrowsePreset, DiscoveredDevice, Episode, ExternalIds, HomeSection,
-    InstalledSource, MediaCard, MediaDetails, MediaSourceLink, MediaType, PagedResult,
-    PairedDevice, SourceHealthResult, SourceRepositoryView, SourceSearchResult,
-    SourceSwitchCandidate, SourceSwitchResult, StreamResult, SubtitleAppearance, SubtitleFormat,
-    SubtitleTrack, SyncPayload, SyncSummary, WatchProgress, WatchProgressPolicy, WatchlistItem,
-    WatchlistTrackingPolicy,
+    BrowseFilter, BrowsePreset, CloudAuthResult, CloudSyncResult, CloudSyncStatus,
+    DiscoveredDevice, Episode, ExternalIds, HomeSection, InstalledSource, MediaCard, MediaDetails,
+    MediaSourceLink, MediaType, PagedResult, PairedDevice, SourceHealthResult,
+    SourceRepositoryView, SourceSearchResult, SourceSwitchCandidate, SourceSwitchResult,
+    StreamResult, SubtitleAppearance, SubtitleFormat, SubtitleTrack, SyncPayload, SyncSummary,
+    WatchProgress, WatchProgressPolicy, WatchlistItem, WatchlistTrackingPolicy,
 };
-use atris_sync::{DeviceSyncOutcome, LocalSyncServerInfo};
+use atris_sync::{CloudSyncClient, DeviceSyncOutcome, LocalSyncServerInfo};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -1335,6 +1335,57 @@ pub async fn send_source_url_to_tv(
     url: String,
 ) -> Result<String, String> {
     atris_sync::send_source_url_to_tv(&host, port, &url).await
+}
+
+#[tauri::command]
+pub async fn cloud_sync_status(state: State<'_, AppState>) -> Result<CloudSyncStatus, String> {
+    CloudSyncClient::status(&state.storage)
+}
+
+#[tauri::command]
+pub async fn cloud_sign_up(
+    state: State<'_, AppState>,
+    email: String,
+    password: String,
+) -> Result<CloudAuthResult, String> {
+    let client = CloudSyncClient::new()?;
+    client.sign_up(&state.storage, &email, &password).await
+}
+
+#[tauri::command]
+pub async fn cloud_sign_in(
+    state: State<'_, AppState>,
+    email: String,
+    password: String,
+) -> Result<CloudAuthResult, String> {
+    let client = CloudSyncClient::new()?;
+    client.sign_in(&state.storage, &email, &password).await
+}
+
+#[tauri::command]
+pub async fn cloud_sign_out(state: State<'_, AppState>) -> Result<CloudSyncStatus, String> {
+    let client = CloudSyncClient::new()?;
+    client.sign_out(&state.storage).await
+}
+
+#[tauri::command]
+pub async fn cloud_sync_now(state: State<'_, AppState>) -> Result<CloudSyncResult, String> {
+    let client = CloudSyncClient::new()?;
+    let result = client.sync_now(&state.storage).await?;
+    if result.pulled_count > 0 {
+        // SourceManager loads installed sources dynamically from storage; ensure default repo state is initialized.
+        let _ = state.sources.initialize().await;
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn cloud_approve_device_code(
+    state: State<'_, AppState>,
+    code: String,
+) -> Result<bool, String> {
+    let client = CloudSyncClient::new()?;
+    client.approve_device_code(&state.storage, &code).await
 }
 
 fn resolve_local_device_name() -> String {

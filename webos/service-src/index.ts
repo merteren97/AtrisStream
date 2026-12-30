@@ -60,6 +60,12 @@ const RPC_METHODS = [
   "removePairedDevice",
   "syncWithDevice",
   "syncAllPairedDevices",
+  "getCloudSyncStatus",
+  "cloudStartDeviceLogin",
+  "cloudPollDeviceLogin",
+  "cloudSignIn",
+  "cloudSignOut",
+  "cloudSyncNow",
 ];
 
 function startHttpRpcServer(runtime: ServiceRuntime, port: number): Promise<http.Server> {
@@ -172,7 +178,7 @@ function registerLunaService(): void {
         void handle().then(
           result => message.respond({ returnValue: true, result }),
           err => {
-            const category = /^(STORAGE_UNAVAILABLE|INVALID_ARGUMENTS|REPO_[A-Z0-9_]+|LAN_UNAVAILABLE|LAN_PIN|LAN_TOKEN|LAN_INFO_FAILED|LAN_HTTP_[0-9]+)$/.test(err?.message)
+            const category = /^(STORAGE_UNAVAILABLE|INVALID_ARGUMENTS|REPO_[A-Z0-9_]+|LAN_UNAVAILABLE|LAN_PIN|LAN_TOKEN|LAN_INFO_FAILED|LAN_HTTP_[0-9]+|CLOUD_[A-Z0-9_]+)$/.test(err?.message)
               ? err.message : "RPC_FAILURE";
             console.error("[webOS]", method, category);
             message.respond({ returnValue: false, errorCode: -1,

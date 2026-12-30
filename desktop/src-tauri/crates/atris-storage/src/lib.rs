@@ -1,7 +1,7 @@
 use atris_core::{
-    AppPreferences, CanonicalMedia, ExternalIds, InstalledSource, MediaSourceLink, MediaType,
-    PairedDevice, SourceDriverType, SourceRepository, SourceSwitchResult, SyncPayload, SyncSummary,
-    WatchProgress, WatchProgressPolicy, WatchlistItem, WatchlistTrackingPolicy,
+    AppPreferences, CanonicalMedia, CloudSyncStatus, ExternalIds, InstalledSource, MediaSourceLink,
+    MediaType, PairedDevice, SourceDriverType, SourceRepository, SourceSwitchResult, SyncPayload,
+    SyncSummary, WatchProgress, WatchProgressPolicy, WatchlistItem, WatchlistTrackingPolicy,
 };
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::collections::{HashMap, HashSet};
@@ -20,6 +20,33 @@ pub enum StorageError {
     Io(#[from] std::io::Error),
     #[error("storage mutex poisoned")]
     LockPoisoned,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CloudSession {
+    pub email: Option<String>,
+    pub user_id: Option<String>,
+    pub access_token: Option<String>,
+    pub refresh_token: Option<String>,
+    pub expires_at: Option<i64>,
+    pub last_synced_at: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+impl CloudSession {
+    pub fn to_status(&self) -> CloudSyncStatus {
+        let signed_in = self
+            .access_token
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        CloudSyncStatus {
+            signed_in,
+            email: self.email.clone(),
+            user_id: self.user_id.clone(),
+            last_synced_at: self.last_synced_at,
+            last_error: self.last_error.clone(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -198,6 +225,24 @@ impl AtrisStorage {
                 cache_key TEXT PRIMARY KEY,
                 payload_json TEXT NOT NULL,
                 fetched_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS cloud_sync_state (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                email TEXT,
+                user_id TEXT,
+                access_token TEXT,
+                refresh_token TEXT,
+                expires_at INTEGER,
+                last_synced_at INTEGER,
+                last_error TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_tombstones (
+                entity_type TEXT NOT NULL,
+                entity_key TEXT NOT NULL,
+                deleted_at INTEGER NOT NULL,
+                PRIMARY KEY (entity_type, entity_key)
             );",
         )?;
 
@@ -533,6 +578,7 @@ impl AtrisStorage {
                 src.playback_mode,
             ],
         )?;
+        clear_tombstone_conn(&conn, "installed_sources", &src.id)?;
         Ok(())
     }
 
@@ -547,7 +593,10 @@ impl AtrisStorage {
 
     pub fn delete_source(&self, id: &str) -> Result<(), StorageError> {
         let conn = self.lock()?;
-        conn.execute("DELETE FROM installed_sources WHERE id = ?1", params![id])?;
+        let affected = conn.execute("DELETE FROM installed_sources WHERE id = ?1", params![id])?;
+        if affected > 0 {
+            record_tombstone_conn(&conn, "installed_sources", id, now_ms())?;
+        }
         Ok(())
     }
 
@@ -613,21 +662,36 @@ impl AtrisStorage {
                 repo.last_error,
             ],
         )?;
+        clear_tombstone_conn(&conn, "source_repositories", &repo.url)?;
         Ok(())
     }
 
     pub fn delete_source_repository(&self, url: &str) -> Result<bool, StorageError> {
         let conn = self.lock()?;
         let affected = conn.execute("DELETE FROM source_repositories WHERE url = ?1", params![url])?;
+        if affected > 0 {
+            record_tombstone_conn(&conn, "source_repositories", url, now_ms())?;
+        }
         Ok(affected > 0)
     }
 
     pub fn delete_sources_by_repo_url(&self, repo_url: &str) -> Result<usize, StorageError> {
         let conn = self.lock()?;
+        let ids: Vec<String> = {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM installed_sources WHERE repo_url = ?1 AND is_built_in = 0",
+            )?;
+            let rows = stmt.query_map(params![repo_url], |r| r.get::<_, String>(0))?;
+            rows.filter_map(Result::ok).collect()
+        };
         let affected = conn.execute(
             "DELETE FROM installed_sources WHERE repo_url = ?1 AND is_built_in = 0",
             params![repo_url],
         )?;
+        let now = now_ms();
+        for id in ids {
+            record_tombstone_conn(&conn, "installed_sources", &id, now)?;
+        }
         Ok(affected)
     }
 
@@ -811,6 +875,7 @@ impl AtrisStorage {
                     resolved_canonical_id,
                 ],
             )?;
+            clear_tombstone_conn(&conn, "watch_progress", &key_id)?;
         }
         if progress.is_completed {
             let watchlist_item = match self.get_watchlist_item(&progress.source_id, &progress.media_id)? {
@@ -935,6 +1000,7 @@ impl AtrisStorage {
                     resolved_canonical_id,
                 ],
             )?;
+            clear_tombstone_conn(&conn, "watch_progress", &key_id)?;
         }
 
         if let Some(item) = self.get_watchlist_item(source_id, media_id)? {
@@ -972,7 +1038,10 @@ impl AtrisStorage {
     ) -> Result<(), StorageError> {
         let conn = self.lock()?;
         let key_id = WatchProgressPolicy::build_watch_key(source_id, media_id, season, episode);
-        conn.execute("DELETE FROM watch_progress WHERE key_id = ?1", params![key_id])?;
+        let affected = conn.execute("DELETE FROM watch_progress WHERE key_id = ?1", params![key_id])?;
+        if affected > 0 {
+            record_tombstone_conn(&conn, "watch_progress", &key_id, now_ms())?;
+        }
         Ok(())
     }
 
@@ -998,6 +1067,20 @@ impl AtrisStorage {
                 .ok()
                 .flatten()
             });
+        let keys_to_delete: Vec<String> = {
+            let mut stmt = conn.prepare(
+                "SELECT key_id FROM watch_progress
+                 WHERE is_completed = 0
+                   AND (
+                     (source_id = ?1 AND media_id = ?2)
+                     OR (?3 IS NOT NULL AND canonical_id = ?3)
+                   )",
+            )?;
+            let rows = stmt.query_map(params![source_id, media_id, canonical_id], |r| {
+                r.get::<_, String>(0)
+            })?;
+            rows.filter_map(Result::ok).collect()
+        };
         conn.execute(
             "DELETE FROM watch_progress
              WHERE is_completed = 0
@@ -1007,6 +1090,10 @@ impl AtrisStorage {
                )",
             params![source_id, media_id, canonical_id],
         )?;
+        let now = now_ms();
+        for key in keys_to_delete {
+            record_tombstone_conn(&conn, "watch_progress", &key, now)?;
+        }
         Ok(())
     }
 
@@ -1113,6 +1200,7 @@ impl AtrisStorage {
         }
 
         upsert_watchlist_row_conn(&conn, &merged)?;
+        clear_tombstone_conn(&conn, "watchlist", &key_id)?;
         Ok(())
     }
 
@@ -1159,7 +1247,10 @@ impl AtrisStorage {
     ) -> Result<(), StorageError> {
         let conn = self.lock()?;
         let key_id = format!("{source_id}:{media_id}");
-        conn.execute("DELETE FROM watchlist WHERE key_id = ?1", params![key_id])?;
+        let affected = conn.execute("DELETE FROM watchlist WHERE key_id = ?1", params![key_id])?;
+        if affected > 0 {
+            record_tombstone_conn(&conn, "watchlist", &key_id, now_ms())?;
+        }
         Ok(())
     }
 
@@ -1188,6 +1279,11 @@ impl AtrisStorage {
         conn.execute(
             "INSERT OR REPLACE INTO preferences (id, json) VALUES (1, ?1)",
             params![raw],
+        )?;
+        let ts = now_ms().to_string();
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('preferences_updated_at', ?1)",
+            params![ts],
         )?;
         Ok(())
     }
@@ -1922,6 +2018,991 @@ impl AtrisStorage {
         .optional()
         .map_err(Into::into)
     }
+
+    // -------------------------------------------------------------------------
+    // Cloud Sync (Supabase) Session, Tombstones & LWW Payload Export/Apply
+    // -------------------------------------------------------------------------
+
+    pub fn get_cloud_session(&self) -> Result<Option<CloudSession>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT email, user_id, access_token, refresh_token, expires_at, last_synced_at, last_error
+             FROM cloud_sync_state WHERE id = 1 LIMIT 1",
+            [],
+            |row| {
+                Ok(CloudSession {
+                    email: row.get(0)?,
+                    user_id: row.get(1)?,
+                    access_token: row.get(2)?,
+                    refresh_token: row.get(3)?,
+                    expires_at: row.get(4)?,
+                    last_synced_at: row.get(5)?,
+                    last_error: row.get(6)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn save_cloud_session(
+        &self,
+        email: &str,
+        user_id: &str,
+        access_token: &str,
+        refresh_token: &str,
+        expires_at: i64,
+    ) -> Result<(), StorageError> {
+        let conn = self.lock()?;
+        let existing_last_synced: Option<i64> = conn
+            .query_row(
+                "SELECT last_synced_at FROM cloud_sync_state WHERE id = 1 AND user_id = ?1 LIMIT 1",
+                params![user_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        conn.execute(
+            "INSERT OR REPLACE INTO cloud_sync_state
+             (id, email, user_id, access_token, refresh_token, expires_at, last_synced_at, last_error)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+            params![
+                email,
+                user_id,
+                access_token,
+                refresh_token,
+                expires_at,
+                existing_last_synced
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_cloud_session(&self) -> Result<(), StorageError> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM cloud_sync_state WHERE id = 1", [])?;
+        Ok(())
+    }
+
+    pub fn update_cloud_sync_meta(
+        &self,
+        last_synced_at: Option<i64>,
+        last_error: Option<&str>,
+    ) -> Result<(), StorageError> {
+        let conn = self.lock()?;
+        match last_synced_at {
+            Some(ts) => {
+                conn.execute(
+                    "UPDATE cloud_sync_state SET last_synced_at = ?1, last_error = ?2 WHERE id = 1",
+                    params![ts, last_error],
+                )?;
+            }
+            None => {
+                conn.execute(
+                    "UPDATE cloud_sync_state SET last_error = ?1 WHERE id = 1",
+                    params![last_error],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn get_tombstones_since(
+        &self,
+        since_ms: i64,
+    ) -> Result<Vec<(String, String, i64)>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT entity_type, entity_key, deleted_at
+             FROM sync_tombstones
+             WHERE deleted_at > ?1
+             ORDER BY deleted_at ASC",
+        )?;
+        let rows = stmt.query_map(params![since_ms], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn export_cloud_push_payload(
+        &self,
+        since_ms: i64,
+    ) -> Result<(serde_json::Value, usize), StorageError> {
+        let mut watch_progress_arr: Vec<serde_json::Value> = Vec::new();
+        let mut watchlist_arr: Vec<serde_json::Value> = Vec::new();
+        let mut sources_arr: Vec<serde_json::Value> = Vec::new();
+        let mut repos_arr: Vec<serde_json::Value> = Vec::new();
+        let mut canonical_arr: Vec<serde_json::Value> = Vec::new();
+        let mut links_arr: Vec<serde_json::Value> = Vec::new();
+
+        for wp in self.get_all_watch_progress()? {
+            if wp.updated_at > since_ms {
+                let key_id = WatchProgressPolicy::build_watch_key(
+                    &wp.source_id,
+                    &wp.media_id,
+                    wp.season_number,
+                    wp.episode_number,
+                );
+                watch_progress_arr.push(serde_json::json!({
+                    "key_id": key_id,
+                    "media_id": wp.media_id,
+                    "source_id": wp.source_id,
+                    "type": media_type_to_str(wp.r#type),
+                    "title": wp.title,
+                    "poster_url": wp.poster_url,
+                    "season_number": wp.season_number,
+                    "episode_number": wp.episode_number,
+                    "position_ms": wp.position_ms,
+                    "duration_ms": wp.duration_ms,
+                    "is_completed": wp.is_completed,
+                    "canonical_id": wp.canonical_id,
+                    "updated_at": wp.updated_at,
+                    "deleted_at": serde_json::Value::Null,
+                }));
+            }
+        }
+
+        for item in self.get_watchlist()? {
+            let updated_at = item.last_checked_at.max(item.added_at);
+            if updated_at > since_ms {
+                let key_id = format!("{}:{}", item.source_id, item.media_id);
+                let ext_json = item
+                    .external_ids
+                    .as_ref()
+                    .filter(|e| !e.is_empty())
+                    .and_then(|e| serde_json::to_string(e).ok());
+                watchlist_arr.push(serde_json::json!({
+                    "key_id": key_id,
+                    "media_id": item.media_id,
+                    "source_id": item.source_id,
+                    "type": media_type_to_str(item.r#type),
+                    "title": item.title,
+                    "poster_url": item.poster_url,
+                    "year": item.year,
+                    "rating": item.rating,
+                    "canonical_id": item.canonical_id,
+                    "external_ids_json": ext_json,
+                    "added_at": item.added_at,
+                    "last_checked_at": item.last_checked_at,
+                    "updated_at": updated_at,
+                    "deleted_at": serde_json::Value::Null,
+                }));
+            }
+        }
+
+        for src in self.get_all_sources()? {
+            if src.is_built_in {
+                continue;
+            }
+            if src.added_at > since_ms {
+                let types_json = serde_json::to_string(&src.supported_types)?;
+                let langs_json = serde_json::to_string(&src.languages)?;
+                sources_arr.push(serde_json::json!({
+                    "id": src.id,
+                    "name": src.name,
+                    "version": src.version,
+                    "base_url": src.base_url,
+                    "manifest_url": src.manifest_url,
+                    "driver_type": driver_type_to_str(src.driver_type),
+                    "enabled": src.enabled,
+                    "supported_types_json": types_json,
+                    "languages_json": langs_json,
+                    "repo_url": src.repo_url,
+                    "sha256": src.sha256,
+                    "status": src.status,
+                    "playback_mode": src.playback_mode,
+                    "added_at": src.added_at,
+                    "updated_at": src.added_at,
+                    "deleted_at": serde_json::Value::Null,
+                }));
+            }
+        }
+
+        for (repo, _) in self.get_source_repositories()? {
+            let updated_at = repo.last_synced_at.max(repo.added_at);
+            if updated_at > since_ms {
+                repos_arr.push(serde_json::json!({
+                    "url": repo.url,
+                    "name": repo.name,
+                    "description": repo.description,
+                    "homepage": repo.homepage,
+                    "version": repo.version,
+                    "added_at": repo.added_at,
+                    "updated_at": updated_at,
+                    "deleted_at": serde_json::Value::Null,
+                }));
+            }
+        }
+
+        for cm in self.get_all_canonical_media()? {
+            if cm.updated_at > since_ms {
+                let ext = ExternalIds {
+                    anilist_id: cm.anilist_id,
+                    mal_id: cm.mal_id,
+                    tmdb_id: cm.tmdb_id,
+                    imdb_id: cm.imdb_id.clone(),
+                    livechart_id: cm.livechart_id,
+                };
+                let ext_json = if ext.is_empty() {
+                    None
+                } else {
+                    serde_json::to_string(&ext).ok()
+                };
+                canonical_arr.push(serde_json::json!({
+                    "canonical_id": cm.canonical_id,
+                    "type": media_type_to_str(cm.media_type),
+                    "title": cm.primary_title,
+                    "poster_url": cm.poster_url,
+                    "year": cm.year,
+                    "external_ids_json": ext_json,
+                    "updated_at": cm.updated_at,
+                    "deleted_at": serde_json::Value::Null,
+                }));
+            }
+        }
+
+        for link in self.get_all_media_source_links()? {
+            if link.linked_at > since_ms {
+                links_arr.push(serde_json::json!({
+                    "source_id": link.source_id,
+                    "media_id": link.media_id,
+                    "canonical_id": link.canonical_id,
+                    "updated_at": link.linked_at,
+                    "deleted_at": serde_json::Value::Null,
+                }));
+            }
+        }
+
+        // Append tombstones since_ms so deletions propagate across devices
+        for (entity_type, entity_key, deleted_at) in self.get_tombstones_since(since_ms)? {
+            match entity_type.as_str() {
+                "watch_progress" => {
+                    watch_progress_arr.push(serde_json::json!({
+                        "key_id": entity_key,
+                        "media_id": "",
+                        "source_id": "",
+                        "type": "MOVIE",
+                        "title": "",
+                        "updated_at": deleted_at,
+                        "deleted_at": deleted_at,
+                    }));
+                }
+                "watchlist" => {
+                    watchlist_arr.push(serde_json::json!({
+                        "key_id": entity_key,
+                        "media_id": "",
+                        "source_id": "",
+                        "type": "MOVIE",
+                        "title": "",
+                        "added_at": deleted_at,
+                        "updated_at": deleted_at,
+                        "deleted_at": deleted_at,
+                    }));
+                }
+                "installed_sources" => {
+                    sources_arr.push(serde_json::json!({
+                        "id": entity_key,
+                        "name": entity_key,
+                        "version": "0.0.0",
+                        "base_url": "",
+                        "driver_type": "JS_PLUGIN",
+                        "enabled": false,
+                        "added_at": deleted_at,
+                        "updated_at": deleted_at,
+                        "deleted_at": deleted_at,
+                    }));
+                }
+                "source_repositories" => {
+                    repos_arr.push(serde_json::json!({
+                        "url": entity_key,
+                        "name": entity_key,
+                        "added_at": deleted_at,
+                        "updated_at": deleted_at,
+                        "deleted_at": deleted_at,
+                    }));
+                }
+                _ => {}
+            }
+        }
+
+        let prefs_updated_at: i64 = {
+            let conn = self.lock()?;
+            conn.query_row(
+                "SELECT value FROM schema_meta WHERE key = 'preferences_updated_at' LIMIT 1",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0)
+        };
+
+        let mut user_prefs_value = serde_json::Value::Null;
+        let mut pushed_count = watch_progress_arr.len()
+            + watchlist_arr.len()
+            + sources_arr.len()
+            + repos_arr.len()
+            + canonical_arr.len()
+            + links_arr.len();
+
+        if prefs_updated_at > since_ms {
+            let prefs = self.get_preferences()?;
+            if let Ok(mut obj) = serde_json::to_value(&prefs) {
+                if let Some(map) = obj.as_object_mut() {
+                    // Exclude device-local hardware/engine settings
+                    map.remove("playerEngine");
+                    map.remove("hardwareDecoding");
+                }
+                user_prefs_value = serde_json::json!({
+                    "prefsJson": obj,
+                    "updatedAt": prefs_updated_at,
+                });
+                pushed_count += 1;
+            }
+        }
+
+        let mut payload = serde_json::json!({
+            "watchProgress": watch_progress_arr,
+            "watchlist": watchlist_arr,
+            "installedSources": sources_arr,
+            "sourceRepositories": repos_arr,
+            "canonicalMedia": canonical_arr,
+            "mediaSourceLinks": links_arr,
+        });
+        if !user_prefs_value.is_null() {
+            if let Some(map) = payload.as_object_mut() {
+                map.insert("userPreferences".to_string(), user_prefs_value);
+            }
+        }
+
+        Ok((payload, pushed_count))
+    }
+
+    pub fn apply_cloud_pull_payload(
+        &self,
+        payload: &serde_json::Value,
+    ) -> Result<usize, StorageError> {
+        let mut applied = 0usize;
+
+        // 1. Installed Sources
+        if let Some(items) = payload
+            .get("installedSources")
+            .and_then(serde_json::Value::as_array)
+        {
+            for item in items {
+                let Some(id) = item.get("id").and_then(serde_json::Value::as_str) else {
+                    continue;
+                };
+                let updated_at = item
+                    .get("updated_at")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(0);
+                if let Some(deleted_at) = item
+                    .get("deleted_at")
+                    .and_then(serde_json::Value::as_i64)
+                {
+                    let should_delete = self
+                        .get_source_by_id(id)?
+                        .map(|local| deleted_at >= local.added_at)
+                        .unwrap_or(true);
+                    if should_delete {
+                        let conn = self.lock()?;
+                        conn.execute("DELETE FROM installed_sources WHERE id = ?1", params![id])?;
+                        record_tombstone_conn(&conn, "installed_sources", id, deleted_at)?;
+                        applied += 1;
+                    }
+                    continue;
+                }
+                let local_ts = self.get_source_by_id(id)?.map(|s| s.added_at);
+                if local_ts.is_none_or(|t| updated_at > t) {
+                    let supported_types: Vec<MediaType> = item
+                        .get("supported_types_json")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|s| serde_json::from_str(s).ok())
+                        .unwrap_or_default();
+                    let languages: Vec<String> = item
+                        .get("languages_json")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|s| serde_json::from_str(s).ok())
+                        .unwrap_or_default();
+                    let src = InstalledSource {
+                        id: id.to_string(),
+                        name: item
+                            .get("name")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or(id)
+                            .to_string(),
+                        version: item
+                            .get("version")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("1.0.0")
+                            .to_string(),
+                        base_url: item
+                            .get("base_url")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        manifest_url: item
+                            .get("manifest_url")
+                            .and_then(serde_json::Value::as_str)
+                            .map(String::from),
+                        driver_type: str_to_driver_type(
+                            item.get("driver_type")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("JS_PLUGIN"),
+                        ),
+                        enabled: item
+                            .get("enabled")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(true),
+                        is_built_in: false,
+                        supported_types,
+                        languages,
+                        raw_config: None,
+                        added_at: item
+                            .get("added_at")
+                            .and_then(serde_json::Value::as_i64)
+                            .unwrap_or(updated_at),
+                        repo_url: item
+                            .get("repo_url")
+                            .and_then(serde_json::Value::as_str)
+                            .map(String::from),
+                        sha256: item
+                            .get("sha256")
+                            .and_then(serde_json::Value::as_str)
+                            .map(String::from),
+                        status: item
+                            .get("status")
+                            .and_then(serde_json::Value::as_str)
+                            .map(String::from),
+                        playback_mode: item
+                            .get("playback_mode")
+                            .and_then(serde_json::Value::as_str)
+                            .map(String::from),
+                    };
+                    self.upsert_source(&src)?;
+                    applied += 1;
+                }
+            }
+        }
+
+        // 2. Source Repositories
+        if let Some(items) = payload
+            .get("sourceRepositories")
+            .and_then(serde_json::Value::as_array)
+        {
+            for item in items {
+                let Some(url) = item.get("url").and_then(serde_json::Value::as_str) else {
+                    continue;
+                };
+                let updated_at = item
+                    .get("updated_at")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(0);
+                if let Some(deleted_at) = item
+                    .get("deleted_at")
+                    .and_then(serde_json::Value::as_i64)
+                {
+                    let should_delete = self
+                        .get_source_repository_by_url(url)?
+                        .map(|(local, _)| deleted_at >= local.last_synced_at.max(local.added_at))
+                        .unwrap_or(true);
+                    if should_delete {
+                        let conn = self.lock()?;
+                        conn.execute(
+                            "DELETE FROM source_repositories WHERE url = ?1",
+                            params![url],
+                        )?;
+                        record_tombstone_conn(&conn, "source_repositories", url, deleted_at)?;
+                        applied += 1;
+                    }
+                    continue;
+                }
+                let existing = self.get_source_repository_by_url(url)?;
+                let local_ts = existing
+                    .as_ref()
+                    .map(|(r, _)| r.last_synced_at.max(r.added_at));
+                if local_ts.is_none_or(|t| updated_at > t) {
+                    let cached_index = existing.and_then(|(_, c)| c);
+                    let repo = SourceRepository {
+                        url: url.to_string(),
+                        name: item
+                            .get("name")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or(url)
+                            .to_string(),
+                        description: item
+                            .get("description")
+                            .and_then(serde_json::Value::as_str)
+                            .map(String::from),
+                        homepage: item
+                            .get("homepage")
+                            .and_then(serde_json::Value::as_str)
+                            .map(String::from),
+                        version: item
+                            .get("version")
+                            .and_then(serde_json::Value::as_str)
+                            .map(String::from),
+                        added_at: item
+                            .get("added_at")
+                            .and_then(serde_json::Value::as_i64)
+                            .unwrap_or(updated_at),
+                        last_synced_at: updated_at,
+                        last_error: None,
+                    };
+                    self.upsert_source_repository(&repo, cached_index.as_deref())?;
+                    applied += 1;
+                }
+            }
+        }
+
+        // 3. Canonical Media & Media Source Links
+        {
+            let conn = self.lock()?;
+            if let Some(items) = payload
+                .get("canonicalMedia")
+                .and_then(serde_json::Value::as_array)
+            {
+                for item in items {
+                    let Some(cid) = item
+                        .get("canonical_id")
+                        .and_then(serde_json::Value::as_str)
+                    else {
+                        continue;
+                    };
+                    let updated_at = item
+                        .get("updated_at")
+                        .and_then(serde_json::Value::as_i64)
+                        .unwrap_or(0);
+                    if item
+                        .get("deleted_at")
+                        .and_then(serde_json::Value::as_i64)
+                        .is_some()
+                    {
+                        conn.execute(
+                            "DELETE FROM canonical_media WHERE canonical_id = ?1",
+                            params![cid],
+                        )?;
+                        applied += 1;
+                        continue;
+                    }
+                    let existing = get_canonical_media_by_id_conn(&conn, cid)?;
+                    if existing.as_ref().is_none_or(|l| updated_at > l.updated_at) {
+                        let ext: ExternalIds = item
+                            .get("external_ids_json")
+                            .and_then(serde_json::Value::as_str)
+                            .and_then(|s| serde_json::from_str(s).ok())
+                            .unwrap_or_default();
+                        let cm = CanonicalMedia {
+                            canonical_id: cid.to_string(),
+                            media_type: str_to_media_type(
+                                item.get("type")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("MOVIE"),
+                            ),
+                            primary_title: item
+                                .get("title")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                            alt_titles: existing
+                                .as_ref()
+                                .map(|l| l.alt_titles.clone())
+                                .unwrap_or_default(),
+                            anilist_id: ext.anilist_id,
+                            mal_id: ext.mal_id,
+                            tmdb_id: ext.tmdb_id,
+                            imdb_id: ext.imdb_id,
+                            livechart_id: ext.livechart_id,
+                            poster_url: item
+                                .get("poster_url")
+                                .and_then(serde_json::Value::as_str)
+                                .map(String::from),
+                            year: item
+                                .get("year")
+                                .and_then(serde_json::Value::as_i64)
+                                .map(|v| v as i32),
+                            preferred_source_id: existing
+                                .as_ref()
+                                .and_then(|l| l.preferred_source_id.clone()),
+                            preferred_media_id: existing
+                                .as_ref()
+                                .and_then(|l| l.preferred_media_id.clone()),
+                            updated_at,
+                        };
+                        upsert_canonical_media_conn(&conn, &cm)?;
+                        applied += 1;
+                    }
+                }
+            }
+
+            if let Some(items) = payload
+                .get("mediaSourceLinks")
+                .and_then(serde_json::Value::as_array)
+            {
+                for item in items {
+                    let (Some(source_id), Some(media_id), Some(cid)) = (
+                        item.get("source_id").and_then(serde_json::Value::as_str),
+                        item.get("media_id").and_then(serde_json::Value::as_str),
+                        item.get("canonical_id").and_then(serde_json::Value::as_str),
+                    ) else {
+                        continue;
+                    };
+                    let updated_at = item
+                        .get("updated_at")
+                        .and_then(serde_json::Value::as_i64)
+                        .unwrap_or(0);
+                    if item
+                        .get("deleted_at")
+                        .and_then(serde_json::Value::as_i64)
+                        .is_some()
+                    {
+                        conn.execute(
+                            "DELETE FROM media_source_links WHERE source_id = ?1 AND media_id = ?2",
+                            params![source_id, media_id],
+                        )?;
+                        applied += 1;
+                        continue;
+                    }
+                    let existing_ts: Option<i64> = conn
+                        .query_row(
+                            "SELECT linked_at FROM media_source_links WHERE source_id = ?1 AND media_id = ?2 LIMIT 1",
+                            params![source_id, media_id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if existing_ts.is_none_or(|t| updated_at > t) {
+                        let link = MediaSourceLink {
+                            source_id: source_id.to_string(),
+                            media_id: media_id.to_string(),
+                            canonical_id: cid.to_string(),
+                            media_type: MediaType::MOVIE,
+                            source_title: String::new(),
+                            match_kind: "cloud_sync".to_string(),
+                            episode_offset: 0,
+                            linked_at: updated_at,
+                        };
+                        upsert_media_source_link_conn(&conn, &link)?;
+                        applied += 1;
+                    }
+                }
+            }
+        }
+
+        // 4. Watch Progress (LWW + tombstones, tie-break prefers is_completed = true)
+        if let Some(items) = payload
+            .get("watchProgress")
+            .and_then(serde_json::Value::as_array)
+        {
+            for item in items {
+                let Some(key_id) = item.get("key_id").and_then(serde_json::Value::as_str) else {
+                    continue;
+                };
+                let updated_at = item
+                    .get("updated_at")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(0);
+                if let Some(deleted_at) = item
+                    .get("deleted_at")
+                    .and_then(serde_json::Value::as_i64)
+                {
+                    let should_delete = self
+                        .get_watch_progress_by_key(key_id)?
+                        .map(|local| deleted_at >= local.updated_at)
+                        .unwrap_or(true);
+                    if should_delete {
+                        let conn = self.lock()?;
+                        conn.execute(
+                            "DELETE FROM watch_progress WHERE key_id = ?1",
+                            params![key_id],
+                        )?;
+                        record_tombstone_conn(&conn, "watch_progress", key_id, deleted_at)?;
+                        applied += 1;
+                    }
+                    continue;
+                }
+                let is_completed = item
+                    .get("is_completed")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let existing = self.get_watch_progress_by_key(key_id)?;
+                let should_upsert = match existing {
+                    None => true,
+                    Some(ref local) => {
+                        updated_at > local.updated_at
+                            || (updated_at == local.updated_at
+                                && is_completed
+                                && !local.is_completed)
+                    }
+                };
+                if should_upsert {
+                    let wp = WatchProgress {
+                        media_id: item
+                            .get("media_id")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        source_id: item
+                            .get("source_id")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        r#type: str_to_media_type(
+                            item.get("type")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("MOVIE"),
+                        ),
+                        title: item
+                            .get("title")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        poster_url: item
+                            .get("poster_url")
+                            .and_then(serde_json::Value::as_str)
+                            .map(String::from),
+                        season_number: item
+                            .get("season_number")
+                            .and_then(serde_json::Value::as_i64)
+                            .map(|v| v as i32),
+                        episode_number: item
+                            .get("episode_number")
+                            .and_then(serde_json::Value::as_i64)
+                            .map(|v| v as i32),
+                        position_ms: item
+                            .get("position_ms")
+                            .and_then(serde_json::Value::as_i64)
+                            .unwrap_or(0),
+                        duration_ms: item
+                            .get("duration_ms")
+                            .and_then(serde_json::Value::as_i64)
+                            .unwrap_or(0),
+                        updated_at,
+                        is_completed,
+                        canonical_id: item
+                            .get("canonical_id")
+                            .and_then(serde_json::Value::as_str)
+                            .map(String::from),
+                    };
+                    self.upsert_watch_progress(&wp)?;
+                    applied += 1;
+                }
+            }
+        }
+
+        // 5. Watchlist (LWW + tombstones)
+        if let Some(items) = payload
+            .get("watchlist")
+            .and_then(serde_json::Value::as_array)
+        {
+            for item in items {
+                let Some(key_id) = item.get("key_id").and_then(serde_json::Value::as_str) else {
+                    continue;
+                };
+                let updated_at = item
+                    .get("updated_at")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(0);
+                let (source_id, media_id) = match (
+                    item.get("source_id").and_then(serde_json::Value::as_str),
+                    item.get("media_id").and_then(serde_json::Value::as_str),
+                ) {
+                    (Some(s), Some(m)) if !s.is_empty() && !m.is_empty() => (s, m),
+                    _ => match key_id.split_once(':') {
+                        Some((s, m)) => (s, m),
+                        None => continue,
+                    },
+                };
+                if let Some(deleted_at) = item
+                    .get("deleted_at")
+                    .and_then(serde_json::Value::as_i64)
+                {
+                    let should_delete = self
+                        .get_watchlist_item(source_id, media_id)?
+                        .map(|local| deleted_at >= local.last_checked_at.max(local.added_at))
+                        .unwrap_or(true);
+                    if should_delete {
+                        let conn = self.lock()?;
+                        conn.execute("DELETE FROM watchlist WHERE key_id = ?1", params![key_id])?;
+                        record_tombstone_conn(&conn, "watchlist", key_id, deleted_at)?;
+                        applied += 1;
+                    }
+                    continue;
+                }
+                let existing = self.get_watchlist_item(source_id, media_id)?;
+                let local_ts = existing
+                    .as_ref()
+                    .map(|l| l.last_checked_at.max(l.added_at));
+                if local_ts.is_none_or(|t| updated_at > t) {
+                    let external_ids = item
+                        .get("external_ids_json")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|s| serde_json::from_str::<ExternalIds>(s).ok());
+                    let wl = WatchlistItem {
+                        media_id: media_id.to_string(),
+                        source_id: source_id.to_string(),
+                        r#type: str_to_media_type(
+                            item.get("type")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("MOVIE"),
+                        ),
+                        title: item
+                            .get("title")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        poster_url: item
+                            .get("poster_url")
+                            .and_then(serde_json::Value::as_str)
+                            .map(String::from),
+                        year: item
+                            .get("year")
+                            .and_then(serde_json::Value::as_i64)
+                            .map(|v| v as i32),
+                        rating: item.get("rating").and_then(serde_json::Value::as_f64),
+                        added_at: item
+                            .get("added_at")
+                            .and_then(serde_json::Value::as_i64)
+                            .unwrap_or(updated_at),
+                        last_watched_season: existing.as_ref().and_then(|e| e.last_watched_season),
+                        last_watched_episode: existing
+                            .as_ref()
+                            .and_then(|e| e.last_watched_episode),
+                        known_episode_count: existing
+                            .as_ref()
+                            .map(|e| e.known_episode_count)
+                            .unwrap_or(0),
+                        latest_available_season: existing
+                            .as_ref()
+                            .and_then(|e| e.latest_available_season),
+                        latest_available_episode: existing
+                            .as_ref()
+                            .and_then(|e| e.latest_available_episode),
+                        latest_episode_count: existing
+                            .as_ref()
+                            .map(|e| e.latest_episode_count)
+                            .unwrap_or(0),
+                        has_new_episode: existing
+                            .as_ref()
+                            .map(|e| e.has_new_episode)
+                            .unwrap_or(false),
+                        unwatched_ahead_count: existing
+                            .as_ref()
+                            .map(|e| e.unwatched_ahead_count)
+                            .unwrap_or(0),
+                        last_checked_at: item
+                            .get("last_checked_at")
+                            .and_then(serde_json::Value::as_i64)
+                            .unwrap_or(updated_at),
+                        canonical_id: item
+                            .get("canonical_id")
+                            .and_then(serde_json::Value::as_str)
+                            .map(String::from),
+                        external_ids,
+                        next_airing_at: existing.as_ref().and_then(|e| e.next_airing_at),
+                        next_airing_episode: existing.as_ref().and_then(|e| e.next_airing_episode),
+                    };
+                    self.upsert_watchlist_item(&wl)?;
+                    applied += 1;
+                }
+            }
+        }
+
+        // 6. Syncable User Preferences (preserve device-local playerEngine & hardwareDecoding)
+        if let Some(pref_obj) = payload
+            .get("userPreferences")
+            .and_then(serde_json::Value::as_object)
+        {
+            let remote_ts = pref_obj
+                .get("updatedAt")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0);
+            let local_ts: i64 = {
+                let conn = self.lock()?;
+                conn.query_row(
+                    "SELECT value FROM schema_meta WHERE key = 'preferences_updated_at' LIMIT 1",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(0)
+            };
+            if remote_ts > local_ts {
+                if let Some(prefs_json) = pref_obj.get("prefsJson") {
+                    let local_prefs = self.get_preferences()?;
+                    if let Ok(mut merged_val) = serde_json::to_value(&local_prefs) {
+                        if let (Some(target), Some(incoming)) =
+                            (merged_val.as_object_mut(), prefs_json.as_object())
+                        {
+                            for (k, v) in incoming {
+                                if k != "playerEngine" && k != "hardwareDecoding" {
+                                    target.insert(k.clone(), v.clone());
+                                }
+                            }
+                        }
+                        if let Ok(merged_prefs) =
+                            serde_json::from_value::<AppPreferences>(merged_val)
+                        {
+                            let conn = self.lock()?;
+                            let raw = serde_json::to_string(&merged_prefs)?;
+                            conn.execute(
+                                "INSERT OR REPLACE INTO preferences (id, json) VALUES (1, ?1)",
+                                params![raw],
+                            )?;
+                            conn.execute(
+                                "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('preferences_updated_at', ?1)",
+                                params![remote_ts.to_string()],
+                            )?;
+                            applied += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Idempotent cleanup pass in case pull introduced canonical duplicates
+        {
+            let conn = self.lock()?;
+            deduplicate_watchlist_by_canonical_id_conn(&conn)?;
+        }
+
+        Ok(applied)
+    }
+}
+
+fn record_tombstone_conn(
+    conn: &Connection,
+    entity_type: &str,
+    entity_key: &str,
+    deleted_at: i64,
+) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT OR REPLACE INTO sync_tombstones (entity_type, entity_key, deleted_at)
+         VALUES (?1, ?2, ?3)",
+        params![entity_type, entity_key, deleted_at],
+    )?;
+    Ok(())
+}
+
+fn clear_tombstone_conn(
+    conn: &Connection,
+    entity_type: &str,
+    entity_key: &str,
+) -> Result<(), StorageError> {
+    conn.execute(
+        "DELETE FROM sync_tombstones WHERE entity_type = ?1 AND entity_key = ?2",
+        params![entity_type, entity_key],
+    )?;
+    Ok(())
 }
 
 fn now_ms() -> i64 {

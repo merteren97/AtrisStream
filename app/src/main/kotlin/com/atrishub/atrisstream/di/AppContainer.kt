@@ -12,6 +12,7 @@ import com.atrishub.atrisstream.core.database.repository.AtrisRepository
 import com.atrishub.atrisstream.core.network.AtrisNetworkClient
 import com.atrishub.atrisstream.core.sourceengine.SourceManager
 import com.atrishub.atrisstream.server.LanPasteServer
+import com.atrishub.atrisstream.sync.CloudSyncManager
 import com.atrishub.atrisstream.tvhome.TvHomeSyncManager
 import com.atrishub.atrisstream.update.AppUpdateManager
 import kotlinx.coroutines.CoroutineScope
@@ -116,6 +117,15 @@ class AppContainer(context: Context) {
 
     val isLanPasteServerInitialized: Boolean
         get() = lanPasteServerLazy.isInitialized()
+
+    val cloudSyncManager: CloudSyncManager by lazy {
+        CloudSyncManager(
+            context = appContext,
+            okHttpClient = networkClient.baseClient,
+            repository = repository,
+            appScope = appScope
+        )
+    }
 
     val tvHomeSyncManager: TvHomeSyncManager by lazy {
         TvHomeSyncManager(
