@@ -9,6 +9,7 @@ import {
   formatNewEpisodeBadge,
   formatWatchedSubtitle,
 } from "../lib/episodeFormat";
+import { scheduleCloudSync } from "../lib/cloudAutoSync";
 import { api } from "../lib/tauri";
 import { useAppStore } from "../store/appStore";
 import type { MediaType, WatchProgress } from "../types/models";
@@ -117,6 +118,7 @@ export function HomePage() {
       queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
       queryClient.invalidateQueries({ queryKey: ["allProgress"] });
       queryClient.invalidateQueries({ queryKey: ["latestProgress"] });
+      scheduleCloudSync("cw-remove", 1500);
     },
   });
 

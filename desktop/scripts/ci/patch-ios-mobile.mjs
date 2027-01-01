@@ -143,6 +143,27 @@ function patchInfoPlist(plistPath, versionName, versionCode) {
     changed = true;
   }
 
+  // Enable background audio mode for continuous playback across brief app switches and Picture-in-Picture.
+  const bgModesRe = /(<key>UIBackgroundModes<\/key>\s*<array>)([\s\S]*?)(<\/array>)/;
+  const bgModesMatch = xml.match(bgModesRe);
+  if (bgModesMatch) {
+    let arrayBody = bgModesMatch[2];
+    if (!arrayBody.includes("<string>audio</string>")) {
+      const trimmedEnd = arrayBody.replace(/\s*$/, "");
+      arrayBody = `${trimmedEnd}\n\t\t<string>audio</string>\n\t`;
+      xml = xml.replace(bgModesRe, `$1${arrayBody}$3`);
+      changed = true;
+    }
+  } else {
+    const bgModesBlock =
+      `\t<key>UIBackgroundModes</key>\n` +
+      `\t<array>\n` +
+      `\t\t<string>audio</string>\n` +
+      `\t</array>\n`;
+    xml = xml.replace("</dict>", `${bgModesBlock}</dict>`);
+    changed = true;
+  }
+
   if (versionName) {
     const updated = setPlistString(xml, "CFBundleShortVersionString", versionName);
     if (updated !== xml) {
@@ -237,22 +258,34 @@ const ORIENTATION_BRIDGE_MM = `#import <AVFoundation/AVFoundation.h>
 #include <stdint.h>
 #include <math.h>
 
-static void atris_configure_audio_session(void) {
+static BOOL gAtrisInPlayer = NO;
+
+static void atris_configure_audio_session_ex(BOOL activate) {
     AVAudioSession *session = [AVAudioSession sharedInstance];
-    if ([session.category isEqualToString:AVAudioSessionCategoryPlayback] &&
-        [session.mode isEqualToString:AVAudioSessionModeMoviePlayback]) {
-        return;
+    if (![session.category isEqualToString:AVAudioSessionCategoryPlayback] ||
+        ![session.mode isEqualToString:AVAudioSessionModeMoviePlayback]) {
+        NSError *categoryError = nil;
+        // Configure playback/movie policy without forcing active immediately on launch
+        // so other apps' audio is not interrupted until playback actually starts.
+        BOOL ok = [session setCategory:AVAudioSessionCategoryPlayback
+                                  mode:AVAudioSessionModeMoviePlayback
+                               options:0
+                                 error:&categoryError];
+        if (!ok || categoryError != nil) {
+            NSLog(@"[AtrisAudioSession] setCategory failed: %@", categoryError.localizedDescription);
+        }
     }
-    NSError *categoryError = nil;
-    // Configure playback/movie policy without forcing active immediately on launch
-    // so other apps' audio is not interrupted until playback actually starts.
-    BOOL ok = [session setCategory:AVAudioSessionCategoryPlayback
-                              mode:AVAudioSessionModeMoviePlayback
-                           options:0
-                             error:&categoryError];
-    if (!ok || categoryError != nil) {
-        NSLog(@"[AtrisAudioSession] setCategory failed: %@", categoryError.localizedDescription);
+    if (activate) {
+        NSError *activeError = nil;
+        BOOL ok = [session setActive:YES error:&activeError];
+        if (!ok || activeError != nil) {
+            NSLog(@"[AtrisAudioSession] setActive failed: %@", activeError.localizedDescription);
+        }
     }
+}
+
+static void atris_configure_audio_session(void) {
+    atris_configure_audio_session_ex(gAtrisInPlayer);
 }
 
 // Report only the system's coarse thermal state to the local player, without polling.
@@ -283,6 +316,7 @@ static NSString *atris_thermal_script(void) {
                      configuration:(WKWebViewConfiguration *)configuration {
     if (configuration != nil) {
         configuration.allowsInlineMediaPlayback = YES;
+        configuration.allowsPictureInPictureMediaPlayback = YES;
         configuration.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     }
     WKUserScript *thermal = [[WKUserScript alloc] initWithSource:atris_thermal_script()
@@ -322,7 +356,6 @@ static void atris_swizzle_wkwebview_autoplay(void) {
 
 static UIInterfaceOrientationMask gAtrisOrientationMask = UIInterfaceOrientationMaskPortrait;
 static BOOL gAtrisStatusBarHidden = NO;
-static BOOL gAtrisInPlayer = NO;
 
 static UIViewController *atris_find_root_view_controller(void) {
     UIApplication *app = UIApplication.sharedApplication;
@@ -684,6 +717,7 @@ extern "C" void atris_set_orientation_mode(int32_t mode) {
 
         if (mode == 2) {
             gAtrisInPlayer = YES;
+            atris_configure_audio_session_ex(YES);
             gAtrisOrientationMask = UIInterfaceOrientationMaskLandscape;
             gAtrisStatusBarHidden = YES;
             atris_refresh_system_chrome(rootVC);
@@ -713,6 +747,7 @@ extern "C" void atris_set_orientation_mode(int32_t mode) {
             });
         } else if (mode == 1) {
             gAtrisInPlayer = YES;
+            atris_configure_audio_session_ex(YES);
             gAtrisOrientationMask = UIInterfaceOrientationMaskAllButUpsideDown;
             gAtrisStatusBarHidden = NO;
             if (@available(iOS 16.0, *)) {

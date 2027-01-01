@@ -15,6 +15,7 @@ import com.atrishub.atrisstream.core.model.SubtitleTrack
 import com.atrishub.atrisstream.core.model.WatchProgress
 import com.atrishub.atrisstream.core.model.WatchProgressPolicy
 import com.atrishub.atrisstream.core.sourceengine.SourceManager
+import com.atrishub.atrisstream.sync.CloudSyncManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,8 +50,14 @@ class PlayerViewModel(
     private val sourceManager: SourceManager,
     private val repository: AtrisRepository,
     private val preferencesRepository: UserPreferencesRepository,
-    private val appScope: CoroutineScope
+    private val appScope: CoroutineScope,
+    private val cloudSyncManager: CloudSyncManager? = null
 ) : ViewModel() {
+
+    private var hasUnsyncedProgress: Boolean = false
+
+    private fun resolveCloudSync(): CloudSyncManager? =
+        cloudSyncManager ?: CloudSyncManager.getActiveInstance()
 
     private val _uiState = MutableStateFlow(PlayerUiState(launchArgs = initialArgs))
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
@@ -165,6 +172,7 @@ class PlayerViewModel(
         if (!completed && positionMs < WatchProgressPolicy.MIN_RESUME_POSITION_MS) return
 
         val savedPositionMs = if (isEnded) durationMs else positionMs
+        hasUnsyncedProgress = true
         appScope.launch {
             repository.upsertWatchProgress(
                 WatchProgress(
@@ -181,7 +189,19 @@ class PlayerViewModel(
                     updatedAt = System.currentTimeMillis()
                 )
             )
+            if (isEnded || completed) {
+                hasUnsyncedProgress = false
+                resolveCloudSync()?.scheduleAutoSync("player_completed")
+            }
         }
+    }
+
+    override fun onCleared() {
+        if (hasUnsyncedProgress) {
+            hasUnsyncedProgress = false
+            resolveCloudSync()?.scheduleAutoSync("player_exit", delayMs = 1_500L)
+        }
+        super.onCleared()
     }
 
     fun playNextEpisode() {
@@ -191,6 +211,7 @@ class PlayerViewModel(
             ?: seasonEpisodes.firstOrNull { it.isReleased && it.episodeNumber > currentEpNum }
             ?: return
 
+        hasUnsyncedProgress = false
         appScope.launch {
             repository.markWatchProgressCompleted(
                 sourceId = current.sourceId,
@@ -198,6 +219,7 @@ class PlayerViewModel(
                 seasonNumber = current.seasonNumber,
                 episodeNumber = current.episodeNumber
             )
+            resolveCloudSync()?.scheduleAutoSync("player_next_episode")
         }
 
         val baseTitle = current.title.substringBefore(" • S")
@@ -304,10 +326,11 @@ class PlayerViewModel(
         private val sourceManager: SourceManager,
         private val repository: AtrisRepository,
         private val preferencesRepository: UserPreferencesRepository,
-        private val appScope: CoroutineScope
+        private val appScope: CoroutineScope,
+        private val cloudSyncManager: CloudSyncManager? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            PlayerViewModel(initialArgs, sourceManager, repository, preferencesRepository, appScope) as T
+            PlayerViewModel(initialArgs, sourceManager, repository, preferencesRepository, appScope, cloudSyncManager) as T
     }
 }

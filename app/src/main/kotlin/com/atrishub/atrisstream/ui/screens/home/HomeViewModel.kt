@@ -12,6 +12,7 @@ import com.atrishub.atrisstream.core.model.WatchProgress
 import com.atrishub.atrisstream.core.model.WatchlistItem
 import com.atrishub.atrisstream.core.model.WatchlistTrackingPolicy
 import com.atrishub.atrisstream.core.sourceengine.SourceManager
+import com.atrishub.atrisstream.sync.CloudSyncManager
 import com.atrishub.atrisstream.ui.navigation.CategoryOrderPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -39,7 +40,8 @@ data class HomeUiState(
 class HomeViewModel(
     private val sourceManager: SourceManager,
     private val repository: AtrisRepository,
-    private val preferencesRepository: UserPreferencesRepository
+    private val preferencesRepository: UserPreferencesRepository,
+    private val cloudSyncManager: CloudSyncManager? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(HomeUiState())
@@ -132,6 +134,7 @@ class HomeViewModel(
                 sourceId = progress.sourceId,
                 mediaId = progress.mediaId
             )
+            (cloudSyncManager ?: CloudSyncManager.getActiveInstance())?.scheduleAutoSync("continue_watching_remove")
         }
     }
 
@@ -143,6 +146,7 @@ class HomeViewModel(
                 seasonNumber = progress.seasonNumber,
                 episodeNumber = progress.episodeNumber
             )
+            (cloudSyncManager ?: CloudSyncManager.getActiveInstance())?.scheduleAutoSync("continue_watching_complete")
         }
     }
 
@@ -189,10 +193,11 @@ class HomeViewModel(
     class Factory(
         private val sourceManager: SourceManager,
         private val repository: AtrisRepository,
-        private val preferencesRepository: UserPreferencesRepository
+        private val preferencesRepository: UserPreferencesRepository,
+        private val cloudSyncManager: CloudSyncManager? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            HomeViewModel(sourceManager, repository, preferencesRepository) as T
+            HomeViewModel(sourceManager, repository, preferencesRepository, cloudSyncManager) as T
     }
 }

@@ -47,6 +47,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.lang.ref.WeakReference
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
@@ -64,7 +65,9 @@ data class CloudSyncState(
     val deviceLoginExpiresAt: Long = 0L,
     val remainingSeconds: Int = 0,
     val statusMessage: String? = null,
-    val error: String? = null
+    val error: String? = null,
+    val cloudSyncEnabled: Boolean = false,
+    val lanSyncEnabled: Boolean = true
 )
 
 data class CloudSyncResult(
@@ -95,18 +98,111 @@ class CloudSyncManager(
     private val syncMutex = Mutex()
     private val random = SecureRandom()
     private var pollingJob: Job? = null
+    private var autoSyncJob: Job? = null
+    @Volatile
+    private var lastForegroundSyncMs: Long = 0L
+    @Volatile
+    private var onLanSyncShouldStop: (() -> Unit)? = null
 
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<CloudSyncState> = _state.asStateFlow()
 
+    init {
+        activeInstanceRef = WeakReference(this)
+    }
+
+    fun setLanStopCallback(callback: () -> Unit) {
+        onLanSyncShouldStop = callback
+    }
+
     private fun loadInitialState(): CloudSyncState {
         val accessToken = prefs.getString(KEY_ACCESS_TOKEN, null)
+        val isSignedIn = !accessToken.isNullOrBlank()
+        val cloudEnabled = if (prefs.contains(KEY_CLOUD_SYNC_ENABLED)) {
+            prefs.getBoolean(KEY_CLOUD_SYNC_ENABLED, isSignedIn)
+        } else {
+            isSignedIn
+        }
+        val lanEnabled = if (prefs.contains(KEY_LAN_SYNC_ENABLED)) {
+            prefs.getBoolean(KEY_LAN_SYNC_ENABLED, !isSignedIn)
+        } else {
+            !isSignedIn
+        }
         return CloudSyncState(
-            isSignedIn = !accessToken.isNullOrBlank(),
+            isSignedIn = isSignedIn,
             email = prefs.getString(KEY_EMAIL, null),
             userId = prefs.getString(KEY_USER_ID, null),
-            lastSyncedAt = prefs.getLong(KEY_LAST_SYNCED_AT, 0L)
+            lastSyncedAt = prefs.getLong(KEY_LAST_SYNCED_AT, 0L),
+            cloudSyncEnabled = cloudEnabled,
+            lanSyncEnabled = lanEnabled
         )
+    }
+
+    fun setCloudSyncEnabled(enabled: Boolean) {
+        if (enabled) {
+            prefs.edit()
+                .putBoolean(KEY_CLOUD_SYNC_ENABLED, true)
+                .putBoolean(KEY_LAN_SYNC_ENABLED, false)
+                .apply()
+            _state.value = _state.value.copy(
+                cloudSyncEnabled = true,
+                lanSyncEnabled = false,
+                error = null
+            )
+            onLanSyncShouldStop?.invoke()
+            if (_state.value.isSignedIn) {
+                scheduleAutoSync("cloud_enabled", delayMs = 500L)
+            }
+        } else {
+            cancelDeviceLogin()
+            autoSyncJob?.cancel()
+            autoSyncJob = null
+            prefs.edit()
+                .putBoolean(KEY_CLOUD_SYNC_ENABLED, false)
+                .putBoolean(KEY_LAN_SYNC_ENABLED, true)
+                .apply()
+            _state.value = _state.value.copy(
+                cloudSyncEnabled = false,
+                lanSyncEnabled = true,
+                error = null
+            )
+        }
+    }
+
+    fun setLanSyncEnabled(enabled: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_LAN_SYNC_ENABLED, enabled)
+            .apply()
+        _state.value = _state.value.copy(lanSyncEnabled = enabled)
+        if (!enabled) {
+            onLanSyncShouldStop?.invoke()
+        }
+    }
+
+    fun scheduleAutoSync(reason: String, delayMs: Long = 2_000L) {
+        val snapshot = _state.value
+        if (!snapshot.isSignedIn || !snapshot.cloudSyncEnabled) return
+        autoSyncJob?.cancel()
+        autoSyncJob = appScope.launch(Dispatchers.IO) {
+            delay(delayMs.coerceAtLeast(0L))
+            val current = _state.value
+            if (!current.isSignedIn || !current.cloudSyncEnabled) return@launch
+            syncNow()
+        }
+    }
+
+    fun syncOnForegroundIfStale(minIntervalMs: Long = 20_000L) {
+        val snapshot = _state.value
+        if (!snapshot.isSignedIn || !snapshot.cloudSyncEnabled) return
+        val now = System.currentTimeMillis()
+        val last = maxOf(snapshot.lastSyncedAt, lastForegroundSyncMs)
+        if (last > 0L && now - last < minIntervalMs) return
+        lastForegroundSyncMs = now
+        appScope.launch(Dispatchers.IO) {
+            val current = _state.value
+            if (!current.isSignedIn || !current.cloudSyncEnabled) return@launch
+            syncNow()
+        }
     }
 
     private fun saveSession(
@@ -115,30 +211,54 @@ class CloudSyncManager(
         accessToken: String,
         refreshToken: String,
         expiresAtMs: Long,
-        lastSyncedAt: Long = prefs.getLong(KEY_LAST_SYNCED_AT, 0L)
+        lastSyncedAt: Long = prefs.getLong(KEY_LAST_SYNCED_AT, 0L),
+        activateCloudMode: Boolean = false
     ) {
-        prefs.edit()
+        val editor = prefs.edit()
             .putString(KEY_EMAIL, email)
             .putString(KEY_USER_ID, userId)
             .putString(KEY_ACCESS_TOKEN, accessToken)
             .putString(KEY_REFRESH_TOKEN, refreshToken)
             .putLong(KEY_EXPIRES_AT, expiresAtMs)
             .putLong(KEY_LAST_SYNCED_AT, lastSyncedAt)
-            .apply()
+
+        val nextCloudEnabled = if (activateCloudMode) true else _state.value.cloudSyncEnabled
+        val nextLanEnabled = if (activateCloudMode) false else _state.value.lanSyncEnabled
+        if (activateCloudMode) {
+            editor
+                .putBoolean(KEY_CLOUD_SYNC_ENABLED, true)
+                .putBoolean(KEY_LAN_SYNC_ENABLED, false)
+        }
+        editor.apply()
 
         _state.value = _state.value.copy(
             isSignedIn = true,
             email = email,
             userId = userId,
             lastSyncedAt = lastSyncedAt,
+            cloudSyncEnabled = nextCloudEnabled,
+            lanSyncEnabled = nextLanEnabled,
             error = null
         )
+
+        if (activateCloudMode) {
+            onLanSyncShouldStop?.invoke()
+        }
     }
 
     fun signOut() {
         cancelDeviceLogin()
-        prefs.edit().clear().apply()
-        _state.value = CloudSyncState()
+        autoSyncJob?.cancel()
+        autoSyncJob = null
+        prefs.edit()
+            .clear()
+            .putBoolean(KEY_CLOUD_SYNC_ENABLED, false)
+            .putBoolean(KEY_LAN_SYNC_ENABLED, true)
+            .apply()
+        _state.value = CloudSyncState(
+            cloudSyncEnabled = false,
+            lanSyncEnabled = true
+        )
     }
 
     fun cancelDeviceLogin() {
@@ -239,7 +359,7 @@ class CloudSyncManager(
                         when (status) {
                             "approved" -> {
                                 val sessionObj = pollResult.second["session"] as? JsonObject
-                                if (sessionObj != null && applySessionJson(sessionObj, fallbackEmail = "")) {
+                                if (sessionObj != null && applySessionJson(sessionObj, fallbackEmail = "", activateCloudMode = true)) {
                                     _state.value = _state.value.copy(
                                         isDeviceLoginPending = false,
                                         deviceLoginCode = null,
@@ -296,7 +416,7 @@ class CloudSyncManager(
                 _state.value = _state.value.copy(error = err.message ?: "Sign in failed")
                 return@withContext Result.failure(err)
             }
-            if (resp.first !in 200..299 || !applySessionJson(resp.second, fallbackEmail = cleanEmail)) {
+            if (resp.first !in 200..299 || !applySessionJson(resp.second, fallbackEmail = cleanEmail, activateCloudMode = true)) {
                 val msg = "Invalid email or password"
                 _state.value = _state.value.copy(error = msg)
                 return@withContext Result.failure(IllegalStateException(msg))
@@ -533,7 +653,11 @@ class CloudSyncManager(
         }
     }
 
-    private fun applySessionJson(obj: JsonObject, fallbackEmail: String): Boolean {
+    private fun applySessionJson(
+        obj: JsonObject,
+        fallbackEmail: String,
+        activateCloudMode: Boolean = false
+    ): Boolean {
         val accessToken = obj["access_token"]?.jsonPrimitive?.contentOrNull
             ?: obj["accessToken"]?.jsonPrimitive?.contentOrNull
             ?: return false
@@ -559,7 +683,8 @@ class CloudSyncManager(
             userId = userId,
             accessToken = accessToken,
             refreshToken = refreshToken,
-            expiresAtMs = expiresAtMs
+            expiresAtMs = expiresAtMs,
+            activateCloudMode = activateCloudMode
         )
         return true
     }
@@ -786,6 +911,13 @@ class CloudSyncManager(
         private const val KEY_REFRESH_TOKEN = "refresh_token"
         private const val KEY_EXPIRES_AT = "expires_at"
         private const val KEY_LAST_SYNCED_AT = "last_synced_at"
+        private const val KEY_CLOUD_SYNC_ENABLED = "cloud_sync_enabled"
+        private const val KEY_LAN_SYNC_ENABLED = "lan_sync_enabled"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        @Volatile
+        private var activeInstanceRef: WeakReference<CloudSyncManager>? = null
+
+        fun getActiveInstance(): CloudSyncManager? = activeInstanceRef?.get()
     }
 }

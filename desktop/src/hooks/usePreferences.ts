@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { scheduleCloudSync } from "../lib/cloudAutoSync";
 import { api } from "../lib/tauri";
 import { getTranslations } from "../lib/i18n";
 import { applyAccentThemeCss, readStoredAccentTheme } from "../lib/themes";
@@ -33,6 +34,23 @@ const DEFAULT_PREFS: AppPreferences = {
   hasSeenCategoryOrderHint: false,
 };
 
+function syncablePrefsSnapshot(p: AppPreferences): string {
+  return JSON.stringify({
+    language: p.language,
+    preferredSubtitleLang: p.preferredSubtitleLang,
+    preferredAudioLang: p.preferredAudioLang,
+    rememberLastSubtitleLang: p.rememberLastSubtitleLang,
+    autoPlayNext: p.autoPlayNext,
+    trackSeriesNewEpisodes: p.trackSeriesNewEpisodes,
+    accentTheme: p.accentTheme,
+    primaryMovieSourceId: p.primaryMovieSourceId,
+    primaryTvSourceId: p.primaryTvSourceId,
+    primaryAnimeSourceId: p.primaryAnimeSourceId,
+    categoryOrder: p.categoryOrder,
+    defaultCategory: p.defaultCategory,
+  });
+}
+
 export function usePreferences() {
   const queryClient = useQueryClient();
 
@@ -60,7 +78,16 @@ export function usePreferences() {
   const saveMutation = useMutation({
     mutationFn: (next: AppPreferences) => api.savePreferences(next),
     onSuccess: (_data, next) => {
+      const prevRaw = queryClient.getQueryData<AppPreferences>(["preferences"]);
+      const prev = prevRaw
+        ? { ...DEFAULT_PREFS, ...prevRaw }
+        : DEFAULT_PREFS;
+      const syncableChanged =
+        syncablePrefsSnapshot(prev) !== syncablePrefsSnapshot(next);
       queryClient.setQueryData(["preferences"], next);
+      if (syncableChanged) {
+        scheduleCloudSync("preferences", 2500);
+      }
     },
   });
 

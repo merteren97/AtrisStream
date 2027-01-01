@@ -1,14 +1,15 @@
 import { useEffect, useRef } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Cloud, Loader2, RefreshCw, Search } from "lucide-react";
 import { usePreferences } from "../hooks/usePreferences";
+import { useCloudAutoSyncing } from "../lib/cloudAutoSync";
 import { isMobileOS, useIsMobileLayout } from "../lib/platform";
 import { api } from "../lib/tauri";
 import { useAppStore } from "../store/appStore";
 
 export function TopBar() {
   const { t } = usePreferences();
-  const queryClient = useQueryClient();
+  const isCloudSyncing = useCloudAutoSyncing();
   const mobileOS = isMobileOS();
   const isMobileLayout = useIsMobileLayout();
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -33,20 +34,6 @@ export function TopBar() {
   const { data: cloudStatus } = useQuery({
     queryKey: ["cloudSyncStatus"],
     queryFn: api.cloudSyncStatus,
-  });
-
-  const quickCloudSyncMutation = useMutation({
-    mutationFn: api.cloudSyncNow,
-    onSuccess: (res) => {
-      queryClient.setQueryData(["cloudSyncStatus"], res.status);
-      if (res.pulledCount > 0) {
-        queryClient.invalidateQueries({ queryKey: ["sources"] });
-        queryClient.invalidateQueries({ queryKey: ["watchlist"] });
-        queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
-        queryClient.invalidateQueries({ queryKey: ["allProgress"] });
-        queryClient.invalidateQueries({ queryKey: ["sourceRepositories"] });
-      }
-    },
   });
 
   const cloudActive = Boolean(cloudStatus?.signedIn);
@@ -114,21 +101,12 @@ export function TopBar() {
         {cloudActive ? (
           <button
             type="button"
-            onClick={() => {
-              if (!quickCloudSyncMutation.isPending) {
-                quickCloudSyncMutation.mutate();
-              }
-            }}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              openSyncTab();
-            }}
-            disabled={quickCloudSyncMutation.isPending}
+            onClick={openSyncTab}
             title={`${t.resources.cloudSyncTitle} · ${cloudStatus?.email || ""}`}
             aria-label={t.resources.cloudSyncTitle}
-            className="relative flex h-[38px] w-[38px] items-center justify-center rounded-[10px] border border-sky-400/30 bg-sky-400/10 text-sky-300 transition-colors hover:border-sky-400/50 hover:bg-sky-400/18 disabled:opacity-60"
+            className="relative flex h-[38px] w-[38px] items-center justify-center rounded-[10px] border border-sky-400/30 bg-sky-400/10 text-sky-300 transition-colors hover:border-sky-400/50 hover:bg-sky-400/18"
           >
-            {quickCloudSyncMutation.isPending ? (
+            {isCloudSyncing ? (
               <Loader2 className="h-4 w-4 animate-spin text-sky-300" />
             ) : (
               <Cloud className="h-4 w-4" />

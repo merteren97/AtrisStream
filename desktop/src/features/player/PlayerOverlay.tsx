@@ -23,6 +23,7 @@ import {
   Check,
   Loader2,
   LockOpen,
+  PictureInPicture2,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -36,6 +37,7 @@ import {
   X,
 } from "lucide-react";
 import { usePreferences } from "../../hooks/usePreferences";
+import { flushCloudSyncNow, scheduleCloudSync } from "../../lib/cloudAutoSync";
 import { setOrientationMode } from "../../lib/orientation";
 import {
   isIOSRuntime,
@@ -258,6 +260,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   } | null>(null);
   const [proxyEpoch, setProxyEpoch] = useState(0);
   const [reconnectingProxy, setReconnectingProxy] = useState(false);
+  const [pipSupported, setPipSupported] = useState(false);
+  const [pipActive, setPipActive] = useState(false);
+  const wasPlayingBeforeHideRef = useRef(false);
   const isFullscreenRef = useRef(isFullscreen);
   isFullscreenRef.current = isFullscreen;
 
@@ -696,6 +701,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           queryClient.invalidateQueries({
             queryKey: ["latestProgress", session.sourceId, session.mediaId],
           });
+          flushCloudSyncNow("player-complete");
         }
       });
     },
@@ -772,6 +778,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       void api.mpvStop().catch(() => {});
     }
     await persistProgress(false);
+    flushCloudSyncNow("player-exit");
     queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
     queryClient.invalidateQueries({ queryKey: ["watchlist"] });
     queryClient.invalidateQueries({
@@ -882,6 +889,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     if (useLibmpv) await api.mpvStop().catch(() => {});
     if (!isCurrent()) return;
     setDrawer(null);
+    scheduleCloudSync("episode-change", 1500);
     openPlayer({
       ...session,
       seasonNumber: nextEpisode.seasonNumber,
@@ -2069,26 +2077,150 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     [useLibmpv]
   );
 
-  // Mobile foreground resume: ensure local proxy is alive and re-register stream if restarted
+  // Detect Picture-in-Picture support (iOS WebKit + Standard Web PiP)
+  useEffect(() => {
+    if (useLibmpv) {
+      setPipSupported(false);
+      setPipActive(false);
+      return;
+    }
+    const video = videoRef.current as
+      | (HTMLVideoElement & {
+          webkitPresentationMode?: string;
+          webkitSupportsPresentationMode?: (mode: string) => boolean;
+        })
+      | null;
+    if (!video) {
+      setPipSupported(false);
+      setPipActive(false);
+      return;
+    }
+    const checkSupport = () => {
+      const supportsWebKit =
+        typeof video.webkitSupportsPresentationMode === "function" &&
+        Boolean(video.webkitSupportsPresentationMode("picture-in-picture"));
+      const supportsStandard =
+        typeof document !== "undefined" &&
+        Boolean(document.pictureInPictureEnabled) &&
+        typeof video.requestPictureInPicture === "function";
+      setPipSupported(supportsWebKit || supportsStandard);
+    };
+    const onWebKitModeChange = () => {
+      setPipActive(video.webkitPresentationMode === "picture-in-picture");
+    };
+    const onEnterPiP = () => setPipActive(true);
+    const onLeavePiP = () => setPipActive(false);
+
+    checkSupport();
+    video.addEventListener("loadedmetadata", checkSupport);
+    video.addEventListener("webkitpresentationmodechanged", onWebKitModeChange);
+    video.addEventListener("enterpictureinpicture", onEnterPiP);
+    video.addEventListener("leavepictureinpicture", onLeavePiP);
+    onWebKitModeChange();
+
+    return () => {
+      video.removeEventListener("loadedmetadata", checkSupport);
+      video.removeEventListener("webkitpresentationmodechanged", onWebKitModeChange);
+      video.removeEventListener("enterpictureinpicture", onEnterPiP);
+      video.removeEventListener("leavepictureinpicture", onLeavePiP);
+    };
+  }, [useLibmpv, activeStream]);
+
+  const togglePiP = useCallback(async () => {
+    const video = videoRef.current as
+      | (HTMLVideoElement & {
+          webkitPresentationMode?: string;
+          webkitSupportsPresentationMode?: (mode: string) => boolean;
+          webkitSetPresentationMode?: (
+            mode: "inline" | "picture-in-picture" | "fullscreen"
+          ) => void;
+        })
+      | null;
+    if (!video) return;
+    try {
+      if (
+        typeof video.webkitSetPresentationMode === "function" &&
+        typeof video.webkitSupportsPresentationMode === "function" &&
+        video.webkitSupportsPresentationMode("picture-in-picture")
+      ) {
+        const nextMode =
+          video.webkitPresentationMode === "picture-in-picture"
+            ? "inline"
+            : "picture-in-picture";
+        video.webkitSetPresentationMode(nextMode);
+        return;
+      }
+      if (document.pictureInPictureElement === video) {
+        await document.exitPictureInPicture();
+      } else if (
+        document.pictureInPictureEnabled &&
+        typeof video.requestPictureInPicture === "function"
+      ) {
+        await video.requestPictureInPicture();
+      }
+    } catch {
+      // ignore PiP rejection (missing user gesture or unsupported codec)
+    }
+  }, []);
+
+  // Mobile foreground resume: ensure local proxy is alive and avoid unnecessary video reload
   useEffect(() => {
     if (!mobileOS || useLibmpv || !activeStream) return;
     let disposed = false;
+    const isVideoInPiP = (video: HTMLVideoElement | null): boolean => {
+      if (!video) return false;
+      const wkVideo = video as HTMLVideoElement & {
+        webkitPresentationMode?: string;
+      };
+      return (
+        wkVideo.webkitPresentationMode === "picture-in-picture" ||
+        document.pictureInPictureElement === video
+      );
+    };
     const onVisibilityChange = async () => {
-      if (document.visibilityState !== "visible") return;
       const video = videoRef.current;
+      if (document.visibilityState === "hidden") {
+        wasPlayingBeforeHideRef.current = video
+          ? !video.paused && !video.ended
+          : !paused;
+        return;
+      }
+      if (document.visibilityState !== "visible") return;
+      if (isVideoInPiP(video)) {
+        wasPlayingBeforeHideRef.current = false;
+        return;
+      }
       const savedPosMs = video
         ? Math.floor(video.currentTime * 1000)
         : latestPosRef.current;
-      const wasPaused = video ? video.paused : paused;
+      const shouldResume =
+        wasPlayingBeforeHideRef.current || (video ? !video.paused : !paused);
+      wasPlayingBeforeHideRef.current = false;
       try {
         const status = await api.proxyEnsureAlive();
-        if (!disposed && status.restarted) {
+        if (disposed) return;
+        const usesLocalProxy = Boolean(
+          video &&
+            (video.currentSrc || video.src || "").includes("127.0.0.1")
+        );
+        const needsReload =
+          status.restarted === true &&
+          (usesLocalProxy || !video || video.error != null || video.readyState < 2);
+        if (needsReload) {
           setReconnectingProxy(true);
           resumeOverrideRef.current = {
             posMs: savedPosMs,
-            autoPlay: !wasPaused,
+            autoPlay: shouldResume,
           };
           setProxyEpoch((e) => e + 1);
+        } else if (
+          shouldResume &&
+          video &&
+          video.paused &&
+          !video.ended &&
+          !video.error
+        ) {
+          video.play().catch(() => {});
         }
       } catch {
         // ignore transient foreground check errors
@@ -2109,6 +2241,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       setPaused(nextPaused);
       if (nextPaused) {
         void persistProgress(false);
+        scheduleCloudSync("player-pause", 2000);
       }
     } else if (videoRef.current) {
       if (videoSeek.current?.holding) {
@@ -2868,6 +3001,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             if (videoSeek.current?.holding || !videoRef.current?.paused) return;
             setPaused(true);
             void persistProgress(false);
+            if (!videoRef.current.seeking && !videoRef.current.ended) {
+              scheduleCloudSync("player-pause", 2000);
+            }
           }}
           onWaiting={() => setBuffering(true)}
           onPlaying={({ currentTarget: video }) => {
@@ -3585,6 +3721,23 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           )}
           </div>
         </>
+      )}
+
+      {!useLibmpv && pipSupported && hudVisible && !isLocked && !drawer && (
+        <button
+          type="button"
+          onClick={() => {
+            void togglePiP();
+            bumpHud();
+          }}
+          title={pipActive ? t.player.pipExit : t.player.pipEnter}
+          aria-label={pipActive ? t.player.pipExit : t.player.pipEnter}
+          className={`absolute right-[max(var(--safe-right,env(safe-area-inset-right,0px)),1rem)] top-[calc(3.75rem+var(--safe-top,env(safe-area-inset-top,0px)))] z-30 flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-black/55 text-[#F8FAFC] transition hover:bg-black/75 ${
+            pipActive ? "border-[var(--accent-ice)]/60 text-[var(--accent-ice)]" : ""
+          }`}
+        >
+          <PictureInPicture2 className="h-4 w-4" />
+        </button>
       )}
 
       <PlayerControls

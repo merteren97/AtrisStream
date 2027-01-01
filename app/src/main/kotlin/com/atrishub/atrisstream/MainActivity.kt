@@ -29,6 +29,19 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val pendingDeepLink = MutableStateFlow<TvDeepLinkTarget?>(null)
 
+    override fun onStart() {
+        super.onStart()
+        val container = (application as AtrisApplication).container
+        container.cloudSyncManager.setLanStopCallback {
+            if (container.isLanPasteServerInitialized) {
+                container.lanPasteServer.requestStop(debounceMs = 0L)
+            }
+        }
+        lifecycleScope.launch {
+            container.cloudSyncManager.syncOnForegroundIfStale()
+        }
+    }
+
     override fun onStop() {
         val container = (application as AtrisApplication).container
         if (container.isLanPasteServerInitialized) {

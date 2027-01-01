@@ -19,6 +19,7 @@ import {
 import { SourceSwitcherSheet } from "../components/SourceSwitcherSheet";
 import { usePreferences } from "../hooks/usePreferences";
 import { formatEpisodeTag } from "../lib/episodeFormat";
+import { scheduleCloudSync } from "../lib/cloudAutoSync";
 import { api } from "../lib/tauri";
 import { useAppStore } from "../store/appStore";
 import type { Episode, WatchProgress } from "../types/models";
@@ -298,6 +299,7 @@ export function DetailsPage() {
         queryKey: ["watchlistSaved", target?.sourceId, target?.mediaId],
       });
       queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+      scheduleCloudSync("watchlist", 2000);
     },
   });
 
@@ -327,6 +329,7 @@ export function DetailsPage() {
       });
       queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
       queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+      scheduleCloudSync("watchlist", 2000);
     },
   });
 

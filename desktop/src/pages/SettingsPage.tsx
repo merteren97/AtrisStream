@@ -269,6 +269,7 @@ export function SettingsPage() {
                 ? "hwdec Kapalı"
                 : "hwdec Off"
           }`,
+      badge: isTr ? "Bu cihaza özel" : "This device only",
       icon: Tv,
       accentColor: "#34D399",
     },
@@ -551,31 +552,38 @@ export function SettingsPage() {
       {/* Video Player Engine */}
       {showPlayer && (
       <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111318] p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Tv className="h-5 w-5 text-[var(--accent-ice)]" />
+            <h2 className="text-base font-semibold text-[#F8FAFC]">
+              {!mobileOS
+                ? t.settings.playerEngine
+                : isTr
+                  ? "Oynatıcı & Performans"
+                  : "Player & Performance"}
+            </h2>
+            <span className="rounded-full border border-emerald-400/35 bg-emerald-400/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+              {isTr ? "Bu cihaza özel" : "This device only"}
+            </span>
+          </div>
+
+          {!mobileOS && capabilities && (
+            <span
+              className={`rounded-[8px] px-3 py-1 text-xs font-semibold ${
+                capabilities.libmpvAvailable
+                  ? "border border-emerald-400/[0.28] bg-emerald-400/[0.12] text-emerald-300"
+                  : "border border-amber-500/30 bg-amber-500/15 text-amber-300"
+              }`}
+            >
+              {capabilities.libmpvAvailable
+                ? `${t.settings.libmpvReady}${capabilities.libmpvVersion ? ` (${capabilities.libmpvVersion})` : ""}`
+                : t.settings.libmpvMissing}
+            </span>
+          )}
+        </div>
+
         {!mobileOS && (
           <>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Tv className="h-5 w-5 text-[var(--accent-ice)]" />
-                <h2 className="text-base font-semibold text-[#F8FAFC]">
-                  {t.settings.playerEngine}
-                </h2>
-              </div>
-
-              {capabilities && (
-                <span
-                  className={`rounded-[8px] px-3 py-1 text-xs font-semibold ${
-                    capabilities.libmpvAvailable
-                      ? "border border-emerald-400/[0.28] bg-emerald-400/[0.12] text-emerald-300"
-                      : "border border-amber-500/30 bg-amber-500/15 text-amber-300"
-                  }`}
-                >
-                  {capabilities.libmpvAvailable
-                    ? `${t.settings.libmpvReady}${capabilities.libmpvVersion ? ` (${capabilities.libmpvVersion})` : ""}`
-                    : t.settings.libmpvMissing}
-                </span>
-              )}
-            </div>
-
             <div className="grid gap-3 sm:grid-cols-2">
               {(["libmpv", "webview"] as PlayerEngine[]).map((engine) => {
                 const active = prefs.playerEngine === engine;

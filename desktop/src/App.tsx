@@ -14,6 +14,11 @@ import { usePreferences } from "./hooks/usePreferences";
 import { useAutoUpdateCheck, useUpdaterStore } from "./hooks/useUpdater";
 import { useAutoCheckSourceRepositories } from "./hooks/useSourceUpdates";
 import { defaultCategoryToRoute } from "./lib/categories";
+import {
+  flushCloudSyncNow,
+  initCloudAutoSync,
+  syncCloudOnForeground,
+} from "./lib/cloudAutoSync";
 import { installNativeHardening } from "./lib/nativeHardening";
 import { isMobileOS, useIsMobileLayout } from "./lib/platform";
 import { api } from "./lib/tauri";
@@ -90,6 +95,22 @@ export default function App() {
     };
   }, [playerSession]);
 
+  useEffect(() => {
+    initCloudAutoSync(queryClient);
+  }, [queryClient]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        syncCloudOnForeground(20_000);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
+
   // Silent cross-device auto-sync on app launch (after 1.5s delay, non-blocking background thread)
   // If Cloud Sync is signed in, sync via Cloud; otherwise fall back to Local LAN paired devices.
   useEffect(() => {
@@ -98,17 +119,9 @@ export default function App() {
       try {
         const cloud = await api.cloudSyncStatus();
         if (cancelled) return;
+        queryClient.setQueryData(["cloudSyncStatus"], cloud);
         if (cloud.signedIn) {
-          const res = await api.cloudSyncNow();
-          if (cancelled) return;
-          queryClient.setQueryData(["cloudSyncStatus"], res.status);
-          if (res.pulledCount > 0) {
-            queryClient.invalidateQueries({ queryKey: ["sources"] });
-            queryClient.invalidateQueries({ queryKey: ["watchlist"] });
-            queryClient.invalidateQueries({ queryKey: ["continueWatching"] });
-            queryClient.invalidateQueries({ queryKey: ["allProgress"] });
-            queryClient.invalidateQueries({ queryKey: ["sourceRepositories"] });
-          }
+          await flushCloudSyncNow("startup");
           return;
         }
       } catch {

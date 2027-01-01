@@ -18,6 +18,7 @@ import {
   formatNewEpisodeBadge,
   formatWatchedSubtitle,
 } from "../lib/episodeFormat";
+import { scheduleCloudSync } from "../lib/cloudAutoSync";
 import { api } from "../lib/tauri";
 import { useAppStore } from "../store/appStore";
 import type { WatchlistItem } from "../types/models";
@@ -90,6 +91,7 @@ export function WatchlistPage() {
     mutationFn: (item: WatchlistItem) => api.toggleWatchlist(item),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+      scheduleCloudSync("watchlist", 2000);
     },
   });
 

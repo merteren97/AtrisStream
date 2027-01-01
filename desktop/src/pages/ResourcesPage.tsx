@@ -41,6 +41,7 @@ import { usePreferences } from "../hooks/usePreferences";
 import { useSourceUpdates } from "../hooks/useSourceUpdates";
 import { getDevicePlatformInfo } from "../lib/devicePlatform";
 import { isIOSRuntime } from "../lib/platform";
+import { scheduleCloudSync } from "../lib/cloudAutoSync";
 import { api } from "../lib/tauri";
 import { useAppStore } from "../store/appStore";
 import type {
@@ -459,6 +460,7 @@ export function ResourcesPage() {
       setSourceUrl("");
       setSourceError(null);
       invalidateSourceQueries();
+      scheduleCloudSync("sources", 2500);
     },
     onError: (err: unknown) => {
       setSourceError(String(err));
@@ -471,6 +473,7 @@ export function ResourcesPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["sources"] });
       queryClient.invalidateQueries({ queryKey: ["home"] });
+      scheduleCloudSync("sources", 2500);
     },
   });
 
@@ -478,6 +481,7 @@ export function ResourcesPage() {
     mutationFn: (id: string) => api.removeSource(id),
     onSuccess: () => {
       invalidateSourceQueries();
+      scheduleCloudSync("sources", 2500);
     },
   });
 
@@ -505,6 +509,7 @@ export function ResourcesPage() {
       }
       setRepoFormError(null);
       queryClient.invalidateQueries({ queryKey: ["sourceRepositories"] });
+      scheduleCloudSync("sources", 2500);
     },
     onError: (err: unknown) => {
       setRepoFormError(String(err));
@@ -516,6 +521,7 @@ export function ResourcesPage() {
     onSuccess: () => {
       setRepoFormError(null);
       queryClient.invalidateQueries({ queryKey: ["sourceRepositories"] });
+      scheduleCloudSync("sources", 2500);
     },
     onError: (err: unknown) => {
       setRepoFormError(String(err));
@@ -587,6 +593,7 @@ export function ResourcesPage() {
         }
       }
       invalidateSourceQueries();
+      scheduleCloudSync("sources", 2500);
     } catch (err) {
       setRepoActionErrors((prev) => ({ ...prev, [repoUrl]: String(err) }));
       invalidateSourceQueries();
@@ -609,6 +616,7 @@ export function ResourcesPage() {
       await api.removeSourceRepository(repoUrl, removeInstalledSources);
       setConfirmRemoveRepoUrl(null);
       invalidateSourceQueries();
+      scheduleCloudSync("sources", 2500);
     } catch (err) {
       setRepoActionErrors((prev) => ({ ...prev, [repoUrl]: String(err) }));
     } finally {
@@ -637,6 +645,7 @@ export function ResourcesPage() {
         await api.removeSource(item.id);
       }
       invalidateSourceQueries();
+      scheduleCloudSync("sources", 2500);
     } catch (err) {
       setSourceActionErrors((prev) => ({ ...prev, [key]: String(err) }));
     } finally {

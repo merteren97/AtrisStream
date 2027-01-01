@@ -1,7 +1,12 @@
 package com.atrishub.atrisstream.ui.screens.resources
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,11 +16,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -49,7 +58,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -134,10 +145,9 @@ fun ResourcesScreen(viewModel: ResourcesViewModel) {
         }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(activeTab, viewModel, lifecycleOwner) {
-        if (activeTab == ResourceTab.LAN_SYNC &&
-            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-        ) {
+    val shouldRunLan = activeTab == ResourceTab.LAN_SYNC && cloudState.lanSyncEnabled
+    DisposableEffect(shouldRunLan, viewModel, lifecycleOwner) {
+        if (shouldRunLan && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             viewModel.setLanSetupVisible(true)
         } else {
             viewModel.setLanSetupVisible(false)
@@ -145,7 +155,7 @@ fun ResourcesScreen(viewModel: ResourcesViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
-                    if (activeTab == ResourceTab.LAN_SYNC) {
+                    if (shouldRunLan) {
                         viewModel.setLanSetupVisible(true)
                     }
                 }
@@ -485,12 +495,13 @@ fun ResourcesScreen(viewModel: ResourcesViewModel) {
                 item(key = "lan_server") {
                     LanPasteCard(
                         isRunning = isLanRunning,
-                        isEnabled = isLanEnabled,
+                        isEnabled = cloudState.lanSyncEnabled,
+                        isCloudActive = cloudState.cloudSyncEnabled,
                         serverState = lanServerState,
                         serverUrl = lanUrl,
                         pairingPin = lanPin,
                         lastStatus = lanStatus,
-                        onToggle = { viewModel.toggleLanServer() },
+                        onToggle = { viewModel.setLanSyncEnabled(!cloudState.lanSyncEnabled) },
                         onRegeneratePin = { viewModel.regenerateLanPin() }
                     )
                 }
@@ -498,6 +509,7 @@ fun ResourcesScreen(viewModel: ResourcesViewModel) {
                 item(key = "cloud_sync") {
                     CloudSyncCard(
                         state = cloudState,
+                        onToggle = { viewModel.setCloudSyncEnabled(!cloudState.cloudSyncEnabled) },
                         onStartDeviceLogin = { viewModel.startCloudDeviceLogin() },
                         onCancelDeviceLogin = { viewModel.cancelCloudDeviceLogin() },
                         onSyncNow = { viewModel.syncCloudNow() },
@@ -835,9 +847,132 @@ private fun RepoCatalogSourceCard(
 }
 
 @Composable
+private fun TvSyncToggle(
+    checked: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val trackColor by animateColorAsState(
+        targetValue = when {
+            checked -> AtrisColors.AccentCyan
+            else -> AtrisColors.ActiveControl
+        },
+        animationSpec = tween(140),
+        label = "syncToggleTrack"
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 24.dp else 4.dp,
+        animationSpec = tween(140),
+        label = "syncToggleThumb"
+    )
+    val outerBorder by animateColorAsState(
+        targetValue = when {
+            isFocused -> AtrisColors.AccentCyan
+            checked -> AtrisColors.AccentCyan.copy(alpha = 0.55f)
+            else -> Color.White.copy(alpha = 0.16f)
+        },
+        animationSpec = tween(140),
+        label = "syncToggleBorder"
+    )
+
+    Box(
+        modifier = modifier
+            .onFocusChanged { isFocused = it.isFocused }
+            .focusable()
+            .clickable(onClick = onToggle)
+            .clip(RoundedCornerShape(999.dp))
+            .border(
+                width = if (isFocused) 2.5.dp else 1.dp,
+                color = outerBorder,
+                shape = RoundedCornerShape(999.dp)
+            )
+            .padding(3.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(50.dp)
+                .height(28.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(trackColor),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Box(
+                modifier = Modifier
+                    .offset(x = thumbOffset)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(if (checked) Color(0xFF061018) else AtrisColors.TextPrimary)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SyncIconBadge(
+    icon: ImageVector,
+    active: Boolean,
+    tint: Color
+) {
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (active) tint.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.05f))
+            .border(
+                width = 1.dp,
+                color = if (active) tint.copy(alpha = 0.36f) else AtrisColors.CardBorder,
+                shape = RoundedCornerShape(12.dp)
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (active) tint else AtrisColors.TextSecondary,
+            modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
+@Composable
+private fun SyncStatusPill(
+    text: String,
+    active: Boolean,
+    accent: Color = AtrisColors.Success
+) {
+    val bg = if (active) accent.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f)
+    val fg = if (active) accent else AtrisColors.TextSecondary
+    val bd = if (active) accent.copy(alpha = 0.34f) else AtrisColors.CardBorder
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bg)
+            .border(1.dp, bd, RoundedCornerShape(999.dp))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(fg)
+        )
+        Text(
+            text = text,
+            color = fg,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
 private fun LanPasteCard(
     isRunning: Boolean,
     isEnabled: Boolean,
+    isCloudActive: Boolean,
     serverState: LanServerState,
     serverUrl: String?,
     pairingPin: String?,
@@ -858,82 +993,126 @@ private fun LanPasteCard(
         LanServerState.STARTING, LanServerState.STOPPING -> AtrisColors.SecondaryIndigo
         LanServerState.STOPPED -> AtrisColors.TextSecondary
     }
-    Row(
+    val borderColor = if (isEnabled) AtrisColors.Success.copy(alpha = 0.28f) else AtrisColors.CardBorder
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(AtrisColors.Surface)
-            .border(1.dp, AtrisColors.CardBorder, RoundedCornerShape(14.dp))
-            .padding(18.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+            .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Column(
-            modifier = Modifier.weight(1f).padding(end = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
+                modifier = Modifier.weight(1f).padding(end = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.Wifi,
-                    contentDescription = null,
-                    tint = if (isRunning) AtrisColors.Success else AtrisColors.AccentCyan
+                SyncIconBadge(
+                    icon = Icons.Default.Wifi,
+                    active = isEnabled,
+                    tint = AtrisColors.Success
                 )
-                Text(
-                    text = stringResource(R.string.resources_lan_title),
-                    style = MaterialTheme.typography.titleMedium
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.resources_lan_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        SyncStatusPill(
+                            text = if (isEnabled) "Active" else "Disabled",
+                            active = isEnabled,
+                            accent = AtrisColors.Success
+                        )
+                    }
+                    Text(
+                        text = if (isEnabled) {
+                            stringResource(R.string.resources_lan_desc)
+                        } else if (isCloudActive) {
+                            "Paused while Cloud Sync is active — toggle on anytime"
+                        } else {
+                            "Toggle on to sync sources, watchlist, and progress over local Wi-Fi"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
-            Text(
-                text = stringResource(R.string.resources_lan_desc),
-                style = MaterialTheme.typography.bodyMedium
+
+            TvSyncToggle(
+                checked = isEnabled,
+                onToggle = onToggle
             )
-            Text(
-                text = statusText,
-                color = statusColor,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            if (isRunning && pairingPin != null) {
-                Text(
-                    text = stringResource(R.string.resources_lan_pin, pairingPin),
-                    color = AtrisColors.Success,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.5.sp
-                )
-                Text(
-                    text = stringResource(R.string.resources_lan_pin_hint),
-                    color = AtrisColors.TextSecondary,
-                    fontSize = 13.sp
-                )
-            }
-            lastStatus?.let { msg ->
-                Text(
-                    text = msg,
-                    color = AtrisColors.SecondaryIndigo,
-                    fontSize = 13.sp
-                )
-            }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (isRunning) {
-                TvFocusButton(
-                    text = stringResource(R.string.resources_lan_new_pin),
-                    icon = Icons.Default.Refresh,
-                    onClick = onRegeneratePin
-                )
+        if (isEnabled) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(AtrisColors.ElevatedCard)
+                    .border(1.dp, AtrisColors.CardBorder, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = statusText,
+                        color = statusColor,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (isRunning && pairingPin != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.resources_lan_pin, pairingPin),
+                                color = AtrisColors.Success,
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 3.sp
+                            )
+                            Text(
+                                text = stringResource(R.string.resources_lan_pin_hint),
+                                color = AtrisColors.TextSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    lastStatus?.let { msg ->
+                        Text(
+                            text = msg,
+                            color = AtrisColors.SecondaryIndigo,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+
+                if (isRunning) {
+                    TvFocusButton(
+                        text = stringResource(R.string.resources_lan_new_pin),
+                        icon = Icons.Default.Refresh,
+                        onClick = onRegeneratePin
+                    )
+                }
             }
-            TvFocusButton(
-                text = stringResource(
-                    if (isEnabled) R.string.resources_lan_stop else R.string.resources_lan_start
-                ),
-                isPrimary = !isEnabled,
-                onClick = onToggle
-            )
         }
     }
 }
@@ -941,6 +1120,7 @@ private fun LanPasteCard(
 @Composable
 private fun CloudSyncCard(
     state: CloudSyncState,
+    onToggle: () -> Unit,
     onStartDeviceLogin: () -> Unit,
     onCancelDeviceLogin: () -> Unit,
     onSyncNow: () -> Unit,
@@ -961,150 +1141,222 @@ private fun CloudSyncCard(
         "%d:%02d".format(mins, secs)
     }
 
+    val isEnabled = state.cloudSyncEnabled
+    val pillText = when {
+        isEnabled && state.isSignedIn -> "Signed In"
+        isEnabled -> "Active"
+        else -> "Disabled"
+    }
+    val pillAccent = if (state.isSignedIn) AtrisColors.Success else AtrisColors.AccentCyan
+    val borderColor = if (isEnabled) pillAccent.copy(alpha = 0.28f) else AtrisColors.CardBorder
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(AtrisColors.Surface)
-            .border(1.dp, AtrisColors.CardBorder, RoundedCornerShape(14.dp))
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(
+            Row(
                 modifier = Modifier.weight(1f).padding(end = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Cloud,
-                        contentDescription = null,
-                        tint = if (state.isSignedIn) AtrisColors.Success else AtrisColors.AccentCyan
-                    )
-                    Text(
-                        text = "Cloud Sync (Optional)",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    BadgePill(
-                        text = if (state.isSignedIn) "Connected" else "Optional",
-                        color = if (state.isSignedIn) AtrisColors.Success else AtrisColors.TextSecondary
-                    )
-                }
-
-                Text(
-                    text = if (state.isSignedIn) {
-                        "Signed in as ${state.email ?: "Account"}. Sync watch progress, watchlist, and sources across devices."
-                    } else {
-                        "Keep Local LAN Sync as your primary offline method, or optionally link a cloud account using a 6-digit code from another device."
-                    },
-                    style = MaterialTheme.typography.bodyMedium
+                SyncIconBadge(
+                    icon = Icons.Default.Cloud,
+                    active = isEnabled,
+                    tint = pillAccent
                 )
-
-                if (state.isSignedIn && lastSyncedText != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Cloud Sync",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        SyncStatusPill(
+                            text = pillText,
+                            active = isEnabled,
+                            accent = pillAccent
+                        )
+                    }
                     Text(
-                        text = "Last synced: $lastSyncedText",
-                        color = AtrisColors.AccentCyan,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-
-                state.statusMessage?.let { msg ->
-                    Text(
-                        text = msg,
-                        color = AtrisColors.SecondaryIndigo,
-                        fontSize = 13.sp
-                    )
-                }
-
-                state.error?.let { err ->
-                    Text(
-                        text = err,
-                        color = AtrisColors.Error,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
+                        text = if (!isEnabled) {
+                            "Enable to sign in via 6-digit code and sync automatically"
+                        } else if (state.isSignedIn) {
+                            "Automatic cloud sync is active across your signed-in devices"
+                        } else {
+                            "Link this TV with a 6-digit code from Desktop or Mobile"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (state.isSignedIn) {
-                    TvFocusButton(
-                        text = if (state.isSyncing) "Syncing..." else "Sync Now",
-                        icon = Icons.Default.Refresh,
-                        isPrimary = true,
-                        enabled = !state.isSyncing,
-                        onClick = onSyncNow
-                    )
-                    TvFocusButton(
-                        text = "Sign Out",
-                        icon = Icons.Default.Close,
-                        enabled = !state.isSyncing,
-                        onClick = onSignOut
-                    )
-                } else if (state.isDeviceLoginPending) {
-                    TvFocusButton(
-                        text = "Cancel",
-                        icon = Icons.Default.Close,
-                        onClick = onCancelDeviceLogin
-                    )
-                } else {
+            TvSyncToggle(
+                checked = isEnabled,
+                onToggle = onToggle
+            )
+        }
+
+        if (isEnabled) {
+            if (state.isSignedIn) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(AtrisColors.ElevatedCard)
+                        .border(1.dp, AtrisColors.CardBorder, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = state.email ?: "Signed-in account",
+                            color = AtrisColors.TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Last synced: ${lastSyncedText ?: "Just now"}",
+                            color = AtrisColors.AccentCyan,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        state.statusMessage?.let { msg ->
+                            Text(
+                                text = msg,
+                                color = AtrisColors.SecondaryIndigo,
+                                fontSize = 12.sp
+                            )
+                        }
+                        state.error?.let { err ->
+                            Text(
+                                text = err,
+                                color = AtrisColors.Error,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvFocusButton(
+                            text = if (state.isSyncing) "Syncing..." else "Sync Now",
+                            icon = Icons.Default.Refresh,
+                            isPrimary = true,
+                            enabled = !state.isSyncing,
+                            onClick = onSyncNow
+                        )
+                        TvFocusButton(
+                            text = "Sign Out",
+                            icon = Icons.Default.Close,
+                            enabled = !state.isSyncing,
+                            onClick = onSignOut
+                        )
+                    }
+                }
+            } else if (state.isDeviceLoginPending && !state.deviceLoginCode.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(AtrisColors.ElevatedCard)
+                        .border(1.5.dp, AtrisColors.AccentCyan.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Enter this code on Desktop or Mobile (Cloud Sync -> Approve TV)",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            text = state.deviceLoginCode,
+                            color = AtrisColors.Success,
+                            fontSize = 34.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 7.sp
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Waiting for approval...",
+                                color = AtrisColors.AccentCyan,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Expires in $countdownText",
+                                color = AtrisColors.TextSecondary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        TvFocusButton(
+                            text = "Cancel",
+                            icon = Icons.Default.Close,
+                            onClick = onCancelDeviceLogin
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(AtrisColors.ElevatedCard)
+                        .border(1.dp, AtrisColors.CardBorder, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Not linked yet",
+                            color = AtrisColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = state.error ?: "Generate a 6-digit code and approve it from Desktop or Mobile.",
+                            color = if (state.error != null) AtrisColors.Error else AtrisColors.TextSecondary,
+                            fontSize = 13.sp
+                        )
+                    }
+
                     TvFocusButton(
                         text = "Link via 6-Digit Code",
                         icon = Icons.Default.Link,
                         isPrimary = true,
                         onClick = onStartDeviceLogin
-                    )
-                }
-            }
-        }
-
-        if (!state.isSignedIn && state.isDeviceLoginPending && !state.deviceLoginCode.isNullOrBlank()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(AtrisColors.ElevatedCard)
-                    .border(1.5.dp, AtrisColors.AccentCyan.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Enter this code on Desktop or Mobile (Cloud Sync -> Approve TV)",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Text(
-                        text = state.deviceLoginCode,
-                        color = AtrisColors.Success,
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 6.sp
-                    )
-                }
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = "Waiting for approval...",
-                        color = AtrisColors.AccentCyan,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "Expires in $countdownText",
-                        color = AtrisColors.TextSecondary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
                     )
                 }
             }

@@ -58,10 +58,32 @@ class ResourcesViewModel(
     }
 
     private fun observeCloudSync(manager: CloudSyncManager) {
+        manager.setLanStopCallback {
+            lanPasteServer.setupVisible = false
+            lanPasteServer.requestStop(debounceMs = 0L)
+        }
         cloudObserverJob?.cancel()
         _cloudSyncState.value = manager.state.value
         cloudObserverJob = viewModelScope.launch {
             manager.state.collect { _cloudSyncState.value = it }
+        }
+    }
+
+    fun setCloudSyncEnabled(enabled: Boolean) {
+        if (enabled) {
+            lanPasteServer.setupVisible = false
+            lanPasteServer.requestStop(debounceMs = 0L)
+        }
+        cloudSync?.setCloudSyncEnabled(enabled)
+    }
+
+    fun setLanSyncEnabled(enabled: Boolean) {
+        cloudSync?.setLanSyncEnabled(enabled)
+        if (enabled) {
+            lanPasteServer.setEnabled(true)
+        } else {
+            lanPasteServer.setupVisible = false
+            lanPasteServer.requestStop(debounceMs = 0L)
         }
     }
 
@@ -115,10 +137,16 @@ class ResourcesViewModel(
     private var lanSetupWasOpened = false
 
     fun toggleLanServer() {
-        lanPasteServer.setEnabled(!lanPasteServer.isEnabled.value)
+        val nextEnabled = !_cloudSyncState.value.lanSyncEnabled
+        setLanSyncEnabled(nextEnabled)
     }
 
     fun setLanSetupVisible(visible: Boolean) {
+        if (visible && !_cloudSyncState.value.lanSyncEnabled) {
+            lanPasteServer.setupVisible = false
+            lanPasteServer.requestStop(debounceMs = 0L)
+            return
+        }
         lanPasteServer.setupVisible = visible
         if (visible) {
             lanSetupWasOpened = true
@@ -153,6 +181,7 @@ class ResourcesViewModel(
                         addFeedback = "Added ${added.size} source(s)",
                         addError = null
                     )
+                    cloudSync?.scheduleAutoSync("source_add")
                     onSuccess()
                 },
                 onFailure = { err ->
@@ -174,6 +203,7 @@ class ResourcesViewModel(
             sourceManager.addSourceRepository(trimmed).fold(
                 onSuccess = {
                     _uiState.value = _uiState.value.copy(isAdding = false, repoError = null)
+                    cloudSync?.scheduleAutoSync("repo_add")
                     onSuccess()
                 },
                 onFailure = { err ->
@@ -222,7 +252,9 @@ class ResourcesViewModel(
             repoError = null
         )
         viewModelScope.launch {
-            sourceManager.installSourceFromRepo(repoUrl, sourceId).onFailure { err ->
+            sourceManager.installSourceFromRepo(repoUrl, sourceId).onSuccess {
+                cloudSync?.scheduleAutoSync("source_install")
+            }.onFailure { err ->
                 _uiState.value = _uiState.value.copy(repoError = err.message)
             }
             _uiState.value = _uiState.value.copy(
@@ -238,7 +270,9 @@ class ResourcesViewModel(
             repoError = null
         )
         viewModelScope.launch {
-            sourceManager.updateAllSourcesFromRepo(repoUrl).onFailure { err ->
+            sourceManager.updateAllSourcesFromRepo(repoUrl).onSuccess {
+                cloudSync?.scheduleAutoSync("repo_update_all")
+            }.onFailure { err ->
                 _uiState.value = _uiState.value.copy(repoError = err.message)
             }
             _uiState.value = _uiState.value.copy(
@@ -254,7 +288,9 @@ class ResourcesViewModel(
             repoError = null
         )
         viewModelScope.launch {
-            sourceManager.installAllSourcesFromRepo(repoUrl).onFailure { err ->
+            sourceManager.installAllSourcesFromRepo(repoUrl).onSuccess {
+                cloudSync?.scheduleAutoSync("repo_install_all")
+            }.onFailure { err ->
                 _uiState.value = _uiState.value.copy(repoError = err.message)
             }
             _uiState.value = _uiState.value.copy(
@@ -282,6 +318,7 @@ class ResourcesViewModel(
     fun removeRepository(repoUrl: String, removeInstalledSources: Boolean) {
         viewModelScope.launch {
             sourceManager.removeSourceRepository(repoUrl, removeInstalledSources)
+            cloudSync?.scheduleAutoSync("repo_remove")
         }
     }
 
@@ -292,12 +329,14 @@ class ResourcesViewModel(
     fun setSourceEnabled(id: String, enabled: Boolean) {
         viewModelScope.launch {
             sourceManager.setSourceEnabled(id, enabled)
+            cloudSync?.scheduleAutoSync("source_toggle")
         }
     }
 
     fun removeSource(id: String) {
         viewModelScope.launch {
             sourceManager.removeSource(id)
+            cloudSync?.scheduleAutoSync("source_remove")
         }
     }
 

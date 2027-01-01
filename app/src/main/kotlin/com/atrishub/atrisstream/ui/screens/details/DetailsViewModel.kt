@@ -13,6 +13,7 @@ import com.atrishub.atrisstream.core.model.WatchProgress
 import com.atrishub.atrisstream.core.model.WatchlistItem
 import com.atrishub.atrisstream.core.model.WatchlistTrackingPolicy
 import com.atrishub.atrisstream.core.sourceengine.SourceManager
+import com.atrishub.atrisstream.sync.CloudSyncManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,7 +51,8 @@ class DetailsViewModel(
     initialMediaId: String,
     private val mediaType: MediaType,
     private val sourceManager: SourceManager,
-    private val repository: AtrisRepository
+    private val repository: AtrisRepository,
+    private val cloudSyncManager: CloudSyncManager? = null
 ) : ViewModel() {
 
     private val activeKey = MutableStateFlow(initialSourceId to initialMediaId)
@@ -354,6 +356,7 @@ class DetailsViewModel(
                     repository.saveWatchlistCachedEpisodes(details.sourceId, details.id, releasedPairs)
                 }
             }
+            (cloudSyncManager ?: CloudSyncManager.getActiveInstance())?.scheduleAutoSync("watchlist_toggle")
         }
     }
 
@@ -380,6 +383,7 @@ class DetailsViewModel(
                 releasedCount = releasedCount
             )
             refreshWatchProgress()
+            (cloudSyncManager ?: CloudSyncManager.getActiveInstance())?.scheduleAutoSync("episode_completed")
         }
     }
 
@@ -406,6 +410,7 @@ class DetailsViewModel(
                 releasedCount = releasedCount
             )
             refreshWatchProgress()
+            (cloudSyncManager ?: CloudSyncManager.getActiveInstance())?.scheduleAutoSync("episode_completed")
         }
     }
 
@@ -414,10 +419,11 @@ class DetailsViewModel(
         private val mediaId: String,
         private val mediaType: MediaType,
         private val sourceManager: SourceManager,
-        private val repository: AtrisRepository
+        private val repository: AtrisRepository,
+        private val cloudSyncManager: CloudSyncManager? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            DetailsViewModel(sourceId, mediaId, mediaType, sourceManager, repository) as T
+            DetailsViewModel(sourceId, mediaId, mediaType, sourceManager, repository, cloudSyncManager) as T
     }
 }

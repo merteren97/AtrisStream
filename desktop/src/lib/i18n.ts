@@ -440,6 +440,8 @@ const tr = {
     reconnectingProxy: "Yayın bağlantısı yenileniyor...",
     fullscreen: "Tam Ekran",
     exitFullscreen: "Tam Ekrandan Çık",
+    pipEnter: "Resim İçinde Resim",
+    pipExit: "Resim İçinde Resimden Çık",
     switchServer: "Sunucu Değiştir",
   },
   common: {
@@ -950,6 +952,8 @@ const en: typeof tr = {
     reconnectingProxy: "Reconnecting stream...",
     fullscreen: "Fullscreen",
     exitFullscreen: "Exit Fullscreen",
+    pipEnter: "Picture in Picture",
+    pipExit: "Exit Picture in Picture",
     switchServer: "Switch Server",
   },
   common: {

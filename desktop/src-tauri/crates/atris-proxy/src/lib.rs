@@ -446,9 +446,20 @@ impl StreamProxyServer {
         if port == 0 {
             return false;
         }
+        let first = tokio::time::timeout(
+            Duration::from_millis(350),
+            tokio::net::TcpStream::connect(("127.0.0.1", port)),
+        )
+        .await;
+        if matches!(first, Ok(Ok(_))) {
+            return true;
+        }
+        // Retry once after a brief pause so transient iOS wake latency does not
+        // falsely trigger a proxy rebind on a new port.
+        tokio::time::sleep(Duration::from_millis(120)).await;
         matches!(
             tokio::time::timeout(
-                Duration::from_millis(250),
+                Duration::from_millis(600),
                 tokio::net::TcpStream::connect(("127.0.0.1", port)),
             )
             .await,

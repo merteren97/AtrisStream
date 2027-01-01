@@ -10,6 +10,16 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+const DEVICE_LOCAL_PREF_KEYS: &[&str] = &[
+    "playerEngine",
+    "hardwareDecoding",
+    "preferredQuality",
+    "playerLayout",
+    "ambientVideo",
+    "subtitleAppearance",
+    "hasSeenCategoryOrderHint",
+];
+
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
     #[error("sqlite error: {0}")]
@@ -2357,9 +2367,10 @@ impl AtrisStorage {
             let prefs = self.get_preferences()?;
             if let Ok(mut obj) = serde_json::to_value(&prefs) {
                 if let Some(map) = obj.as_object_mut() {
-                    // Exclude device-local hardware/engine settings
-                    map.remove("playerEngine");
-                    map.remove("hardwareDecoding");
+                    // Exclude device-local player/visual/hint settings
+                    for key in DEVICE_LOCAL_PREF_KEYS {
+                        map.remove(*key);
+                    }
                 }
                 user_prefs_value = serde_json::json!({
                     "prefsJson": obj,
@@ -2916,7 +2927,7 @@ impl AtrisStorage {
             }
         }
 
-        // 6. Syncable User Preferences (preserve device-local playerEngine & hardwareDecoding)
+        // 6. Syncable User Preferences (preserve device-local player/visual/hint settings)
         if let Some(pref_obj) = payload
             .get("userPreferences")
             .and_then(serde_json::Value::as_object)
@@ -2944,7 +2955,7 @@ impl AtrisStorage {
                             (merged_val.as_object_mut(), prefs_json.as_object())
                         {
                             for (k, v) in incoming {
-                                if k != "playerEngine" && k != "hardwareDecoding" {
+                                if !DEVICE_LOCAL_PREF_KEYS.contains(&k.as_str()) {
                                     target.insert(k.clone(), v.clone());
                                 }
                             }
@@ -5198,5 +5209,97 @@ mod tests {
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].episode_number, Some(1));
         assert!(remaining[0].is_completed);
+    }
+
+    #[test]
+    fn cloud_sync_preserves_device_local_preferences() {
+        let storage = AtrisStorage::open_in_memory().unwrap();
+        let local_prefs = AppPreferences {
+            player_engine: atris_core::PlayerEngine::Libmpv,
+            hardware_decoding: false,
+            preferred_quality: "720p".into(),
+            player_layout: atris_core::PlayerLayout::Dock,
+            ambient_video: true,
+            subtitle_appearance: atris_core::SubtitleAppearance {
+                font_size_sp: 26.0,
+                text_color_argb: 0xffffee00,
+                background_color_argb: 0xaa112233,
+                edge_type: 3,
+                vertical_offset_pct: 14.0,
+            },
+            has_seen_category_order_hint: true,
+            accent_theme: "ocean".into(),
+            preferred_subtitle_lang: "tr".into(),
+            preferred_audio_lang: "tr".into(),
+            auto_play_next: true,
+            language: "tr".into(),
+            ..AppPreferences::default()
+        };
+        storage.save_preferences(&local_prefs).unwrap();
+
+        let (push_payload, pushed_count) = storage.export_cloud_push_payload(0).unwrap();
+        assert!(pushed_count >= 1);
+        let pushed_prefs = push_payload["userPreferences"]["prefsJson"]
+            .as_object()
+            .expect("userPreferences.prefsJson should be present");
+        for key in DEVICE_LOCAL_PREF_KEYS {
+            assert!(
+                !pushed_prefs.contains_key(*key),
+                "device-local key `{key}` must not be pushed to cloud"
+            );
+        }
+        assert_eq!(pushed_prefs.get("accentTheme").and_then(|v| v.as_str()), Some("ocean"));
+        assert_eq!(pushed_prefs.get("language").and_then(|v| v.as_str()), Some("tr"));
+
+        let future_ts = now_ms() + 60_000;
+        let pull_payload = serde_json::json!({
+            "userPreferences": {
+                "updatedAt": future_ts,
+                "prefsJson": {
+                    "playerEngine": "webview",
+                    "hardwareDecoding": true,
+                    "preferredQuality": "4K",
+                    "playerLayout": "rail",
+                    "ambientVideo": false,
+                    "subtitleAppearance": {
+                        "fontSizeSp": 12,
+                        "textColorArgb": 0xff000000u32,
+                        "backgroundColorArgb": 0x00000000u32,
+                        "edgeType": 0,
+                        "verticalOffsetPct": 2
+                    },
+                    "hasSeenCategoryOrderHint": false,
+                    "accentTheme": "crimson",
+                    "preferredSubtitleLang": "en",
+                    "preferredAudioLang": "ja",
+                    "autoPlayNext": false,
+                    "language": "en"
+                }
+            }
+        });
+
+        let applied = storage.apply_cloud_pull_payload(&pull_payload).unwrap();
+        assert_eq!(applied, 1);
+
+        let after = storage.get_preferences().unwrap();
+        // Device-local fields must be untouched
+        assert_eq!(after.player_engine, atris_core::PlayerEngine::Libmpv);
+        assert!(!after.hardware_decoding);
+        assert_eq!(after.preferred_quality, "720p");
+        assert_eq!(after.player_layout, atris_core::PlayerLayout::Dock);
+        assert!(after.ambient_video);
+        assert_eq!(after.subtitle_appearance.font_size_sp, 26.0);
+        assert_eq!(after.subtitle_appearance.text_color_argb, 0xffffee00);
+        assert_eq!(after.subtitle_appearance.background_color_argb, 0xaa112233);
+        assert_eq!(after.subtitle_appearance.edge_type, 3);
+        assert_eq!(after.subtitle_appearance.vertical_offset_pct, 14.0);
+        assert!(after.has_seen_category_order_hint);
+
+        // Account-synced fields must be updated
+        assert_eq!(after.accent_theme, "crimson");
+        assert_eq!(after.preferred_subtitle_lang, "en");
+        assert_eq!(after.preferred_audio_lang, "ja");
+        assert!(!after.auto_play_next);
+        assert_eq!(after.language, "en");
     }
 }
