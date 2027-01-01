@@ -987,6 +987,18 @@ impl MpvController {
             .set_property_str(sess.handle.0, "sub-delay", &format!("{clamped:.2}"))
     }
 
+    pub fn set_audio_delay(&self, delay_secs: f64) -> Result<(), String> {
+        let guard = self.session.lock().map_err(|_| "Session lock poisoned")?;
+        let sess = guard.as_ref().ok_or("No active mpv session")?;
+        let clamped = if delay_secs.is_finite() {
+            delay_secs.clamp(-5.0, 5.0)
+        } else {
+            0.0
+        };
+        sess.api
+            .set_property_str(sess.handle.0, "audio-delay", &format!("{clamped:.3}"))
+    }
+
     pub fn update_subtitle_appearance(&self, appearance: &SubtitleAppearance) -> Result<(), String> {
         let guard = self.session.lock().map_err(|_| "Session lock poisoned")?;
         let sess = guard.as_ref().ok_or("No active mpv session")?;

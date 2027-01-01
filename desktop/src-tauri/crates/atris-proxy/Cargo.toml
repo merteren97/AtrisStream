@@ -13,3 +13,5 @@ url = "2"
 serde = { version = "1", features = ["derive"] }
 atris-core = { path = "../atris-core" }
 futures-util = "0.3"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }

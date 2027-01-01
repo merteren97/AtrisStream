@@ -18,6 +18,8 @@ const DEVICE_LOCAL_PREF_KEYS: &[&str] = &[
     "ambientVideo",
     "subtitleAppearance",
     "hasSeenCategoryOrderHint",
+    "manualAudioSync",
+    "audioSyncOffsetMs",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -2432,7 +2434,9 @@ impl AtrisStorage {
                     }
                     continue;
                 }
-                let local_ts = self.get_source_by_id(id)?.map(|s| s.added_at);
+                let existing_src = self.get_source_by_id(id)?;
+                let local_ts = existing_src.as_ref().map(|s| s.added_at);
+                let existing_raw_config = existing_src.and_then(|s| s.raw_config);
                 if local_ts.is_none_or(|t| updated_at > t) {
                     let supported_types: Vec<MediaType> = item
                         .get("supported_types_json")
@@ -2477,7 +2481,8 @@ impl AtrisStorage {
                         is_built_in: false,
                         supported_types,
                         languages,
-                        raw_config: None,
+                        // Preserve local plugin script/config! Cloud sync never ships raw_config.
+                        raw_config: existing_raw_config,
                         added_at: item
                             .get("added_at")
                             .and_then(serde_json::Value::as_i64)

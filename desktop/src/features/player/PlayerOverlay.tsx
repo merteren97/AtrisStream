@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { PlayerControls, type Panel } from "./PlayerControls";
 import { AmbientBars } from "./AmbientBars";
-import { PlaybackSettings } from "./PlaybackSettings";
+import { PlaybackSettings, clampAudioSyncMs } from "./PlaybackSettings";
 import {
   NATIVE_AUDIO_SWITCH_GUARD_MS,
   audioChoice,
@@ -315,6 +315,18 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   const [subSearchNotice, setSubSearchNotice] = useState<string | null>(null);
   const [subDelaySecs, setSubDelaySecs] = useState(0);
   const [mpvReadyEpoch, setMpvReadyEpoch] = useState(0);
+  const manualAudioSync = Boolean(prefs.manualAudioSync);
+  const manualAudioOffsetMs = clampAudioSyncMs(prefs.audioSyncOffsetMs ?? 0);
+  const effectiveProxyAudioSyncMs: number | null = manualAudioSync
+    ? manualAudioOffsetMs
+    : null;
+  const effectiveProxyAudioSyncMsRef = useRef<number | null>(
+    effectiveProxyAudioSyncMs
+  );
+  effectiveProxyAudioSyncMsRef.current = effectiveProxyAudioSyncMs;
+  const appliedWebViewAudioSyncRef = useRef<number | null>(
+    effectiveProxyAudioSyncMs
+  );
 
   const subFileInputRef = useRef<HTMLInputElement>(null);
   const fallbackTrackRef = useRef<HTMLTrackElement>(null);
@@ -1310,7 +1322,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           ? await api.registerProxyStream(
               activeStream.url,
               activeStream.headers,
-              activeStream.format
+              activeStream.format,
+              effectiveProxyAudioSyncMsRef.current === null ? null : 0
             )
           : activeStream.url;
         if (cancelled || exitingRef.current) return;
@@ -1431,6 +1444,38 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     }
   }, [useLibmpv, mpvReadyEpoch, selectedSubIdx, allSubtitles, mpvSubTracks, resolveMpvSid]);
 
+  // Live-update libmpv manual audio delay without restarting playback
+  useEffect(() => {
+    if (!useLibmpv || mpvReadyEpoch === 0) return;
+    const delaySecs = manualAudioSync ? manualAudioOffsetMs / 1000 : 0;
+    void api.mpvSetAudioDelay(delaySecs).catch(() => {});
+  }, [useLibmpv, mpvReadyEpoch, manualAudioSync, manualAudioOffsetMs]);
+
+  // Debounced proxy reload when manual audio sync mode or offset changes on WebView / iOS / Android
+  useEffect(() => {
+    if (useLibmpv || !activeStream || exitingRef.current) {
+      appliedWebViewAudioSyncRef.current = effectiveProxyAudioSyncMs;
+      return;
+    }
+    if (appliedWebViewAudioSyncRef.current === effectiveProxyAudioSyncMs) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (exitingRef.current) return;
+      appliedWebViewAudioSyncRef.current = effectiveProxyAudioSyncMs;
+      const video = videoRef.current;
+      resumeOverrideRef.current = {
+        posMs:
+          video && Number.isFinite(video.currentTime)
+            ? Math.floor(video.currentTime * 1000)
+            : latestPosRef.current,
+        autoPlay: video ? !video.paused : !pausedRef.current,
+      };
+      setProxyEpoch((e) => e + 1);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [useLibmpv, activeStream, effectiveProxyAudioSyncMs]);
+
   // Live-update libmpv subtitle appearance without restarting playback
   useEffect(() => {
     if (!useLibmpv || !mpvLoadedRef.current) return;
@@ -1543,10 +1588,12 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       setBuffering(true);
       setErrorMsg(null);
       try {
+        appliedWebViewAudioSyncRef.current = effectiveProxyAudioSyncMsRef.current;
         const proxyUrl = await api.registerProxyStream(
           activeStream.url,
           activeStream.headers,
-          activeStream.format
+          activeStream.format,
+          effectiveProxyAudioSyncMsRef.current
         );
         if (cancelled || exitingRef.current) return;
         setReconnectingProxy(false);

@@ -141,8 +141,10 @@ dependencies = [
 name = "atris-proxy"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "atris-core",
  "axum",
+ "cbc",
  "flate2",
  "futures-util",
  "reqwest 0.12.28",

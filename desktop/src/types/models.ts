@@ -338,6 +338,8 @@ export interface AppPreferences {
   categoryOrder?: CategoryType[] | null;
   defaultCategory?: DefaultCategory | null;
   hasSeenCategoryOrderHint?: boolean;
+  manualAudioSync?: boolean;
+  audioSyncOffsetMs?: number;
 }
 
 export interface PlayerCapabilities {

@@ -74,7 +74,30 @@ impl SourceManager {
     }
 
     async fn get_provider(&self, source_id: &str) -> Result<Arc<dyn MediaProvider>, SourceError> {
-        if let Some(src) = self.storage.get_source_by_id(source_id)? {
+        if let Some(mut src) = self.storage.get_source_by_id(source_id)? {
+            // Self-heal JS/JSON sources whose raw_config was wiped by an older sync build.
+            if !src.is_built_in
+                && matches!(
+                    src.driver_type,
+                    SourceDriverType::JS_PLUGIN | SourceDriverType::JSON_MANIFEST
+                )
+                && src
+                    .raw_config
+                    .as_deref()
+                    .is_none_or(|r| r.trim().is_empty())
+            {
+                if let Some(manifest_url) = src
+                    .manifest_url
+                    .as_deref()
+                    .filter(|u| !u.trim().is_empty())
+                {
+                    if let Ok(healed) = self.add_source_from_url(manifest_url).await {
+                        if let Some(found) = healed.into_iter().find(|s| s.id == source_id) {
+                            src = found;
+                        }
+                    }
+                }
+            }
             return self.build_provider(&src).await;
         }
         if matches!(

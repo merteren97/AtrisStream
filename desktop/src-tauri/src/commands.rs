@@ -906,12 +906,14 @@ pub async fn register_proxy_stream(
     url: String,
     headers: Option<HashMap<String, String>>,
     format: Option<String>,
+    audio_sync_ms: Option<i64>,
 ) -> Result<String, String> {
     state.proxy.ensure_alive().await?;
-    Ok(state.proxy.register_stream_with_format(
+    Ok(state.proxy.register_stream_with_options(
         url,
         headers.unwrap_or_default(),
         format.as_deref(),
+        audio_sync_ms,
     ))
 }
 
@@ -1139,6 +1141,14 @@ pub async fn mpv_set_sub_delay(
     delay_secs: f64,
 ) -> Result<(), String> {
     state.mpv.set_sub_delay(delay_secs)
+}
+
+#[tauri::command]
+pub async fn mpv_set_audio_delay(
+    state: State<'_, AppState>,
+    delay_secs: f64,
+) -> Result<(), String> {
+    state.mpv.set_audio_delay(delay_secs)
 }
 
 #[tauri::command]
@@ -1373,7 +1383,18 @@ pub async fn cloud_sync_now(state: State<'_, AppState>) -> Result<CloudSyncResul
     let client = CloudSyncClient::new()?;
     let result = client.sync_now(&state.storage).await?;
     if result.pulled_count > 0 {
-        // SourceManager loads installed sources dynamically from storage; ensure default repo state is initialized.
+        // Hydrate raw_config for any JS/JSON source whose metadata was pulled from cloud
+        // (or previously wiped) so SourceManager never fails with "Missing raw_config".
+        if let Ok(all_sources) = state.storage.get_all_sources() {
+            for src in all_sources {
+                if src.is_built_in || src.raw_config.as_deref().is_some_and(|r| !r.trim().is_empty()) {
+                    continue;
+                }
+                if let Some(manifest_url) = src.manifest_url.as_deref().filter(|u| !u.trim().is_empty()) {
+                    let _ = state.sources.add_source_from_url(manifest_url).await;
+                }
+            }
+        }
         let _ = state.sources.initialize().await;
     }
     Ok(result)

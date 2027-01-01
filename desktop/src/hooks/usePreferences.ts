@@ -32,6 +32,8 @@ const DEFAULT_PREFS: AppPreferences = {
   categoryOrder: null,
   defaultCategory: null,
   hasSeenCategoryOrderHint: false,
+  manualAudioSync: false,
+  audioSyncOffsetMs: 0,
 };
 
 function syncablePrefsSnapshot(p: AppPreferences): string {

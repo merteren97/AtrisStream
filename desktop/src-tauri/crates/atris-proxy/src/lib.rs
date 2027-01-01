@@ -1,3 +1,5 @@
+mod ts_sync;
+
 use atris_core::SubtitleFormat;
 use axum::{
     body::{Body, Bytes},
@@ -8,7 +10,7 @@ use axum::{
     Router,
 };
 use flate2::read::GzDecoder;
-use futures_util::{stream, StreamExt};
+use futures_util::{future::join_all, stream, StreamExt};
 use serde::Deserialize;
 use std::{
     collections::{HashMap, VecDeque},
@@ -21,6 +23,11 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::net::TcpListener;
+use ts_sync::{
+    compute_auto_audio_delta_ticks, decrypt_aes128_cbc_full, decrypt_aes128_cbc_prefix,
+    extract_first_ts_timestamps, iv_from_media_sequence, parse_ext_x_key, parse_first_segment,
+    parse_master_renditions, shift_mpegts_timestamps, MasterRenditions, ShiftMode, TICKS_PER_MS,
+};
 use url::{Host, Url};
 use uuid::Uuid;
 
@@ -31,6 +38,10 @@ const SUBTITLE_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 const LIVENESS_CACHE_MS: u64 = 5_000;
 const MAX_SNIFFED_HLS_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TEXT_ASSET_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TS_SHIFT_SEGMENT_BYTES: usize = 64 * 1024 * 1024;
+const TS_PROBE_PREFIX_BYTES: usize = 32 * 1024;
+const TS_AUTO_PROBE_TIMEOUT: Duration = Duration::from_millis(2_500);
+const MAX_MANUAL_AUDIO_SYNC_MS: i64 = 5_000;
 const INTERNAL_PLAYLIST_XOR_KEY_HEADER: &str = "x-atris-playlist-xor-key";
 const METRICS_LOG_INTERVAL_MS: u64 = 10_000;
 
@@ -144,6 +155,22 @@ fn now_epoch_ms() -> u64 {
 struct RegisteredStream {
     url: String,
     headers: HashMap<String, String>,
+    /// `None` = automatic PTS self-heal; `Some(ms)` = explicit manual audio offset in ms.
+    audio_sync_override_ms: Option<i64>,
+}
+
+#[derive(Clone, Copy)]
+struct RenditionShiftDirective {
+    shift_ticks: i64,
+    mode: ShiftMode,
+}
+
+#[derive(Clone)]
+struct SegmentShiftPlan {
+    shift_ticks: i64,
+    mode: ShiftMode,
+    aes128_key_url: Option<String>,
+    explicit_iv: Option<[u8; 16]>,
 }
 
 #[derive(Clone)]
@@ -307,6 +334,10 @@ struct ProxyState {
     subtitles: Arc<RwLock<Registry<RegisteredSubtitle>>>,
     subtitle_cache: Arc<RwLock<SubtitleCache>>,
     disguised_mime_cache: Arc<RwLock<DisguisedMimeCache>>,
+    rendition_shifts: Arc<RwLock<Registry<RenditionShiftDirective>>>,
+    segment_shift_plans: Arc<RwLock<Registry<SegmentShiftPlan>>>,
+    aes_key_cache: Arc<RwLock<Registry<[u8; 16]>>>,
+    auto_sync_cache: Arc<RwLock<Registry<HashMap<String, i64>>>>,
     allow_loopback_upstream: Arc<AtomicBool>,
     metrics: Arc<ProxyMetrics>,
 }
@@ -370,6 +401,10 @@ impl StreamProxyServer {
             subtitles: Arc::new(RwLock::new(Registry::default())),
             subtitle_cache: Arc::new(RwLock::new(SubtitleCache::default())),
             disguised_mime_cache: Arc::new(RwLock::new(DisguisedMimeCache::default())),
+            rendition_shifts: Arc::new(RwLock::new(Registry::default())),
+            segment_shift_plans: Arc::new(RwLock::new(Registry::default())),
+            aes_key_cache: Arc::new(RwLock::new(Registry::default())),
+            auto_sync_cache: Arc::new(RwLock::new(Registry::default())),
             allow_loopback_upstream: Arc::new(AtomicBool::new(false)),
             metrics: Arc::new(ProxyMetrics::from_env()),
         };
@@ -504,7 +539,7 @@ impl StreamProxyServer {
     }
 
     pub fn register_stream(&self, url: String, headers: HashMap<String, String>) -> String {
-        self.register_stream_with_format(url, headers, None)
+        self.register_stream_with_options(url, headers, None, None)
     }
 
     pub fn register_stream_with_format(
@@ -512,6 +547,16 @@ impl StreamProxyServer {
         url: String,
         headers: HashMap<String, String>,
         format: Option<&str>,
+    ) -> String {
+        self.register_stream_with_options(url, headers, format, None)
+    }
+
+    pub fn register_stream_with_options(
+        &self,
+        url: String,
+        headers: HashMap<String, String>,
+        format: Option<&str>,
+        audio_sync_override_ms: Option<i64>,
     ) -> String {
         let id = Uuid::new_v4().to_string();
         let is_hls = format.is_some_and(|f| f.eq_ignore_ascii_case("hls"))
@@ -527,8 +572,17 @@ impl StreamProxyServer {
                             .to_ascii_lowercase()
                             .ends_with(".mp4")
                     }));
+        let clamped_override =
+            audio_sync_override_ms.map(|ms| ms.clamp(-MAX_MANUAL_AUDIO_SYNC_MS, MAX_MANUAL_AUDIO_SYNC_MS));
         if let Ok(mut reg) = self.state.streams.write() {
-            reg.insert(id.clone(), RegisteredStream { url, headers });
+            reg.insert(
+                id.clone(),
+                RegisteredStream {
+                    url,
+                    headers,
+                    audio_sync_override_ms: clamped_override,
+                },
+            );
         }
         let suffix = if is_hls {
             ".m3u8"
@@ -718,6 +772,9 @@ struct AssetQuery {
     #[serde(rename = "ref")]
     ref_id: Option<String>,
     t: Option<String>,
+    ts: Option<String>,
+    sp: Option<String>,
+    sq: Option<u64>,
 }
 
 fn unauthorized_response() -> Response {
@@ -857,6 +914,7 @@ async fn handle_stream(
         &entry.headers,
         clean_id,
         &incoming_headers,
+        None,
     )
     .await
 }
@@ -892,6 +950,35 @@ async fn handle_proxy_asset(
     };
 
     state.metrics.record_asset_request();
+
+    if let Some(plan_id) = query.sp.as_deref() {
+        let plan = state
+            .segment_shift_plans
+            .read()
+            .ok()
+            .and_then(|reg| reg.get(plan_id).cloned());
+        if let Some(plan) = plan {
+            return proxy_shifted_ts_segment(
+                &state,
+                method,
+                &target_url,
+                &custom_headers,
+                &plan,
+                query.sq.unwrap_or(0),
+                &incoming_headers,
+            )
+            .await;
+        }
+    }
+
+    let rendition_shift = query.ts.as_deref().and_then(|dir_id| {
+        state
+            .rendition_shifts
+            .read()
+            .ok()
+            .and_then(|reg| reg.get(dir_id).copied())
+    });
+
     proxy_media_url(
         &state,
         method,
@@ -899,6 +986,7 @@ async fn handle_proxy_asset(
         &custom_headers,
         &ref_id,
         &incoming_headers,
+        rendition_shift,
     )
     .await
 }
@@ -1112,6 +1200,7 @@ async fn proxy_media_url(
     custom_headers: &HashMap<String, String>,
     ref_id: &str,
     incoming_headers: &HeaderMap,
+    rendition_shift: Option<RenditionShiftDirective>,
 ) -> Response {
     if let Err((status, msg)) = validate_upstream_url(
         target_url,
@@ -1188,14 +1277,14 @@ async fn proxy_media_url(
         };
 
         return build_rewritten_hls_response(
+            state,
             &playlist_text,
             custom_headers,
             &final_url,
-            state.port.load(Ordering::Acquire),
             ref_id,
-            &state.auth_token,
-            &state.metrics,
-        );
+            rendition_shift,
+        )
+        .await;
     }
 
     let is_vtt_asset = Url::parse(&final_url)
@@ -1377,14 +1466,14 @@ async fn proxy_media_url(
                 if !exceeded {
                     if let Ok(playlist_text) = String::from_utf8(buf) {
                         return build_rewritten_hls_response(
+                            state,
                             &playlist_text,
                             custom_headers,
                             &final_url,
-                            state.port.load(Ordering::Acquire),
                             ref_id,
-                            &state.auth_token,
-                            &state.metrics,
-                        );
+                            rendition_shift,
+                        )
+                        .await;
                     }
                 }
                 state.metrics.record_upstream_error();
@@ -1445,19 +1534,505 @@ where
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-fn build_rewritten_hls_response(
+async fn fetch_aes128_key_cached(
+    state: &ProxyState,
+    key_url: &str,
+    custom_headers: &HashMap<String, String>,
+) -> Result<[u8; 16], String> {
+    if let Ok(cache) = state.aes_key_cache.read() {
+        if let Some(&key) = cache.get(key_url) {
+            return Ok(key);
+        }
+    }
+    validate_upstream_url(
+        key_url,
+        state.allow_loopback_upstream.load(Ordering::Acquire),
+    )
+    .map_err(|(_, msg)| msg)?;
+
+    let empty = HeaderMap::new();
+    let req_headers = build_upstream_headers_with_opts(custom_headers, &empty, false, true);
+    let resp = state
+        .media_client
+        .get(key_url)
+        .headers(req_headers)
+        .send()
+        .await
+        .map_err(|e| format!("AES key fetch failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("AES key HTTP {}", resp.status().as_u16()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("AES key read failed: {e}"))?;
+    if bytes.len() != 16 {
+        return Err(format!("AES key length {} != 16", bytes.len()));
+    }
+    let mut key = [0u8; 16];
+    key.copy_from_slice(&bytes);
+    if let Ok(mut cache) = state.aes_key_cache.write() {
+        cache.insert(key_url.to_string(), key);
+    }
+    Ok(key)
+}
+
+async fn fetch_playlist_text_for_probe(
+    state: &ProxyState,
+    url: &str,
+    custom_headers: &HashMap<String, String>,
+) -> Option<(String, String)> {
+    validate_upstream_url(url, state.allow_loopback_upstream.load(Ordering::Acquire)).ok()?;
+    let empty = HeaderMap::new();
+    let req_headers = build_upstream_headers_with_opts(custom_headers, &empty, false, false);
+    let resp = state.client.get(url).headers(req_headers).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let final_url = resp.url().to_string();
+    let raw = read_text_with_limit_err(resp, MAX_TEXT_ASSET_BYTES, "M3U8-probe")
+        .await
+        .ok()?;
+    Some((final_url, maybe_decrypt_hls_playlist(&raw, custom_headers)))
+}
+
+async fn fetch_segment_prefix_for_probe(
+    state: &ProxyState,
+    seg_url: &str,
+    custom_headers: &HashMap<String, String>,
+) -> Option<Vec<u8>> {
+    validate_upstream_url(
+        seg_url,
+        state.allow_loopback_upstream.load(Ordering::Acquire),
+    )
+    .ok()?;
+    let empty = HeaderMap::new();
+    let req_headers = build_upstream_headers_with_opts(custom_headers, &empty, false, true);
+    let resp = state
+        .media_client
+        .get(seg_url)
+        .headers(req_headers)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let mut stream = resp.bytes_stream();
+    let mut buf = Vec::with_capacity(TS_PROBE_PREFIX_BYTES);
+    while let Some(item) = stream.next().await {
+        let chunk = item.ok()?;
+        let remaining = TS_PROBE_PREFIX_BYTES.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        buf.extend_from_slice(&chunk[..take]);
+        if buf.len() >= TS_PROBE_PREFIX_BYTES {
+            break;
+        }
+    }
+    if buf.is_empty() {
+        None
+    } else {
+        Some(buf)
+    }
+}
+
+async fn probe_rendition_first_timestamps(
+    state: &ProxyState,
+    playlist_url: &str,
+    custom_headers: &HashMap<String, String>,
+) -> Option<ts_sync::TsFirstTimestamps> {
+    let (final_url, text) = fetch_playlist_text_for_probe(state, playlist_url, custom_headers).await?;
+    let seg = parse_first_segment(&text, &final_url)?;
+    if seg.has_init_map || seg.has_unsupported_drm {
+        return None;
+    }
+    let prefix = fetch_segment_prefix_for_probe(state, &seg.url, custom_headers).await?;
+    let ts_bytes = if let Some(key_spec) = seg.key {
+        if key_spec.method == "AES-128" {
+            let key_url = key_spec.uri?;
+            let key = fetch_aes128_key_cached(state, &key_url, custom_headers)
+                .await
+                .ok()?;
+            let iv = key_spec
+                .iv
+                .unwrap_or_else(|| iv_from_media_sequence(seg.media_sequence));
+            decrypt_aes128_cbc_prefix(&prefix, &key, &iv).ok()?
+        } else {
+            return None;
+        }
+    } else {
+        prefix
+    };
+    extract_first_ts_timestamps(&ts_bytes)
+}
+
+async fn probe_master_audio_offsets(
+    state: &ProxyState,
+    master: &MasterRenditions,
+    custom_headers: &HashMap<String, String>,
+) -> HashMap<String, i64> {
+    let Some(video_url) = master.video_variants.first() else {
+        return HashMap::new();
+    };
+    if master.audio_renditions.is_empty() {
+        return HashMap::new();
+    }
+
+    let video_fut = probe_rendition_first_timestamps(state, video_url, custom_headers);
+    let audio_futs = master
+        .audio_renditions
+        .iter()
+        .take(6)
+        .map(|url| async move {
+            let ts = probe_rendition_first_timestamps(state, url, custom_headers).await;
+            (url.clone(), ts)
+        });
+
+    let (video_ts, audio_results) = tokio::join!(video_fut, join_all(audio_futs));
+    let Some(video_ref) = video_ts.and_then(|t| t.video_reference()) else {
+        return HashMap::new();
+    };
+
+    let mut offsets = HashMap::new();
+    for (audio_url, audio_ts) in audio_results {
+        if let Some(audio_ref) = audio_ts.and_then(|t| t.audio_reference()) {
+            let delta = compute_auto_audio_delta_ticks(video_ref, audio_ref);
+            if delta != 0 {
+                offsets.insert(audio_url, delta);
+            }
+        }
+    }
+    offsets
+}
+
+async fn proxy_shifted_ts_segment(
+    state: &ProxyState,
+    method: Method,
+    target_url: &str,
+    custom_headers: &HashMap<String, String>,
+    plan: &SegmentShiftPlan,
+    media_seq: u64,
+    incoming_headers: &HeaderMap,
+) -> Response {
+    if let Err((status, msg)) = validate_upstream_url(
+        target_url,
+        state.allow_loopback_upstream.load(Ordering::Acquire),
+    ) {
+        return cors_error_response(status, msg);
+    }
+
+    let is_head = method == Method::HEAD;
+    let empty_incoming = HeaderMap::new();
+    let req_headers =
+        build_upstream_headers_with_opts(custom_headers, &empty_incoming, false, true);
+    let resp = match state
+        .media_client
+        .get(target_url)
+        .headers(req_headers)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            state.metrics.record_upstream_error();
+            return cors_error_response(StatusCode::BAD_GATEWAY, format!("Upstream error: {e}"));
+        }
+    };
+
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+    if !status.is_success() {
+        state.metrics.record_upstream_error();
+        return cors_error_response(status, format!("Segment upstream HTTP {}", status.as_u16()));
+    }
+
+    if let Some(len) = resp.content_length() {
+        if len as usize > MAX_TS_SHIFT_SEGMENT_BYTES {
+            return cors_error_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Segment exceeds shift buffer limit",
+            );
+        }
+    }
+
+    let mut raw = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(chunk) => {
+                if raw.len().saturating_add(chunk.len()) > MAX_TS_SHIFT_SEGMENT_BYTES {
+                    return cors_error_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "Segment exceeds shift buffer limit",
+                    );
+                }
+                raw.extend_from_slice(&chunk);
+            }
+            Err(e) => {
+                state.metrics.record_upstream_error();
+                return cors_error_response(
+                    StatusCode::BAD_GATEWAY,
+                    format!("Upstream segment error: {e}"),
+                );
+            }
+        }
+    }
+
+    let mut out_bytes = if let Some(key_url) = plan.aes128_key_url.as_deref() {
+        match fetch_aes128_key_cached(state, key_url, custom_headers).await {
+            Ok(key) => {
+                let iv = plan
+                    .explicit_iv
+                    .unwrap_or_else(|| iv_from_media_sequence(media_seq));
+                match decrypt_aes128_cbc_full(&raw, &key, &iv) {
+                    Ok(plain) => plain,
+                    Err(e) => {
+                        state.metrics.record_upstream_error();
+                        return cors_error_response(StatusCode::BAD_GATEWAY, e);
+                    }
+                }
+            }
+            Err(e) => {
+                state.metrics.record_upstream_error();
+                return cors_error_response(StatusCode::BAD_GATEWAY, e);
+            }
+        }
+    } else {
+        raw
+    };
+
+    shift_mpegts_timestamps(&mut out_bytes, plan.shift_ticks, plan.mode);
+    let payload = Bytes::from(out_bytes);
+    let total = payload.len();
+    state.metrics.record_media_response();
+    state.metrics.record_media_bytes(total as u64);
+
+    if let Some(range_val) = incoming_headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some((start, end)) = parse_byte_range(range_val, total) {
+            let slice = payload.slice(start..=end);
+            let len = slice.len();
+            return cors_headers(Response::builder().status(StatusCode::PARTIAL_CONTENT))
+                .header(header::CONTENT_TYPE, "video/mp2t")
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(
+                    header::CONTENT_RANGE,
+                    format!("bytes {start}-{end}/{total}"),
+                )
+                .header(header::CONTENT_LENGTH, len.to_string())
+                .body(if is_head {
+                    Body::empty()
+                } else {
+                    Body::from(slice)
+                })
+                .unwrap_or_else(|_| {
+                    cors_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Response build error")
+                });
+        }
+        return cors_headers(Response::builder().status(StatusCode::RANGE_NOT_SATISFIABLE))
+            .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+            .body(Body::empty())
+            .unwrap_or_else(|_| {
+                cors_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Response build error")
+            });
+    }
+
+    cors_headers(Response::builder().status(StatusCode::OK))
+        .header(header::CONTENT_TYPE, "video/mp2t")
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, total.to_string())
+        .body(if is_head {
+            Body::empty()
+        } else {
+            Body::from(payload)
+        })
+        .unwrap_or_else(|_| {
+            cors_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Response build error")
+        })
+}
+
+async fn build_rewritten_hls_response(
+    state: &ProxyState,
     playlist_text: &str,
     custom_headers: &HashMap<String, String>,
     final_url: &str,
-    proxy_port: u16,
     ref_id: &str,
-    auth_token: &str,
-    metrics: &ProxyMetrics,
+    rendition_shift: Option<RenditionShiftDirective>,
 ) -> Response {
+    let proxy_port = state.port.load(Ordering::Acquire);
+    let auth_token = &state.auth_token;
     let decrypted_text = maybe_decrypt_hls_playlist(playlist_text, custom_headers);
-    let rewritten =
-        rewrite_m3u8_playlist(&decrypted_text, final_url, proxy_port, ref_id, auth_token);
-    metrics.record_hls_playlist(rewritten.len() as u64);
+
+    let audio_sync_override_ms = if !ref_id.is_empty() {
+        state
+            .streams
+            .read()
+            .ok()
+            .and_then(|reg| reg.get(ref_id).and_then(|s| s.audio_sync_override_ms))
+    } else {
+        None
+    };
+
+    let is_master = decrypted_text.contains("#EXT-X-STREAM-INF:")
+        || decrypted_text.contains("#EXT-X-MEDIA:");
+    let is_media = decrypted_text.contains("#EXTINF:");
+
+    let rewritten = if is_master && rendition_shift.is_none() {
+        let master = parse_master_renditions(&decrypted_text, final_url);
+        let mut rendition_directives: HashMap<String, String> = HashMap::new();
+
+        if !master.audio_renditions.is_empty() {
+            match audio_sync_override_ms {
+                None => {
+                    // Auto Self-Heal mode: probe seg[0] PTS/DTS (cached per stream+master)
+                    let cache_key = format!("{ref_id}\0{final_url}");
+                    let offsets = if let Some(hit) = state
+                        .auto_sync_cache
+                        .read()
+                        .ok()
+                        .and_then(|c| c.get(&cache_key).cloned())
+                    {
+                        hit
+                    } else {
+                        let probed = tokio::time::timeout(
+                            TS_AUTO_PROBE_TIMEOUT,
+                            probe_master_audio_offsets(state, &master, custom_headers),
+                        )
+                        .await
+                        .unwrap_or_default();
+                        if let Ok(mut c) = state.auto_sync_cache.write() {
+                            c.insert(cache_key, probed.clone());
+                        }
+                        probed
+                    };
+                    if let Ok(mut reg) = state.rendition_shifts.write() {
+                        for (audio_url, delta_ticks) in offsets {
+                            if delta_ticks != 0 {
+                                let id = Uuid::new_v4().simple().to_string();
+                                reg.insert(
+                                    id.clone(),
+                                    RenditionShiftDirective {
+                                        shift_ticks: delta_ticks,
+                                        mode: ShiftMode::AllStreams,
+                                    },
+                                );
+                                rendition_directives.insert(audio_url, id);
+                            }
+                        }
+                    }
+                }
+                Some(manual_ms) if manual_ms > 0 => {
+                    if let Ok(mut reg) = state.rendition_shifts.write() {
+                        let id = Uuid::new_v4().simple().to_string();
+                        reg.insert(
+                            id.clone(),
+                            RenditionShiftDirective {
+                                shift_ticks: manual_ms * TICKS_PER_MS,
+                                mode: ShiftMode::AllStreams,
+                            },
+                        );
+                        for audio_url in &master.audio_renditions {
+                            rendition_directives.insert(audio_url.clone(), id.clone());
+                        }
+                    }
+                }
+                Some(manual_ms) if manual_ms < 0 => {
+                    // Negative audio offset = shift video forward (zero underflow!)
+                    if let Ok(mut reg) = state.rendition_shifts.write() {
+                        let id = Uuid::new_v4().simple().to_string();
+                        reg.insert(
+                            id.clone(),
+                            RenditionShiftDirective {
+                                shift_ticks: (-manual_ms) * TICKS_PER_MS,
+                                mode: ShiftMode::AllStreams,
+                            },
+                        );
+                        for video_url in &master.video_variants {
+                            rendition_directives.insert(video_url.clone(), id.clone());
+                        }
+                    }
+                }
+                Some(_) => {}
+            }
+        } else if let Some(manual_ms) = audio_sync_override_ms {
+            if manual_ms != 0 && !master.video_variants.is_empty() {
+                let directive = if manual_ms > 0 {
+                    RenditionShiftDirective {
+                        shift_ticks: manual_ms * TICKS_PER_MS,
+                        mode: ShiftMode::AudioOnlyInMuxed,
+                    }
+                } else {
+                    RenditionShiftDirective {
+                        shift_ticks: (-manual_ms) * TICKS_PER_MS,
+                        mode: ShiftMode::VideoOnlyInMuxed,
+                    }
+                };
+                if let Ok(mut reg) = state.rendition_shifts.write() {
+                    let id = Uuid::new_v4().simple().to_string();
+                    reg.insert(id.clone(), directive);
+                    for video_url in &master.video_variants {
+                        rendition_directives.insert(video_url.clone(), id.clone());
+                    }
+                }
+            }
+        }
+
+        if rendition_directives.is_empty() {
+            rewrite_m3u8_playlist(&decrypted_text, final_url, proxy_port, ref_id, auth_token)
+        } else {
+            rewrite_master_playlist_with_directives(
+                &decrypted_text,
+                final_url,
+                proxy_port,
+                ref_id,
+                auth_token,
+                &rendition_directives,
+            )
+        }
+    } else if is_media {
+        let effective_directive = rendition_shift.or_else(|| {
+            let manual_ms = audio_sync_override_ms?;
+            if manual_ms == 0 {
+                return None;
+            }
+            if manual_ms > 0 {
+                Some(RenditionShiftDirective {
+                    shift_ticks: manual_ms * TICKS_PER_MS,
+                    mode: ShiftMode::AudioOnlyInMuxed,
+                })
+            } else {
+                Some(RenditionShiftDirective {
+                    shift_ticks: (-manual_ms) * TICKS_PER_MS,
+                    mode: ShiftMode::VideoOnlyInMuxed,
+                })
+            }
+        });
+
+        let has_fmp4_or_drm = decrypted_text.contains("#EXT-X-MAP:")
+            || decrypted_text.contains("METHOD=SAMPLE-AES");
+
+        if let Some(dir) = effective_directive.filter(|d| d.shift_ticks != 0 && !has_fmp4_or_drm) {
+            rewrite_media_playlist_with_shift(
+                state,
+                &decrypted_text,
+                final_url,
+                proxy_port,
+                ref_id,
+                auth_token,
+                dir,
+            )
+        } else {
+            rewrite_m3u8_playlist(&decrypted_text, final_url, proxy_port, ref_id, auth_token)
+        }
+    } else {
+        rewrite_m3u8_playlist(&decrypted_text, final_url, proxy_port, ref_id, auth_token)
+    };
+
+    state.metrics.record_hls_playlist(rewritten.len() as u64);
 
     let builder = cors_headers(Response::builder().status(StatusCode::OK))
         .header(
@@ -2064,12 +2639,145 @@ pub fn rewrite_m3u8_playlist(
     out
 }
 
+fn rewrite_master_playlist_with_directives(
+    playlist: &str,
+    base_url: &str,
+    proxy_port: u16,
+    ref_id: &str,
+    auth_token: &str,
+    directives: &HashMap<String, String>,
+) -> String {
+    let base = Url::parse(base_url).ok();
+    let mut out = String::with_capacity(playlist.len() + 256);
+
+    for raw_line in playlist.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            out.push('\n');
+            continue;
+        }
+        if line.starts_with('#') {
+            let normalized_tag = normalize_stream_inf_bandwidth(line);
+            let rewritten_tag = rewrite_m3u8_uri_attributes_with_directives(
+                &normalized_tag,
+                base.as_ref(),
+                proxy_port,
+                ref_id,
+                auth_token,
+                Some(directives),
+            );
+            out.push_str(&rewritten_tag);
+            out.push('\n');
+        } else {
+            let resolved = resolve_url(base.as_ref(), line.trim());
+            let mut proxied = make_proxy_asset_url(&resolved, proxy_port, ref_id, auth_token);
+            if let Some(dir_id) = directives.get(&resolved) {
+                proxied.push_str("&ts=");
+                proxied.push_str(dir_id);
+            }
+            out.push_str(&proxied);
+            out.push('\n');
+        }
+    }
+
+    out
+}
+
+fn rewrite_media_playlist_with_shift(
+    state: &ProxyState,
+    playlist: &str,
+    base_url: &str,
+    proxy_port: u16,
+    ref_id: &str,
+    auth_token: &str,
+    directive: RenditionShiftDirective,
+) -> String {
+    let base = Url::parse(base_url).ok();
+    let mut out = String::with_capacity(playlist.len() + 256);
+    let mut media_seq: u64 = 0;
+
+    let register_plan = |aes128_key_url: Option<String>, explicit_iv: Option<[u8; 16]>| -> String {
+        let id = Uuid::new_v4().simple().to_string();
+        if let Ok(mut reg) = state.segment_shift_plans.write() {
+            reg.insert(
+                id.clone(),
+                SegmentShiftPlan {
+                    shift_ticks: directive.shift_ticks,
+                    mode: directive.mode,
+                    aes128_key_url,
+                    explicit_iv,
+                },
+            );
+        }
+        id
+    };
+
+    let mut active_plan_id = register_plan(None, None);
+
+    for raw_line in playlist.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            out.push('\n');
+            continue;
+        }
+        if line.starts_with('#') {
+            if let Some(seq_str) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+                media_seq = seq_str.trim().parse::<u64>().unwrap_or(0);
+            } else if line.starts_with("#EXT-X-KEY:") {
+                if let Some(spec) = parse_ext_x_key(line, base.as_ref()) {
+                    if spec.method == "AES-128" && spec.uri.is_some() {
+                        // Strip #EXT-X-KEY from the local rewritten playlist since atris-proxy
+                        // decrypts, shifts MPEG-TS timestamps, and serves clean TS over loopback.
+                        active_plan_id = register_plan(spec.uri, spec.iv);
+                        continue;
+                    } else if spec.method == "NONE" {
+                        active_plan_id = register_plan(None, None);
+                    }
+                }
+            }
+            let normalized_tag = normalize_stream_inf_bandwidth(line);
+            let rewritten_tag = rewrite_m3u8_uri_attributes(
+                &normalized_tag,
+                base.as_ref(),
+                proxy_port,
+                ref_id,
+                auth_token,
+            );
+            out.push_str(&rewritten_tag);
+            out.push('\n');
+        } else {
+            let resolved = resolve_url(base.as_ref(), line.trim());
+            let mut proxied = make_proxy_asset_url(&resolved, proxy_port, ref_id, auth_token);
+            proxied.push_str("&sp=");
+            proxied.push_str(&active_plan_id);
+            proxied.push_str("&sq=");
+            proxied.push_str(&media_seq.to_string());
+            media_seq = media_seq.saturating_add(1);
+            out.push_str(&proxied);
+            out.push('\n');
+        }
+    }
+
+    out
+}
+
 fn rewrite_m3u8_uri_attributes(
     line: &str,
     base: Option<&Url>,
     proxy_port: u16,
     ref_id: &str,
     auth_token: &str,
+) -> String {
+    rewrite_m3u8_uri_attributes_with_directives(line, base, proxy_port, ref_id, auth_token, None)
+}
+
+fn rewrite_m3u8_uri_attributes_with_directives(
+    line: &str,
+    base: Option<&Url>,
+    proxy_port: u16,
+    ref_id: &str,
+    auth_token: &str,
+    directives: Option<&HashMap<String, String>>,
 ) -> String {
     let mut result = String::with_capacity(line.len() + 64);
     let mut rest = line;
@@ -2081,7 +2789,11 @@ fn rewrite_m3u8_uri_attributes(
         if let Some(end_quote) = after_quote.find('"') {
             let uri_val = &after_quote[..end_quote];
             let resolved = resolve_url(base, uri_val);
-            let proxied = make_proxy_asset_url(&resolved, proxy_port, ref_id, auth_token);
+            let mut proxied = make_proxy_asset_url(&resolved, proxy_port, ref_id, auth_token);
+            if let Some(dir_id) = directives.and_then(|d| d.get(&resolved)) {
+                proxied.push_str("&ts=");
+                proxied.push_str(dir_id);
+            }
             result.push_str(&proxied);
             result.push('"');
             rest = &after_quote[end_quote + 1..];
@@ -4016,5 +4728,208 @@ audio/index.m3u8
         assert_eq!(hits.load(Ordering::SeqCst), 1);
 
         let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn auto_pts_self_heal_and_manual_audio_sync_end_to_end() {
+        use aes::Aes128;
+        use cbc::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
+        use ts_sync::{encode_pcr_base, encode_pes_timestamp, extract_first_ts_timestamps, TS_PACKET_SIZE, TS_SYNC_BYTE};
+
+        type Aes128CbcEnc = cbc::Encryptor<Aes128>;
+
+        let make_pkt = |pid: u16, stream_id: u8, pts: u64, dts: Option<u64>, pcr: Option<u64>| -> [u8; TS_PACKET_SIZE] {
+            let mut pkt = [0xFFu8; TS_PACKET_SIZE];
+            pkt[0] = TS_SYNC_BYTE;
+            pkt[1] = 0x40 | (((pid >> 8) & 0x1F) as u8);
+            pkt[2] = (pid & 0xFF) as u8;
+            let payload_off = if let Some(pcr_val) = pcr {
+                pkt[3] = 0x30;
+                pkt[4] = 7;
+                pkt[5] = 0x10;
+                pkt[6..12].copy_from_slice(&[0, 0, 0, 0, 0x7E, 0x00]);
+                encode_pcr_base(&mut pkt[6..12], pcr_val);
+                12
+            } else {
+                pkt[3] = 0x10;
+                4
+            };
+            let pes = &mut pkt[payload_off..];
+            pes[0] = 0x00;
+            pes[1] = 0x00;
+            pes[2] = 0x01;
+            pes[3] = stream_id;
+            pes[6] = 0x80;
+            if let Some(dts_val) = dts {
+                pes[7] = 0xC0;
+                pes[8] = 10;
+                pes[9] = 0x31;
+                pes[14] = 0x11;
+                encode_pes_timestamp(&mut pes[9..14], pts);
+                encode_pes_timestamp(&mut pes[14..19], dts_val);
+            } else {
+                pes[7] = 0x80;
+                pes[8] = 5;
+                pes[9] = 0x21;
+                encode_pes_timestamp(&mut pes[9..14], pts);
+            }
+            pkt
+        };
+
+        let encrypt_ts = |plain: &[u8], key: &[u8; 16], iv: &[u8; 16]| -> Vec<u8> {
+            let mut ct = vec![0u8; plain.len() + 16];
+            ct[..plain.len()].copy_from_slice(plain);
+            let len = Aes128CbcEnc::new_from_slices(key, iv)
+                .unwrap()
+                .encrypt_padded_mut::<Pkcs7>(&mut ct, plain.len())
+                .unwrap()
+                .len();
+            ct.truncate(len);
+            ct
+        };
+
+        let key = [0x42u8; 16];
+        let iv = iv_from_media_sequence(0);
+        // Reproduce exact One Piece FlixCloud PTS shift: vDTS=1.400s (126000), aPTS=2.356s (212040)
+        let video_plain = make_pkt(0x100, 0xE0, 133_470, Some(126_000), Some(120_000)).to_vec();
+        let audio_plain = make_pkt(0x101, 0xC0, 212_040, None, Some(203_040)).to_vec();
+        let video_ct = Arc::new(encrypt_ts(&video_plain, &key, &iv));
+        let audio_ct = Arc::new(encrypt_ts(&audio_plain, &key, &iv));
+
+        let v_ct = Arc::clone(&video_ct);
+        let a_ct = Arc::clone(&audio_ct);
+        let upstream_app = Router::new()
+            .route(
+                "/master.m3u8",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")],
+                        "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Japanese\",URI=\"audio.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO=\"a\"\nvideo.m3u8\n",
+                    )
+                }),
+            )
+            .route(
+                "/video.m3u8",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")],
+                        "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4.0,\nv0.png\n",
+                    )
+                }),
+            )
+            .route(
+                "/audio.m3u8",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")],
+                        "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4.0,\na0.png\n",
+                    )
+                }),
+            )
+            .route(
+                "/key.bin",
+                get(move || async move { ([(header::CONTENT_TYPE, "application/octet-stream")], key.to_vec()) }),
+            )
+            .route(
+                "/v0.png",
+                get(move || {
+                    let b = (*v_ct).clone();
+                    async move { ([(header::CONTENT_TYPE, "image/png")], b) }
+                }),
+            )
+            .route(
+                "/a0.png",
+                get(move || {
+                    let b = (*a_ct).clone();
+                    async move { ([(header::CONTENT_TYPE, "image/png")], b) }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _upstream_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, upstream_app).await;
+        });
+
+        let proxy = StreamProxyServer::start().await.unwrap();
+        proxy.set_allow_loopback_upstream(true);
+        let client = reqwest::Client::new();
+
+        // 1. Auto Self-Heal mode (audio_sync_override_ms = None)
+        let auto_url = proxy.register_stream_with_options(
+            format!("http://127.0.0.1:{}/master.m3u8", addr.port()),
+            HashMap::new(),
+            Some("hls"),
+            None,
+        );
+        let master_text = client.get(&auto_url).send().await.unwrap().text().await.unwrap();
+        let audio_line = master_text
+            .lines()
+            .find(|l| l.starts_with("#EXT-X-MEDIA:"))
+            .expect("audio media line");
+        let audio_proxy_url = audio_line
+            .split("URI=\"")
+            .nth(1)
+            .and_then(|s| s.split('"').next())
+            .expect("audio proxy uri");
+        assert!(audio_proxy_url.contains("&ts="), "auto mode must tag audio rendition with &ts=");
+        let video_proxy_url = master_text
+            .lines()
+            .find(|l| l.starts_with("http://"))
+            .expect("video variant uri");
+        assert!(!video_proxy_url.contains("&ts="), "auto mode must NOT touch video rendition");
+
+        let audio_m3u8 = client.get(audio_proxy_url).send().await.unwrap().text().await.unwrap();
+        assert!(
+            !audio_m3u8.contains("#EXT-X-KEY:"),
+            "shifted audio playlist must strip #EXT-X-KEY after proxy decryption"
+        );
+        let audio_seg_url = audio_m3u8
+            .lines()
+            .find(|l| l.starts_with("http://"))
+            .expect("audio seg url");
+        assert!(audio_seg_url.contains("&sp=") && audio_seg_url.contains("&sq=0"));
+
+        let seg_resp = client.get(audio_seg_url).send().await.unwrap();
+        assert_eq!(seg_resp.status(), StatusCode::OK);
+        assert_eq!(
+            seg_resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("video/mp2t")
+        );
+        let seg_bytes = seg_resp.bytes().await.unwrap();
+        let ts = extract_first_ts_timestamps(&seg_bytes).expect("decrypted shifted audio TS");
+        assert_eq!(ts.audio_pts, Some(126_000), "audio PTS must now equal video DTS 1.400s!");
+
+        // 2. Manual negative offset (-500ms) shifts video forward by +500ms (zero underflow!)
+        let manual_neg_url = proxy.register_stream_with_options(
+            format!("http://127.0.0.1:{}/master.m3u8", addr.port()),
+            HashMap::new(),
+            Some("hls"),
+            Some(-500),
+        );
+        let manual_master = client.get(&manual_neg_url).send().await.unwrap().text().await.unwrap();
+        let manual_video_url = manual_master
+            .lines()
+            .find(|l| l.starts_with("http://"))
+            .expect("manual video uri");
+        assert!(manual_video_url.contains("&ts="));
+        let manual_video_m3u8 = client.get(manual_video_url).send().await.unwrap().text().await.unwrap();
+        let manual_vseg_url = manual_video_m3u8
+            .lines()
+            .find(|l| l.starts_with("http://"))
+            .expect("manual vseg url");
+        let vseg_bytes = client.get(manual_vseg_url).send().await.unwrap().bytes().await.unwrap();
+        let vts = extract_first_ts_timestamps(&vseg_bytes).expect("shifted video TS");
+        assert_eq!(vts.video_dts, Some(126_000 + 45_000));
+
+        // 3. Manual 0ms disables auto self-heal (pure passthrough)
+        let manual_zero_url = proxy.register_stream_with_options(
+            format!("http://127.0.0.1:{}/master.m3u8", addr.port()),
+            HashMap::new(),
+            Some("hls"),
+            Some(0),
+        );
+        let zero_master = client.get(&manual_zero_url).send().await.unwrap().text().await.unwrap();
+        assert!(!zero_master.contains("&ts="));
     }
 }

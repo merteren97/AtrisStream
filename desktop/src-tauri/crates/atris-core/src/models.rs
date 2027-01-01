@@ -721,6 +721,10 @@ pub struct AppPreferences {
     pub default_category: Option<String>,
     #[serde(default)]
     pub has_seen_category_order_hint: bool,
+    #[serde(default)]
+    pub manual_audio_sync: bool,
+    #[serde(default)]
+    pub audio_sync_offset_ms: i32,
 }
 
 fn default_accent_theme() -> String {
@@ -749,6 +753,8 @@ impl Default for AppPreferences {
             category_order: None,
             default_category: None,
             has_seen_category_order_hint: false,
+            manual_audio_sync: false,
+            audio_sync_offset_ms: 0,
         }
     }
 }

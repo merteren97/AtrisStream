@@ -177,6 +177,7 @@ pub fn run() {
             commands::mpv_select_audio,
             commands::mpv_add_subtitle,
             commands::mpv_set_sub_delay,
+            commands::mpv_set_audio_delay,
             commands::mpv_update_subtitle_appearance,
             commands::set_orientation_mode,
             commands::set_app_theme_icon,

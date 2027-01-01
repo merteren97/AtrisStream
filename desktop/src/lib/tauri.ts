@@ -455,13 +455,15 @@ export const api = {
   registerProxyStream: (
     url: string,
     headers: Record<string, string>,
-    format?: string
+    format?: string,
+    audioSyncMs?: number | null
   ) =>
     isTauriRuntime()
       ? invoke<string>("register_proxy_stream", {
           url,
           headers,
           format: format ?? null,
+          audioSyncMs: audioSyncMs ?? null,
         })
       : mockApi.registerProxyStream(url),
   registerProxySubtitle: (
@@ -571,6 +573,10 @@ export const api = {
     isTauriRuntime()
       ? invoke<void>("mpv_set_sub_delay", { delaySecs })
       : mockApi.mpvSetSubDelay(),
+  mpvSetAudioDelay: (delaySecs: number) =>
+    isTauriRuntime()
+      ? invoke<void>("mpv_set_audio_delay", { delaySecs })
+      : mockApi.mpvSetAudioDelay(),
   mpvUpdateSubtitleAppearance: (appearance: SubtitleAppearance) =>
     isTauriRuntime()
       ? invoke<void>("mpv_update_subtitle_appearance", { appearance })
