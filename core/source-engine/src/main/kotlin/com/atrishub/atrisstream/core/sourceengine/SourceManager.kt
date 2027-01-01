@@ -92,6 +92,7 @@ class SourceManager(
         }
         migrateLegacyPrimaryPreferences()
         seedDefaultRepositoryIfNeeded()
+        runCatching { hydrateMissingRawConfigs() }
     }
 
     private suspend fun migrateLegacyPrimaryPreferences() {
@@ -151,7 +152,71 @@ class SourceManager(
 
     suspend fun getProvider(sourceId: String): MediaProvider? = withContext(Dispatchers.IO) {
         val source = repository.getSourceById(sourceId) ?: return@withContext null
-        buildProvider(source)
+        val hydrated = if (needsRawConfigHydration(source)) {
+            hydrateSourceIfNeeded(source) ?: source
+        } else {
+            source
+        }
+        buildProvider(hydrated)
+    }
+
+    private fun needsRawConfigHydration(source: InstalledSource): Boolean =
+        !source.isBuiltIn &&
+            source.driverType != SourceDriverType.BUILTIN &&
+            source.rawConfig.isNullOrBlank() &&
+            (!source.manifestUrl.isNullOrBlank() || !source.repoUrl.isNullOrBlank())
+
+    /**
+     * Re-downloads missing plugin scripts / JSON configs for sources synced via Cloud Sync or LAN
+     * without rawConfig payloads, preserving each source's enabled state and repo metadata.
+     */
+    suspend fun hydrateMissingRawConfigs(): Int = withContext(Dispatchers.IO) {
+        val missing = repository.getAllSources().filter(::needsRawConfigHydration)
+        if (missing.isEmpty()) return@withContext 0
+        val semaphore = Semaphore(3)
+        coroutineScope {
+            missing.map { source ->
+                async {
+                    semaphore.withPermit {
+                        if (hydrateSourceIfNeeded(source) != null) 1 else 0
+                    }
+                }
+            }.awaitAll().sum()
+        }
+    }
+
+    private suspend fun hydrateSourceIfNeeded(source: InstalledSource): InstalledSource? {
+        if (!needsRawConfigHydration(source)) return source
+
+        val repoUrl = source.repoUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val manifestUrl = source.manifestUrl?.trim()?.takeIf { it.isNotEmpty() }
+
+        var hydrated: InstalledSource? = null
+        if (repoUrl != null) {
+            hydrated = installSourceFromRepo(repoUrl, source.id).getOrNull()
+        }
+        if (hydrated == null && manifestUrl != null) {
+            hydrated = addSourceFromUrl(manifestUrl).getOrNull()
+                ?.firstOrNull { it.id == source.id }
+        }
+        if (hydrated == null || hydrated.rawConfig.isNullOrBlank()) {
+            return null
+        }
+
+        val needsMetadataRestore =
+            hydrated.enabled != source.enabled ||
+                (hydrated.repoUrl.isNullOrBlank() && repoUrl != null) ||
+                (hydrated.manifestUrl.isNullOrBlank() && manifestUrl != null)
+        if (needsMetadataRestore) {
+            val restored = hydrated.copy(
+                enabled = source.enabled,
+                repoUrl = hydrated.repoUrl?.takeIf { it.isNotBlank() } ?: repoUrl,
+                manifestUrl = hydrated.manifestUrl?.takeIf { it.isNotBlank() } ?: manifestUrl
+            )
+            repository.upsertSource(restored)
+            return restored
+        }
+        return hydrated
     }
 
     suspend fun getBrowsePresets(sourceId: String, type: MediaType): List<BrowsePreset> =
@@ -1011,6 +1076,7 @@ class SourceManager(
 
     fun trimMemory() {
         val toClose = mutableListOf<Closeable>()
+        val jsToRelease = mutableListOf<JsPluginProvider>()
         synchronized(cacheLock) {
             val iterator = providerCache.entries.iterator()
             while (iterator.hasNext()) {
@@ -1019,15 +1085,19 @@ class SourceManager(
                 if (provider is MovyProvider) {
                     provider.trimMemory()
                 } else if (provider is JsPluginProvider) {
-                    if (!provider.hasActiveEvaluations()) {
-                        toClose += provider
-                        iterator.remove()
+                    // Release only the native QuickJS VM + worker thread when idle; keep the
+                    // lightweight wrapper alive so ViewModel references stay usable on resume.
+                    if (!provider.hasActiveEvaluations() && provider.hasLoadedRuntime()) {
+                        jsToRelease += provider
                     }
                 } else if (provider is Closeable) {
                     toClose += provider
                     iterator.remove()
                 }
             }
+        }
+        for (jsProvider in jsToRelease) {
+            runCatching { jsProvider.releaseRuntime() }
         }
         for (closeable in toClose) {
             runCatching { closeable.close() }
@@ -1115,7 +1185,12 @@ class SourceManager(
                         supportedTypes = source.supportedTypes,
                         languages = source.languages
                     )
-                    JsPluginProvider(manifest = manifest, script = raw, networkClient = networkClient)
+                    JsPluginProvider(
+                        manifest = manifest,
+                        script = raw,
+                        networkClient = networkClient,
+                        onRuntimeActivated = { id -> trimExcessJsRuntimes(keepId = id) }
+                    )
                 }
             }
 
@@ -1126,9 +1201,6 @@ class SourceManager(
                     isJsPlugin = isJs,
                     lastUsedAtMs = System.currentTimeMillis()
                 )
-                if (isJs) {
-                    toClose += collectExcessJsProvidersLocked(keepId = source.id)
-                }
             }
             created
         }
@@ -1145,21 +1217,29 @@ class SourceManager(
         providerCache[sourceId]?.configKey
     }
 
-    private fun collectExcessJsProvidersLocked(keepId: String): List<Closeable> {
-        val jsEntries = providerCache.entries
-            .filter { it.value.isJsPlugin && it.key != keepId }
-            .sortedBy { it.value.lastUsedAtMs }
-        val excessCount = (jsEntries.size + 1) - maxCachedJsProviders
-        if (excessCount <= 0) return emptyList()
-        val evicted = mutableListOf<Closeable>()
-        for (entry in jsEntries.take(excessCount)) {
-            val jsProvider = entry.value.provider as? JsPluginProvider
-            if (jsProvider != null && jsProvider.hasActiveEvaluations()) continue
-            if (providerCache.remove(entry.key, entry.value)) {
-                (entry.value.provider as? Closeable)?.let { evicted += it }
+    private fun trimExcessJsRuntimes(keepId: String) {
+        val toRelease = synchronized(cacheLock) {
+            providerCache[keepId]?.lastUsedAtMs = System.currentTimeMillis()
+            val loadedJsEntries = providerCache.entries
+                .filter { entry ->
+                    entry.value.isJsPlugin &&
+                        entry.key != keepId &&
+                        (entry.value.provider as? JsPluginProvider)?.hasLoadedRuntime() == true
+                }
+                .sortedBy { it.value.lastUsedAtMs }
+            val excessCount = (loadedJsEntries.size + 1) - maxCachedJsProviders
+            if (excessCount <= 0) {
+                emptyList()
+            } else {
+                loadedJsEntries
+                    .take(excessCount)
+                    .mapNotNull { it.value.provider as? JsPluginProvider }
+                    .filter { !it.hasActiveEvaluations() }
             }
         }
-        return evicted
+        for (jsProvider in toRelease) {
+            runCatching { jsProvider.releaseRuntime() }
+        }
     }
 
     private fun createBuiltInProvider(sourceId: String): MediaProvider? = when (sourceId) {

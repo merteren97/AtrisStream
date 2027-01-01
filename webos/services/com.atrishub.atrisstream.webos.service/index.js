@@ -3632,7 +3632,11 @@ var ServiceStorage = class {
         pulledSources += 1;
       } else if (compareSemver(rem.version, loc.version) > 0 || compareSemver(rem.version, loc.version) === 0 && rem.addedAt > loc.addedAt) {
         const idx = this.state.sources.findIndex((s) => s.id === rem.id);
-        this.state.sources[idx] = rem;
+        this.state.sources[idx] = {
+          ...rem,
+          rawConfig: rem.rawConfig || loc.rawConfig || null,
+          sha256: rem.sha256 || loc.sha256 || null
+        };
         pulledSources += 1;
       }
     }

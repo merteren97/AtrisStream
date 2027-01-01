@@ -16,6 +16,7 @@ import com.atrishub.atrisstream.core.network.AtrisNetworkClient
 import com.atrishub.atrisstream.core.network.HttpResponseData
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -26,6 +27,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.Closeable
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -48,14 +50,12 @@ interface AtrisHttpBridge {
 class JsPluginProvider(
     override val manifest: ProviderManifest,
     private val script: String,
-    private val networkClient: AtrisNetworkClient
+    private val networkClient: AtrisNetworkClient,
+    private val onRuntimeActivated: ((String) -> Unit)? = null
 ) : MediaProvider, Closeable {
 
-    private val executor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "QuickJs-${manifest.id}").apply { isDaemon = true }
-    }
-    private val jsDispatcher = executor.asCoroutineDispatcher()
-
+    private var executor: ExecutorService? = null
+    private var jsDispatcher: ExecutorCoroutineDispatcher? = null
     private var quickJs: QuickJs? = null
     private val lifecycleLock = Any()
     private val closed = AtomicBoolean(false)
@@ -63,6 +63,46 @@ class JsPluginProvider(
     private val cachedBrowsePresets: List<BrowsePreset> by lazy { extractBrowsePresets(script) }
 
     internal fun hasActiveEvaluations(): Boolean = activeEvaluations.get() > 0
+
+    internal fun hasLoadedRuntime(): Boolean = synchronized(lifecycleLock) {
+        quickJs != null || executor != null
+    }
+
+    internal fun isClosed(): Boolean = closed.get()
+
+    /**
+     * Releases the native QuickJS VM and its worker thread when idle without permanently
+     * closing this provider, so ViewModels holding a reference can seamlessly re-initialize
+     * the runtime on demand.
+     */
+    internal fun releaseRuntime(): Boolean {
+        val oldExec: ExecutorService?
+        val oldJs: QuickJs?
+        synchronized(lifecycleLock) {
+            if (activeEvaluations.get() > 0) return false
+            if (executor == null && quickJs == null) return false
+            oldExec = executor
+            oldJs = quickJs
+            executor = null
+            jsDispatcher = null
+            quickJs = null
+        }
+        shutdownRuntime(oldExec, oldJs)
+        return true
+    }
+
+    private fun shutdownRuntime(oldExec: ExecutorService?, oldJs: QuickJs?) {
+        if (oldExec != null && !oldExec.isShutdown) {
+            runCatching {
+                oldExec.execute {
+                    runCatching { oldJs?.close() }
+                }
+            }
+            oldExec.shutdown()
+        } else {
+            runCatching { oldJs?.close() }
+        }
+    }
 
     internal val bridge: AtrisHttpBridge = object : AtrisHttpBridge {
         override fun get(url: String, headersJson: String?): String = runBlocking {
@@ -173,22 +213,41 @@ class JsPluginProvider(
     }
 
     private suspend fun evalString(expression: String): String {
+        val dispatcher: ExecutorCoroutineDispatcher
+        val newlyAllocated: Boolean
         synchronized(lifecycleLock) {
-            if (closed.get() || executor.isShutdown) {
-                throw CancellationException("JsPluginProvider(${manifest.id}) is closed")
+            if (closed.get()) {
+                throw IllegalStateException("JsPluginProvider(${manifest.id}) is closed")
             }
+            var exec = executor
+            var disp = jsDispatcher
+            if (exec == null || exec.isShutdown || disp == null) {
+                exec = Executors.newSingleThreadExecutor { runnable ->
+                    Thread(runnable, "QuickJs-${manifest.id}").apply { isDaemon = true }
+                }
+                disp = exec.asCoroutineDispatcher()
+                executor = exec
+                jsDispatcher = disp
+                newlyAllocated = true
+            } else {
+                newlyAllocated = false
+            }
+            dispatcher = disp
             activeEvaluations.incrementAndGet()
+        }
+        if (newlyAllocated) {
+            runCatching { onRuntimeActivated?.invoke(manifest.id) }
         }
         val entered = AtomicBoolean(false)
         return try {
             withTimeout(JS_EVAL_DEADLINE_MS) {
-                withContext(jsDispatcher) {
+                withContext(dispatcher) {
                     if (!entered.compareAndSet(false, true)) {
                         throw CancellationException("JsPluginProvider(${manifest.id}) cancelled before dispatch")
                     }
                     try {
                         if (closed.get()) {
-                            throw CancellationException("JsPluginProvider(${manifest.id}) is closed")
+                            throw IllegalStateException("JsPluginProvider(${manifest.id}) is closed")
                         }
                         val runtime = ensureRuntime()
                         val result = runtime.evaluate(expression)
@@ -202,7 +261,7 @@ class JsPluginProvider(
             if (entered.compareAndSet(false, true)) {
                 activeEvaluations.decrementAndGet()
             }
-            throw CancellationException("JsPluginProvider(${manifest.id}) executor shut down", e)
+            throw IllegalStateException("JsPluginProvider(${manifest.id}) executor shut down", e)
         } catch (e: Throwable) {
             if (entered.compareAndSet(false, true)) {
                 activeEvaluations.decrementAndGet()
@@ -222,18 +281,17 @@ class JsPluginProvider(
     }
 
     override fun close() {
+        val oldExec: ExecutorService?
+        val oldJs: QuickJs?
         synchronized(lifecycleLock) {
             if (!closed.compareAndSet(false, true)) return
-            if (!executor.isShutdown) {
-                runCatching {
-                    executor.execute {
-                        runCatching { quickJs?.close() }
-                        quickJs = null
-                    }
-                }
-                executor.shutdown()
-            }
+            oldExec = executor
+            oldJs = quickJs
+            executor = null
+            jsDispatcher = null
+            quickJs = null
         }
+        shutdownRuntime(oldExec, oldJs)
     }
 
     private fun resolvePostContentType(

@@ -362,8 +362,19 @@ object LanSyncMerger {
                 else -> false
             }
             if (shouldTakeIncoming) {
-                byId[candidate.id] = candidate
-                toUpsert += candidate
+                val merged = if (
+                    candidate.rawConfig.isNullOrBlank() &&
+                    existing?.rawConfig?.isNotBlank() == true
+                ) {
+                    candidate.copy(
+                        rawConfig = existing.rawConfig,
+                        sha256 = candidate.sha256?.takeIf { it.isNotBlank() } ?: existing.sha256
+                    )
+                } else {
+                    candidate
+                }
+                byId[candidate.id] = merged
+                toUpsert += merged
             }
         }
         return MergeOutcome(
@@ -1242,6 +1253,9 @@ class LanPasteServer(
                 } else {
                     applyWrites()
                 }
+                if (sourceMerge.toUpsert.any { it.rawConfig.isNullOrBlank() }) {
+                    runCatching { sourceManager?.hydrateMissingRawConfigs() }
+                }
             }
 
             val responsePayload = if (repository != null && hasWrites) {
@@ -1409,6 +1423,9 @@ class LanPasteServer(
                     repository.runInTransaction { applyWrites() }
                 } else {
                     applyWrites()
+                }
+                if (sourceMerge.toUpsert.any { it.rawConfig.isNullOrBlank() }) {
+                    runCatching { sourceManager?.hydrateMissingRawConfigs() }
                 }
             }
 

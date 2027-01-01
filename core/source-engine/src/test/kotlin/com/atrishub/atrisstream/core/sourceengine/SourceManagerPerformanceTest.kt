@@ -5,6 +5,7 @@ import com.atrishub.atrisstream.core.model.InstalledSource
 import com.atrishub.atrisstream.core.model.MediaType
 import com.atrishub.atrisstream.core.model.SourceDriverType
 import com.atrishub.atrisstream.core.network.AtrisNetworkClient
+import com.atrishub.atrisstream.core.sourceengine.driver.JsPluginProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -99,6 +100,41 @@ class SourceManagerPerformanceTest {
         } finally {
             manager.close()
             pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `building more JS providers than low-RAM cap never closes earlier providers`() {
+        val manager = SourceManager(AtrisNetworkClient(), allocateUnusedRepository(), isLowRamDevice = true)
+        try {
+            val providers = (1..7).map { idx ->
+                val src = InstalledSource(
+                    id = "js_src_$idx",
+                    name = "JS Source $idx",
+                    version = "1.0.0",
+                    baseUrl = "https://example.com/$idx",
+                    manifestUrl = "https://example.com/$idx.js",
+                    driverType = SourceDriverType.JS_PLUGIN,
+                    enabled = true,
+                    isBuiltIn = false,
+                    supportedTypes = listOf(MediaType.MOVIE, MediaType.TV),
+                    languages = listOf("en"),
+                    rawConfig = "function getHome() { return []; }",
+                    addedAt = idx.toLong()
+                )
+                manager.buildProvider(src) as JsPluginProvider
+            }
+            assertEquals(7, providers.size)
+            for (provider in providers) {
+                assertFalse("Provider ${provider.manifest.id} must stay open for ViewModels", provider.isClosed())
+                assertFalse("Lazy JS runtime must not allocate thread before evaluation", provider.hasLoadedRuntime())
+            }
+            manager.trimMemory()
+            for (provider in providers) {
+                assertFalse("trimMemory must not permanently close ${provider.manifest.id}", provider.isClosed())
+            }
+        } finally {
+            manager.close()
         }
     }
 }

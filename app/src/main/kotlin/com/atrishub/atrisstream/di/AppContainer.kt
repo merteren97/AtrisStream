@@ -123,7 +123,8 @@ class AppContainer(context: Context) {
             context = appContext,
             okHttpClient = networkClient.baseClient,
             repository = repository,
-            appScope = appScope
+            appScope = appScope,
+            sourceManager = sourceManager
         )
     }
 

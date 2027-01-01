@@ -312,6 +312,36 @@ class LanSyncMergeTest {
     }
 
     @Test
+    fun mergeSources_preservesExistingRawConfigWhenIncomingOmitsIt() {
+        val local = InstalledSource(
+            id = "racz",
+            name = "Racz",
+            version = "1.0.3",
+            baseUrl = "https://racz.example",
+            manifestUrl = "https://raw.githubusercontent.com/merteren97/AtrisStream-Sources/main/plugins/racz.js",
+            driverType = SourceDriverType.JS_PLUGIN,
+            enabled = true,
+            isBuiltIn = false,
+            rawConfig = "var manifest = { id: 'racz' }; function getHome() { return []; }",
+            sha256 = "abc123",
+            addedAt = 5_000L
+        )
+        // Cloud Sync pulls metadata without rawConfig
+        val incomingFromCloud = local.copy(
+            version = "1.0.4",
+            rawConfig = null,
+            sha256 = null,
+            addedAt = 6_000L
+        )
+        val outcome = LanSyncMerger.mergeSources(listOf(local), listOf(incomingFromCloud))
+        assertEquals(1, outcome.toUpsert.size)
+        val merged = outcome.toUpsert.first()
+        assertEquals("1.0.4", merged.version)
+        assertEquals(local.rawConfig, merged.rawConfig)
+        assertEquals("abc123", merged.sha256)
+    }
+
+    @Test
     fun mergeWatchlist_sanitizesStaleUnstartedHasNewEpisode() {
         val incoming = WatchlistItem(
             mediaId = "invincible",

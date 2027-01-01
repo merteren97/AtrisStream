@@ -13,6 +13,7 @@ import com.atrishub.atrisstream.core.model.SourceDriverType
 import com.atrishub.atrisstream.core.model.SourceRepository
 import com.atrishub.atrisstream.core.model.WatchProgress
 import com.atrishub.atrisstream.core.model.WatchlistItem
+import com.atrishub.atrisstream.core.sourceengine.SourceManager
 import com.atrishub.atrisstream.server.LanSyncMerger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -84,7 +85,8 @@ class CloudSyncManager(
     context: Context,
     private val okHttpClient: OkHttpClient,
     private val repository: AtrisRepository,
-    private val appScope: CoroutineScope
+    private val appScope: CoroutineScope,
+    private val sourceManager: SourceManager? = null
 ) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -628,6 +630,10 @@ class CloudSyncManager(
                 for (w in watchlistMerge.toUpsert) repository.upsertWatchlistItem(w)
                 for (p in progressMerge.toUpsert) repository.upsertWatchProgress(p)
             }
+
+            // Re-download plugin scripts for any synced sources missing rawConfig
+            // (new sources from other devices or previously synced metadata-only rows).
+            runCatching { sourceManager?.hydrateMissingRawConfigs() }
 
             val serverTimeMs = pulled["serverTimeMs"]?.jsonPrimitive?.longOrNull ?: nowMs
             prefs.edit().putLong(KEY_LAST_SYNCED_AT, serverTimeMs).apply()

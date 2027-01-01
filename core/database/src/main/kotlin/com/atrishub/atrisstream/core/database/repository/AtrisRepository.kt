@@ -57,7 +57,25 @@ class AtrisRepository(
         sourceDao.getById(id)?.toModel()
 
     suspend fun upsertSource(source: InstalledSource) {
-        sourceDao.upsert(source.toEntity())
+        val effective = if (
+            source.rawConfig.isNullOrBlank() &&
+            !source.isBuiltIn &&
+            source.driverType != com.atrishub.atrisstream.core.model.SourceDriverType.BUILTIN
+        ) {
+            val existing = sourceDao.getById(source.id)
+            val existingRaw = existing?.rawConfig?.takeIf { it.isNotBlank() }
+            if (existingRaw != null) {
+                source.copy(
+                    rawConfig = existingRaw,
+                    sha256 = source.sha256?.takeIf { it.isNotBlank() } ?: existing.sha256
+                )
+            } else {
+                source
+            }
+        } else {
+            source
+        }
+        sourceDao.upsert(effective.toEntity())
     }
 
     suspend fun setSourceEnabled(id: String, enabled: Boolean) {
