@@ -181,6 +181,8 @@ pub fn run() {
             commands::mpv_update_subtitle_appearance,
             commands::set_orientation_mode,
             commands::set_app_theme_icon,
+            commands::set_system_volume,
+            commands::get_system_volume,
             commands::mpv_stop,
             commands::mpv_get_state,
             commands::discover_tv_devices,

@@ -577,6 +577,14 @@ export const api = {
     isTauriRuntime()
       ? invoke<void>("mpv_set_audio_delay", { delaySecs })
       : mockApi.mpvSetAudioDelay(),
+  setSystemVolume: (volume: number) =>
+    isTauriRuntime()
+      ? invoke<boolean>("set_system_volume", { volume })
+      : mockApi.setSystemVolume(),
+  getSystemVolume: () =>
+    isTauriRuntime()
+      ? invoke<number | null>("get_system_volume")
+      : mockApi.getSystemVolume(),
   mpvUpdateSubtitleAppearance: (appearance: SubtitleAppearance) =>
     isTauriRuntime()
       ? invoke<void>("mpv_update_subtitle_appearance", { appearance })

@@ -18,7 +18,7 @@ pub const AUTO_SYNC_DEADZONE_MS: i64 = 80;
 /// Maximum plausible baked-in PTS shift to auto-correct (fail-open beyond this).
 pub const AUTO_SYNC_MAX_MS: i64 = 15_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ShiftMode {
     /// Separate audio-only or video-only TS rendition: shift PES PTS/DTS and PCR/OPCR.
     AllStreams,

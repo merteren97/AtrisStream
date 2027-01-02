@@ -1172,6 +1172,14 @@ static IOS_OPEN_URL_CB: std::sync::atomic::AtomicPtr<std::ffi::c_void> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
 #[cfg(target_os = "ios")]
+static IOS_SET_VOLUME_CB: std::sync::atomic::AtomicPtr<std::ffi::c_void> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+#[cfg(target_os = "ios")]
+static IOS_GET_VOLUME_CB: std::sync::atomic::AtomicPtr<std::ffi::c_void> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+#[cfg(target_os = "ios")]
 #[no_mangle]
 pub extern "C" fn atris_register_orientation_callback(cb: extern "C" fn(i32)) {
     IOS_ORIENTATION_CB.store(
@@ -1196,6 +1204,22 @@ pub extern "C" fn atris_register_open_url_callback(
 ) {
     IOS_OPEN_URL_CB.store(
         cb as *mut std::ffi::c_void,
+        std::sync::atomic::Ordering::Release,
+    );
+}
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub extern "C" fn atris_register_volume_callbacks(
+    set_cb: extern "C" fn(f32),
+    get_cb: extern "C" fn() -> f32,
+) {
+    IOS_SET_VOLUME_CB.store(
+        set_cb as *mut std::ffi::c_void,
+        std::sync::atomic::Ordering::Release,
+    );
+    IOS_GET_VOLUME_CB.store(
+        get_cb as *mut std::ffi::c_void,
         std::sync::atomic::Ordering::Release,
     );
 }
@@ -1273,6 +1297,53 @@ pub fn set_orientation_mode(mode: String) -> Result<(), String> {
     {
         let _ = mode;
         Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn set_system_volume(volume: f32) -> Result<bool, String> {
+    let clamped = if volume.is_finite() {
+        volume.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+
+    #[cfg(target_os = "ios")]
+    {
+        let ptr = IOS_SET_VOLUME_CB.load(std::sync::atomic::Ordering::Acquire);
+        if !ptr.is_null() {
+            let cb: extern "C" fn(f32) = unsafe { std::mem::transmute(ptr) };
+            cb(clamped);
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = clamped;
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub fn get_system_volume() -> Result<Option<f32>, String> {
+    #[cfg(target_os = "ios")]
+    {
+        let ptr = IOS_GET_VOLUME_CB.load(std::sync::atomic::Ordering::Acquire);
+        if !ptr.is_null() {
+            let cb: extern "C" fn() -> f32 = unsafe { std::mem::transmute(ptr) };
+            let vol = cb();
+            if vol.is_finite() && (0.0..=1.0).contains(&vol) {
+                return Ok(Some(vol));
+            }
+        }
+        return Ok(None);
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    {
+        Ok(None)
     }
 }
 

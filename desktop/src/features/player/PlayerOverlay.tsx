@@ -361,6 +361,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
   preferredSubtitleLangRef.current = prefs.preferredSubtitleLang;
   const manualOrientationLockUntilRef = useRef(0);
   const orientationSettleTimerRef = useRef<number | null>(null);
+  const userInitiatedPauseRef = useRef(false);
+  const lastSystemVolumePctRef = useRef<number | null>(null);
 
   const videoSeek = useRef<ReturnType<typeof createVideoSeek> | null>(null);
   const latestPosRef = useRef(session.resumePositionMs);
@@ -474,6 +476,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     void setOrientationMode("player_auto");
 
     const mql = window.matchMedia("(orientation: landscape)");
+    let rotationResumeTimer: number | null = null;
     const syncOrientation = (ev?: Event) => {
       if (Date.now() < manualOrientationLockUntilRef.current) return;
       const nextLandscape =
@@ -482,10 +485,29 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           "boolean"
           ? Boolean((ev.detail as { landscape: boolean }).landscape)
           : mql.matches;
-      setIsFullscreen(nextLandscape);
-      if (!(ev instanceof CustomEvent)) {
-        // Re-notify native bridge so iOS/Android immediately hides/shows status bar & home indicator on physical rotation
-        void setOrientationMode("player_auto");
+      setIsFullscreen((prev) => (prev === nextLandscape ? prev : nextLandscape));
+
+      // Guard against WebKit spuriously pausing inline <video> during a physical rotation
+      // when the user did not explicitly pause playback.
+      if (ev && !userInitiatedPauseRef.current) {
+        if (rotationResumeTimer !== null) {
+          window.clearTimeout(rotationResumeTimer);
+        }
+        rotationResumeTimer = window.setTimeout(() => {
+          rotationResumeTimer = null;
+          const video = videoRef.current;
+          if (
+            video &&
+            video.paused &&
+            !video.ended &&
+            !video.error &&
+            !videoSeek.current?.holding &&
+            !userInitiatedPauseRef.current &&
+            document.visibilityState === "visible"
+          ) {
+            video.play().catch(() => {});
+          }
+        }, 180);
       }
     };
 
@@ -496,10 +518,12 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       mql.addListener(syncOrientation);
     }
     window.addEventListener("orientationchange", syncOrientation);
-    window.addEventListener("resize", syncOrientation);
     window.addEventListener("atris-orientation-change", syncOrientation);
 
     return () => {
+      if (rotationResumeTimer !== null) {
+        window.clearTimeout(rotationResumeTimer);
+      }
       if (orientationSettleTimerRef.current) {
         window.clearTimeout(orientationSettleTimerRef.current);
         orientationSettleTimerRef.current = null;
@@ -510,7 +534,6 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         mql.removeListener(syncOrientation);
       }
       window.removeEventListener("orientationchange", syncOrientation);
-      window.removeEventListener("resize", syncOrientation);
       window.removeEventListener("atris-orientation-change", syncOrientation);
       void setOrientationMode("portrait");
     };
@@ -1578,6 +1601,7 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     resumeOverrideRef.current = null;
     const targetResumeMs = override ? override.posMs : latestPosRef.current;
     const shouldAutoPlay = override ? override.autoPlay : true;
+    userInitiatedPauseRef.current = !shouldAutoPlay;
 
     setHlsSubTracks([]);
     setNativeSubTracks([]);
@@ -2210,10 +2234,14 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     }
   }, []);
 
-  // Mobile foreground resume: ensure local proxy is alive and avoid unnecessary video reload
+  // Mobile foreground / system-overlay resume: keep playback continuous across
+  // Notification Center / Control Center pulls, brief app switches, and audio interruptions.
+  // NOTE: Do NOT include `paused` in deps — a WebKit pause during resignActive/hidden
+  // must never tear down this listener before the resume event fires.
   useEffect(() => {
     if (!mobileOS || useLibmpv || !activeStream) return;
     let disposed = false;
+    let activeResumeTimer: number | null = null;
     const isVideoInPiP = (video: HTMLVideoElement | null): boolean => {
       if (!video) return false;
       const wkVideo = video as HTMLVideoElement & {
@@ -2224,12 +2252,62 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         document.pictureInPictureElement === video
       );
     };
+
+    const rememberPlayingIfNotUserPaused = () => {
+      if (userInitiatedPauseRef.current) return;
+      const video = videoRef.current;
+      const isPlayingNow = video
+        ? !video.paused && !video.ended
+        : !pausedRef.current;
+      if (isPlayingNow) {
+        wasPlayingBeforeHideRef.current = true;
+      }
+    };
+
+    const resumeIfSystemPaused = () => {
+      const video = videoRef.current;
+      if (!video || isVideoInPiP(video) || userInitiatedPauseRef.current) {
+        wasPlayingBeforeHideRef.current = false;
+        return;
+      }
+      if (!wasPlayingBeforeHideRef.current) return;
+      wasPlayingBeforeHideRef.current = false;
+      if (video.paused && !video.ended && !video.error && !videoSeek.current?.holding) {
+        video.play().catch(() => {});
+      }
+    };
+
+    const onAppInactive = () => {
+      rememberPlayingIfNotUserPaused();
+    };
+
+    const onAppActive = () => {
+      if (disposed) return;
+      if (activeResumeTimer !== null) {
+        window.clearTimeout(activeResumeTimer);
+      }
+      // Small delay lets AVAudioSession reactivation settle before calling video.play()
+      activeResumeTimer = window.setTimeout(() => {
+        activeResumeTimer = null;
+        if (!disposed && document.visibilityState === "visible") {
+          resumeIfSystemPaused();
+        }
+      }, 80);
+    };
+
+    const onAudioInterruption = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ began?: boolean }>).detail;
+      if (detail?.began) {
+        rememberPlayingIfNotUserPaused();
+      } else {
+        onAppActive();
+      }
+    };
+
     const onVisibilityChange = async () => {
       const video = videoRef.current;
       if (document.visibilityState === "hidden") {
-        wasPlayingBeforeHideRef.current = video
-          ? !video.paused && !video.ended
-          : !paused;
+        rememberPlayingIfNotUserPaused();
         return;
       }
       if (document.visibilityState !== "visible") return;
@@ -2241,7 +2319,9 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         ? Math.floor(video.currentTime * 1000)
         : latestPosRef.current;
       const shouldResume =
-        wasPlayingBeforeHideRef.current || (video ? !video.paused : !paused);
+        !userInitiatedPauseRef.current &&
+        (wasPlayingBeforeHideRef.current ||
+          (video ? !video.paused && !video.ended : !pausedRef.current));
       wasPlayingBeforeHideRef.current = false;
       try {
         const status = await api.proxyEnsureAlive();
@@ -2265,7 +2345,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
           video &&
           video.paused &&
           !video.ended &&
-          !video.error
+          !video.error &&
+          !videoSeek.current?.holding
         ) {
           video.play().catch(() => {});
         }
@@ -2274,16 +2355,26 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       }
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("atris-app-inactive", onAppInactive);
+    window.addEventListener("atris-app-active", onAppActive);
+    window.addEventListener("atris-audio-interruption", onAudioInterruption);
     return () => {
       disposed = true;
+      if (activeResumeTimer !== null) {
+        window.clearTimeout(activeResumeTimer);
+      }
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("atris-app-inactive", onAppInactive);
+      window.removeEventListener("atris-app-active", onAppActive);
+      window.removeEventListener("atris-audio-interruption", onAudioInterruption);
     };
-  }, [mobileOS, useLibmpv, activeStream, paused]);
+  }, [mobileOS, useLibmpv, activeStream]);
 
   // Unified control actions
   const togglePlay = useCallback(() => {
     if (useLibmpv) {
       const nextPaused = !paused;
+      userInitiatedPauseRef.current = nextPaused;
       api.mpvSetPaused(nextPaused).catch(() => {});
       setPaused(nextPaused);
       if (nextPaused) {
@@ -2292,11 +2383,16 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
       }
     } else if (videoRef.current) {
       if (videoSeek.current?.holding) {
+        userInitiatedPauseRef.current = true;
+        wasPlayingBeforeHideRef.current = false;
         videoSeek.current.cancelResume();
         setPaused(true);
       } else if (videoRef.current.paused) {
+        userInitiatedPauseRef.current = false;
         videoRef.current.play().catch(() => {});
       } else {
+        userInitiatedPauseRef.current = true;
+        wasPlayingBeforeHideRef.current = false;
         videoRef.current.pause();
       }
     }
@@ -2326,19 +2422,62 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
     [durationMs, persistProgress, useLibmpv]
   );
 
+  // Sync player volume state with real iOS hardware outputVolume (initial + physical buttons)
+  useEffect(() => {
+    if (!iosRuntime || useLibmpv) return;
+    let cancelled = false;
+    void api
+      .getSystemVolume()
+      .then((vol) => {
+        if (cancelled || vol == null || !Number.isFinite(vol)) return;
+        const pct = Math.round(Math.max(0, Math.min(1, vol)) * 100);
+        lastSystemVolumePctRef.current = pct;
+        setVolume(pct);
+        setMuted(pct === 0);
+      })
+      .catch(() => {});
+
+    const onSystemVolume = (ev: Event) => {
+      // Ignore KVO echoes while the user is actively dragging the right-side gesture
+      if (touchGestureRef.current?.zone === "right") return;
+      const raw = (ev as CustomEvent<{ volume?: number }>).detail?.volume;
+      if (typeof raw !== "number" || !Number.isFinite(raw)) return;
+      const pct = Math.round(Math.max(0, Math.min(1, raw)) * 100);
+      lastSystemVolumePctRef.current = pct;
+      setVolume(pct);
+      setMuted(pct === 0);
+      if (videoRef.current) {
+        videoRef.current.muted = pct === 0;
+      }
+    };
+    window.addEventListener("atris-system-volume", onSystemVolume);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("atris-system-volume", onSystemVolume);
+    };
+  }, [iosRuntime, useLibmpv]);
+
   const changeVolume = useCallback(
     (vol: number) => {
-      const clamped = Math.max(0, Math.min(100, vol));
+      const clamped = Math.round(Math.max(0, Math.min(100, vol)));
       setVolume(clamped);
       setMuted(clamped === 0);
       if (useLibmpv) {
         api.mpvSetVolume(clamped).catch(() => {});
+      } else if (iosRuntime) {
+        if (lastSystemVolumePctRef.current !== clamped) {
+          lastSystemVolumePctRef.current = clamped;
+          void api.setSystemVolume(clamped / 100).catch(() => {});
+        }
+        if (videoRef.current) {
+          videoRef.current.muted = clamped === 0;
+        }
       } else if (videoRef.current) {
         videoRef.current.volume = clamped / 100;
         videoRef.current.muted = clamped === 0;
       }
     },
-    [useLibmpv]
+    [iosRuntime, useLibmpv]
   );
 
   const toggleMute = useCallback(() => {
@@ -2735,6 +2874,16 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
         return;
       }
       const touch = e.touches[0];
+      // Ignore iOS/Android system edge swipes (Notification Center, Control Center, Home indicator)
+      // so pulling down notifications never triggers player gestures or accidental taps.
+      if (
+        touch.clientY < 44 ||
+        (typeof window !== "undefined" && touch.clientY > window.innerHeight - 24)
+      ) {
+        touchGestureRef.current = null;
+        suppressNextTapRef.current = true;
+        return;
+      }
       const rect = e.currentTarget.getBoundingClientRect();
       const ratio = rect.width > 0 ? (touch.clientX - rect.left) / rect.width : 0.5;
       const zone: "left" | "right" = ratio < 0.5 ? "left" : "right";
@@ -3040,6 +3189,8 @@ export function PlayerOverlay({ session }: PlayerOverlayProps) {
             isMobileLayout ? undefined : () => void toggleFullscreen()
           }
           onPlay={() => {
+            userInitiatedPauseRef.current = false;
+            wasPlayingBeforeHideRef.current = false;
             finished.current = null;
             setPendingNext(null);
             setPaused(false);

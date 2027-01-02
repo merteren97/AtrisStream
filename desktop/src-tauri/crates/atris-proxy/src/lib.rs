@@ -32,6 +32,8 @@ use url::{Host, Url};
 use uuid::Uuid;
 
 const MAX_REGISTRY_ENTRIES: usize = 256;
+const MAX_SEGMENT_SHIFT_PLAN_ENTRIES: usize = 4096;
+const MAX_AUX_CACHE_ENTRIES: usize = 1024;
 const MAX_SUBTITLE_CACHE_ENTRIES: usize = 16;
 const MAX_DISGUISED_MIME_CACHE_ENTRIES: usize = 512;
 const SUBTITLE_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
@@ -165,7 +167,7 @@ struct RenditionShiftDirective {
     mode: ShiftMode,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct SegmentShiftPlan {
     shift_ticks: i64,
     mode: ShiftMode,
@@ -186,24 +188,30 @@ struct RegisteredSubtitle {
 struct Registry<T> {
     items: HashMap<String, T>,
     order: VecDeque<String>,
+    max_entries: usize,
 }
 
 impl<T> Default for Registry<T> {
     fn default() -> Self {
-        Self {
-            items: HashMap::new(),
-            order: VecDeque::new(),
-        }
+        Self::with_capacity(MAX_REGISTRY_ENTRIES)
     }
 }
 
 impl<T> Registry<T> {
+    fn with_capacity(max_entries: usize) -> Self {
+        Self {
+            items: HashMap::new(),
+            order: VecDeque::new(),
+            max_entries: max_entries.max(1),
+        }
+    }
+
     fn insert(&mut self, id: String, value: T) {
         if !self.items.contains_key(&id) {
             self.order.push_back(id.clone());
         }
         self.items.insert(id, value);
-        while self.items.len() > MAX_REGISTRY_ENTRIES {
+        while self.items.len() > self.max_entries {
             if let Some(oldest) = self.order.pop_front() {
                 self.items.remove(&oldest);
             } else {
@@ -401,10 +409,12 @@ impl StreamProxyServer {
             subtitles: Arc::new(RwLock::new(Registry::default())),
             subtitle_cache: Arc::new(RwLock::new(SubtitleCache::default())),
             disguised_mime_cache: Arc::new(RwLock::new(DisguisedMimeCache::default())),
-            rendition_shifts: Arc::new(RwLock::new(Registry::default())),
-            segment_shift_plans: Arc::new(RwLock::new(Registry::default())),
-            aes_key_cache: Arc::new(RwLock::new(Registry::default())),
-            auto_sync_cache: Arc::new(RwLock::new(Registry::default())),
+            rendition_shifts: Arc::new(RwLock::new(Registry::with_capacity(MAX_AUX_CACHE_ENTRIES))),
+            segment_shift_plans: Arc::new(RwLock::new(Registry::with_capacity(
+                MAX_SEGMENT_SHIFT_PLAN_ENTRIES,
+            ))),
+            aes_key_cache: Arc::new(RwLock::new(Registry::with_capacity(MAX_AUX_CACHE_ENTRIES))),
+            auto_sync_cache: Arc::new(RwLock::new(Registry::with_capacity(MAX_AUX_CACHE_ENTRIES))),
             allow_loopback_upstream: Arc::new(AtomicBool::new(false)),
             metrics: Arc::new(ProxyMetrics::from_env()),
         };
@@ -2696,21 +2706,25 @@ fn rewrite_media_playlist_with_shift(
     let mut out = String::with_capacity(playlist.len() + 256);
     let mut media_seq: u64 = 0;
 
-    let register_plan = |aes128_key_url: Option<String>, explicit_iv: Option<[u8; 16]>| -> String {
-        let id = Uuid::new_v4().simple().to_string();
-        if let Ok(mut reg) = state.segment_shift_plans.write() {
-            reg.insert(
-                id.clone(),
-                SegmentShiftPlan {
-                    shift_ticks: directive.shift_ticks,
-                    mode: directive.mode,
-                    aes128_key_url,
-                    explicit_iv,
-                },
-            );
-        }
-        id
-    };
+    let mut dedup_plans: HashMap<SegmentShiftPlan, String> = HashMap::new();
+    let mut register_plan =
+        |aes128_key_url: Option<String>, explicit_iv: Option<[u8; 16]>| -> String {
+            let plan = SegmentShiftPlan {
+                shift_ticks: directive.shift_ticks,
+                mode: directive.mode,
+                aes128_key_url,
+                explicit_iv,
+            };
+            if let Some(existing_id) = dedup_plans.get(&plan) {
+                return existing_id.clone();
+            }
+            let id = Uuid::new_v4().simple().to_string();
+            if let Ok(mut reg) = state.segment_shift_plans.write() {
+                reg.insert(id.clone(), plan.clone());
+            }
+            dedup_plans.insert(plan, id.clone());
+            id
+        };
 
     let mut active_plan_id = register_plan(None, None);
 

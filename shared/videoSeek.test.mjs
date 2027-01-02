@@ -240,3 +240,60 @@ test("scrub drag arriving while video.seeking is stuck true is force-applied on 
   assert.equal(video.paused, true);
   assert.deepEqual(saves, [12]);
 });
+
+test("waits for requestVideoFrameCallback (bounded by 160ms) before resuming on iOS holdPlayback", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let pendingFrameCb = null;
+  let cancelledHandle = null;
+  let current = 20;
+  const video = Object.assign(new EventTarget(), {
+    paused: false,
+    duration: 200,
+    readyState: 4,
+    seeking: false,
+    pause() { this.paused = true; },
+    async play() { this.paused = false; },
+    requestVideoFrameCallback(cb) {
+      pendingFrameCb = cb;
+      return 7;
+    },
+    cancelVideoFrameCallback(id) {
+      cancelledHandle = id;
+      pendingFrameCb = null;
+    },
+    land(time) {
+      current = time;
+      this.seeking = false;
+      this.dispatchEvent(new Event("seeked"));
+    },
+  });
+  Object.defineProperty(video, "currentTime", {
+    get: () => current,
+    set() { video.seeking = true; },
+  });
+  const controller = createVideoSeek(video, () => {}, true);
+  t.after(() => controller.dispose());
+
+  controller.seek(10, true);
+  t.mock.timers.tick(200);
+  assert.equal(video.paused, true);
+  video.land(30);
+  // Must stay paused until decoded post-seek frame arrives (not synchronous play)
+  assert.equal(video.paused, true);
+  assert.equal(controller.holding, true);
+  assert.ok(pendingFrameCb);
+  pendingFrameCb();
+  assert.equal(video.paused, false);
+  assert.equal(controller.holding, false);
+
+  // Bounded 160ms fallback when rVFC does not fire in time
+  controller.seek(10, true);
+  t.mock.timers.tick(200);
+  video.land(40);
+  assert.equal(video.paused, true);
+  t.mock.timers.tick(159);
+  assert.equal(video.paused, true);
+  t.mock.timers.tick(1);
+  assert.equal(video.paused, false);
+  assert.equal(cancelledHandle, 7);
+});

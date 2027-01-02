@@ -223,11 +223,18 @@ function patchProjectYml(projectYmlPath, versionName, versionCode) {
     yml = yml.replace(/(CFBundleVersion:\s*["']?)([^"'\n]+)(["']?)/g, `$1${versionCode}$3`);
   }
 
-  // Ensure AVFoundation.framework is explicitly linked for AVAudioSession in AtrisOrientationBridge.mm
+  // Ensure AVFoundation.framework and MediaPlayer.framework are explicitly linked
+  // for AVAudioSession and MPVolumeView in AtrisOrientationBridge.mm
   if (!yml.includes("AVFoundation.framework")) {
     yml = yml.replace(
       /^([ \t]*)-\s*sdk:\s*(WebKit|UIKit)\.framework\s*$/m,
       (match, indent) => `${match}\n${indent}- sdk: AVFoundation.framework`,
+    );
+  }
+  if (!yml.includes("MediaPlayer.framework")) {
+    yml = yml.replace(
+      /^([ \t]*)-\s*sdk:\s*(AVFoundation|WebKit|UIKit)\.framework\s*$/m,
+      (match, indent) => `${match}\n${indent}- sdk: MediaPlayer.framework`,
     );
   }
 
@@ -252,6 +259,7 @@ function regenerateXcodeprojIfPossible(genAppleDir) {
 }
 
 const ORIENTATION_BRIDGE_MM = `#import <AVFoundation/AVFoundation.h>
+#import <MediaPlayer/MediaPlayer.h>
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
@@ -259,8 +267,12 @@ const ORIENTATION_BRIDGE_MM = `#import <AVFoundation/AVFoundation.h>
 #include <math.h>
 
 static BOOL gAtrisInPlayer = NO;
+static BOOL gAtrisAudioSessionActive = NO;
+static int32_t gAtrisCurrentOrientationMode = -1;
+static MPVolumeView *gAtrisVolumeView = nil;
+static __weak UISlider *gAtrisVolumeSlider = nil;
 
-static void atris_configure_audio_session_ex(BOOL activate) {
+static void atris_configure_audio_session_ex(BOOL activate, BOOL forceReactivate) {
     AVAudioSession *session = [AVAudioSession sharedInstance];
     if (![session.category isEqualToString:AVAudioSessionCategoryPlayback] ||
         ![session.mode isEqualToString:AVAudioSessionModeMoviePlayback]) {
@@ -275,17 +287,19 @@ static void atris_configure_audio_session_ex(BOOL activate) {
             NSLog(@"[AtrisAudioSession] setCategory failed: %@", categoryError.localizedDescription);
         }
     }
-    if (activate) {
+    if (activate && (!gAtrisAudioSessionActive || forceReactivate)) {
         NSError *activeError = nil;
         BOOL ok = [session setActive:YES error:&activeError];
-        if (!ok || activeError != nil) {
+        if (ok && activeError == nil) {
+            gAtrisAudioSessionActive = YES;
+        } else {
             NSLog(@"[AtrisAudioSession] setActive failed: %@", activeError.localizedDescription);
         }
     }
 }
 
 static void atris_configure_audio_session(void) {
-    atris_configure_audio_session_ex(gAtrisInPlayer);
+    atris_configure_audio_session_ex(gAtrisInPlayer, NO);
 }
 
 // Report only the system's coarse thermal state to the local player, without polling.
@@ -295,6 +309,7 @@ static int gLastSafeRight = -1;
 static int gLastSafeBottom = -1;
 static int gLastSafeLeft = -1;
 static IMP gOrigSafeAreaDidChange = NULL;
+static IMP gOrigViewWillTransitionToSize = NULL;
 
 static void atris_push_safe_area_insets(BOOL force);
 
@@ -441,14 +456,10 @@ static void atris_push_safe_area_insets(BOOL force) {
     int bottom = (int)llround(MAX(0.0, insets.bottom));
     int left = (int)llround(MAX(0.0, insets.left));
 
-    // Guard against stale portrait insets occasionally kept by WKWebView/LiveContainer after rotation.
-    if (isPhone && isLandscape) {
-        if ((gAtrisInPlayer && gAtrisStatusBarHidden) || (top > 20 && left == 0 && right == 0)) {
-            top = 0;
-        }
-        if (bottom > 24 && left == 0 && right == 0) {
-            bottom = 21;
-        }
+    // Guard against stale portrait top inset occasionally kept by WKWebView/LiveContainer
+    // when status bar is hidden in landscape player.
+    if (isPhone && isLandscape && gAtrisInPlayer && atris_should_hide_system_chrome()) {
+        top = 0;
     }
 
     if (!force &&
@@ -493,6 +504,35 @@ static void atris_viewSafeAreaInsetsDidChange(id self, SEL _cmd) {
         ((void (*)(id, SEL))gOrigSafeAreaDidChange)(self, _cmd);
     }
     atris_push_safe_area_insets(NO);
+}
+
+static void atris_viewWillTransitionToSize(
+    id self,
+    SEL _cmd,
+    CGSize size,
+    id<UIViewControllerTransitionCoordinator> coordinator
+) {
+    if (gOrigViewWillTransitionToSize != NULL) {
+        ((void (*)(id, SEL, CGSize, id<UIViewControllerTransitionCoordinator>))gOrigViewWillTransitionToSize)(
+            self,
+            _cmd,
+            size,
+            coordinator
+        );
+    }
+    UIViewController *vc = (UIViewController *)self;
+    if (coordinator != nil) {
+        [coordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> _Nonnull context) {
+            (void)context;
+            atris_refresh_system_chrome(vc);
+            atris_push_safe_area_insets(YES);
+        }];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            atris_refresh_system_chrome(vc);
+            atris_push_safe_area_insets(YES);
+        });
+    }
 }
 
 static UIInterfaceOrientationMask atris_supportedInterfaceOrientationsForWindow(
@@ -573,6 +613,16 @@ static void atris_swizzle_root_vc_if_needed(void) {
             (IMP)atris_viewSafeAreaInsetsDidChange,
             safeAreaTypes
         );
+
+        SEL transitionSel = @selector(viewWillTransitionToSize:withTransitionCoordinator:);
+        Method existingTransition = class_getInstanceMethod(vcClass, transitionSel);
+        const char *transitionTypes = existingTransition != NULL ? method_getTypeEncoding(existingTransition) : "v@:{CGSize=dd}@";
+        gOrigViewWillTransitionToSize = class_replaceMethod(
+            vcClass,
+            transitionSel,
+            (IMP)atris_viewWillTransitionToSize,
+            transitionTypes
+        );
     });
 }
 
@@ -582,6 +632,104 @@ extern "C" void atris_set_app_icon(int32_t code);
 extern "C" void atris_register_icon_callback(void (*cb)(int32_t));
 extern "C" void atris_open_url(const char *url_utf8);
 extern "C" void atris_register_open_url_callback(void (*cb)(const char *));
+extern "C" void atris_set_system_volume(float volume);
+extern "C" float atris_get_system_volume(void);
+extern "C" void atris_register_volume_callbacks(void (*set_cb)(float), float (*get_cb)(void));
+
+static UISlider *atris_find_volume_slider(UIView *view) {
+    if (view == nil) return nil;
+    if ([view isKindOfClass:[UISlider class]]) {
+        return (UISlider *)view;
+    }
+    for (UIView *sub in view.subviews) {
+        UISlider *found = atris_find_volume_slider(sub);
+        if (found != nil) return found;
+    }
+    return nil;
+}
+
+static void atris_attach_volume_view_if_needed(void) {
+    UIViewController *rootVC = atris_find_root_view_controller();
+    UIView *hostView = rootVC.view;
+    if (hostView == nil) return;
+    if (gAtrisVolumeView == nil) {
+        MPVolumeView *vv = [[MPVolumeView alloc] initWithFrame:CGRectMake(-2000.0, -2000.0, 1.0, 1.0)];
+        vv.alpha = 0.01f;
+        vv.userInteractionEnabled = NO;
+        gAtrisVolumeView = vv;
+    }
+    if (gAtrisVolumeView.superview != hostView) {
+        [hostView addSubview:gAtrisVolumeView];
+    }
+    if (gAtrisVolumeSlider == nil) {
+        gAtrisVolumeSlider = atris_find_volume_slider(gAtrisVolumeView);
+    }
+}
+
+static void atris_detach_volume_view(void) {
+    if (gAtrisVolumeView != nil && gAtrisVolumeView.superview != nil) {
+        [gAtrisVolumeView removeFromSuperview];
+    }
+}
+
+@interface AtrisVolumeObserver : NSObject
+@end
+
+@implementation AtrisVolumeObserver
+
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey,id> *)change
+                       context:(void *)context {
+    (void)object;
+    (void)context;
+    if (![keyPath isEqualToString:@"outputVolume"] || !gAtrisInPlayer) {
+        return;
+    }
+    NSNumber *newVal = change[NSKeyValueChangeNewKey];
+    float vol = newVal ? newVal.floatValue : [AVAudioSession sharedInstance].outputVolume;
+    if (isnan(vol)) return;
+    if (vol < 0.0f) vol = 0.0f;
+    if (vol > 1.0f) vol = 1.0f;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        WKWebView *webView = gAtrisWebView;
+        if (webView != nil) {
+            NSString *js = [NSString stringWithFormat:
+                @"if (location.protocol === 'tauri:' || location.hostname === 'tauri.localhost' || location.hostname === 'localhost') { window.dispatchEvent(new CustomEvent('atris-system-volume', { detail: { volume: %.4f } })); }",
+                vol];
+            [webView evaluateJavaScript:js completionHandler:nil];
+        }
+    });
+}
+
+@end
+
+static AtrisVolumeObserver *gAtrisVolumeObserver = nil;
+
+extern "C" void atris_set_system_volume(float volume) {
+    if (isnan(volume)) return;
+    float clamped = fminf(1.0f, fmaxf(0.0f, volume));
+    dispatch_async(dispatch_get_main_queue(), ^{
+        atris_attach_volume_view_if_needed();
+        UISlider *slider = gAtrisVolumeSlider;
+        if (slider == nil && gAtrisVolumeView != nil) {
+            slider = atris_find_volume_slider(gAtrisVolumeView);
+            gAtrisVolumeSlider = slider;
+        }
+        if (slider != nil) {
+            slider.value = clamped;
+            [slider sendActionsForControlEvents:UIControlEventTouchUpInside];
+        }
+    });
+}
+
+extern "C" float atris_get_system_volume(void) {
+    float vol = [AVAudioSession sharedInstance].outputVolume;
+    if (isnan(vol) || vol < 0.0f || vol > 1.0f) {
+        return -1.0f;
+    }
+    return vol;
+}
 
 @interface AtrisOrientationBridgeLoader : NSObject
 @end
@@ -593,21 +741,52 @@ extern "C" void atris_register_open_url_callback(void (*cb)(const char *));
     atris_register_orientation_callback(&atris_set_orientation_mode);
     atris_register_icon_callback(&atris_set_app_icon);
     atris_register_open_url_callback(&atris_open_url);
+    atris_register_volume_callbacks(&atris_set_system_volume, &atris_get_system_volume);
+    gAtrisVolumeObserver = [[AtrisVolumeObserver alloc] init];
     [[NSNotificationCenter defaultCenter]
         addObserverForName:UIApplicationDidFinishLaunchingNotification
                     object:nil
                      queue:[NSOperationQueue mainQueue]
                 usingBlock:^(NSNotification * _Nonnull note) {
+                    (void)note;
                     atris_configure_audio_session();
                     atris_swizzle_delegate_if_needed();
                     atris_swizzle_root_vc_if_needed();
+                    static BOOL kvoAdded = NO;
+                    if (!kvoAdded && gAtrisVolumeObserver != nil) {
+                        kvoAdded = YES;
+                        [[AVAudioSession sharedInstance] addObserver:gAtrisVolumeObserver
+                                                          forKeyPath:@"outputVolume"
+                                                             options:NSKeyValueObservingOptionNew
+                                                             context:NULL];
+                    }
+                }];
+    [[NSNotificationCenter defaultCenter]
+        addObserverForName:UIApplicationWillResignActiveNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification * _Nonnull note) {
+                    (void)note;
+                    WKWebView *webView = gAtrisWebView;
+                    if (webView != nil) {
+                        [webView evaluateJavaScript:
+                            @"if (location.protocol === 'tauri:' || location.hostname === 'tauri.localhost' || location.hostname === 'localhost') { window.dispatchEvent(new Event('atris-app-inactive')); }"
+                                  completionHandler:nil];
+                    }
                 }];
     [[NSNotificationCenter defaultCenter]
         addObserverForName:UIApplicationDidBecomeActiveNotification
                     object:nil
                      queue:[NSOperationQueue mainQueue]
                 usingBlock:^(NSNotification * _Nonnull note) {
-                    atris_configure_audio_session();
+                    (void)note;
+                    atris_configure_audio_session_ex(gAtrisInPlayer, YES);
+                    WKWebView *webView = gAtrisWebView;
+                    if (webView != nil) {
+                        [webView evaluateJavaScript:
+                            @"if (location.protocol === 'tauri:' || location.hostname === 'tauri.localhost' || location.hostname === 'localhost') { window.dispatchEvent(new Event('atris-app-active')); }"
+                                  completionHandler:nil];
+                    }
                 }];
     [[NSNotificationCenter defaultCenter]
         addObserverForName:AVAudioSessionRouteChangeNotification
@@ -619,7 +798,7 @@ extern "C" void atris_register_open_url_callback(void (*cb)(const char *));
                     if (reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable ||
                         reason == AVAudioSessionRouteChangeReasonNewDeviceAvailable ||
                         reason == AVAudioSessionRouteChangeReasonCategoryChange) {
-                        atris_configure_audio_session();
+                        atris_configure_audio_session_ex(gAtrisInPlayer, YES);
                     }
                     WKWebView *webView = gAtrisWebView;
                     if (webView != nil) {
@@ -637,8 +816,10 @@ extern "C" void atris_register_open_url_callback(void (*cb)(const char *));
                     NSNumber *typeNum = note.userInfo[AVAudioSessionInterruptionTypeKey];
                     NSUInteger type = typeNum ? typeNum.unsignedIntegerValue : 0;
                     BOOL began = (type == AVAudioSessionInterruptionTypeBegan);
-                    if (!began) {
-                        atris_configure_audio_session();
+                    if (began) {
+                        gAtrisAudioSessionActive = NO;
+                    } else {
+                        atris_configure_audio_session_ex(gAtrisInPlayer, YES);
                     }
                     WKWebView *webView = gAtrisWebView;
                     if (webView != nil) {
@@ -647,19 +828,6 @@ extern "C" void atris_register_open_url_callback(void (*cb)(const char *));
                             began ? @"true" : @"false"];
                         [webView evaluateJavaScript:js completionHandler:nil];
                     }
-                }];
-    [[NSNotificationCenter defaultCenter]
-        addObserverForName:UIDeviceOrientationDidChangeNotification
-                    object:nil
-                     queue:[NSOperationQueue mainQueue]
-                usingBlock:^(NSNotification * _Nonnull note) {
-                    if (!gAtrisInPlayer) {
-                        return;
-                    }
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                        atris_swizzle_root_vc_if_needed();
-                        atris_refresh_system_chrome(atris_find_root_view_controller());
-                    });
                 }];
 }
 
@@ -712,15 +880,21 @@ extern "C" void atris_set_orientation_mode(int32_t mode) {
         atris_swizzle_delegate_if_needed();
         atris_swizzle_root_vc_if_needed();
 
+        // Avoid redundant mid-rotation geometry / AVAudioSession churn when already in this mode.
+        if (gAtrisCurrentOrientationMode == mode) {
+            return;
+        }
+        gAtrisCurrentOrientationMode = mode;
+
         UIViewController *rootVC = atris_find_root_view_controller();
         UIWindowScene *windowScene = atris_find_window_scene();
 
         if (mode == 2) {
             gAtrisInPlayer = YES;
-            atris_configure_audio_session_ex(YES);
+            atris_configure_audio_session_ex(YES, NO);
+            atris_attach_volume_view_if_needed();
             gAtrisOrientationMask = UIInterfaceOrientationMaskLandscape;
             gAtrisStatusBarHidden = YES;
-            atris_refresh_system_chrome(rootVC);
             if (@available(iOS 16.0, *)) {
                 [rootVC setNeedsUpdateOfSupportedInterfaceOrientations];
                 if (windowScene != nil) {
@@ -738,16 +912,10 @@ extern "C" void atris_set_orientation_mode(int32_t mode) {
                 [UIViewController attemptRotationToDeviceOrientation];
             }
             atris_refresh_system_chrome(rootVC);
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                atris_refresh_system_chrome(atris_find_root_view_controller());
-                atris_push_safe_area_insets(YES);
-            });
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                atris_push_safe_area_insets(NO);
-            });
         } else if (mode == 1) {
             gAtrisInPlayer = YES;
-            atris_configure_audio_session_ex(YES);
+            atris_configure_audio_session_ex(YES, NO);
+            atris_attach_volume_view_if_needed();
             gAtrisOrientationMask = UIInterfaceOrientationMaskAllButUpsideDown;
             gAtrisStatusBarHidden = NO;
             if (@available(iOS 16.0, *)) {
@@ -756,15 +924,10 @@ extern "C" void atris_set_orientation_mode(int32_t mode) {
                 [UIViewController attemptRotationToDeviceOrientation];
             }
             atris_refresh_system_chrome(rootVC);
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                atris_refresh_system_chrome(atris_find_root_view_controller());
-                atris_push_safe_area_insets(YES);
-            });
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                atris_push_safe_area_insets(NO);
-            });
         } else {
             gAtrisInPlayer = NO;
+            gAtrisAudioSessionActive = NO;
+            atris_detach_volume_view();
             gAtrisOrientationMask = UIInterfaceOrientationMaskPortrait;
             gAtrisStatusBarHidden = NO;
             if (@available(iOS 16.0, *)) {
@@ -784,13 +947,6 @@ extern "C" void atris_set_orientation_mode(int32_t mode) {
                 [UIViewController attemptRotationToDeviceOrientation];
             }
             atris_refresh_system_chrome(rootVC);
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                atris_refresh_system_chrome(atris_find_root_view_controller());
-                atris_push_safe_area_insets(YES);
-            });
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                atris_push_safe_area_insets(NO);
-            });
         }
     });
 }

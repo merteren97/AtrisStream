@@ -1,3 +1,8 @@
+type VideoWithFrameCallback = HTMLVideoElement & {
+  requestVideoFrameCallback?: (cb: () => void) => number;
+  cancelVideoFrameCallback?: (handle: number) => void;
+};
+
 // One controller per media resource. Times here are seconds, as in HTMLMediaElement.
 export function createVideoSeek(
   video: HTMLVideoElement,
@@ -11,11 +16,28 @@ export function createVideoSeek(
   let delay: ReturnType<typeof setTimeout> | undefined;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   let resumeWait: ReturnType<typeof setTimeout> | undefined;
+  let frameSettleTimer: ReturnType<typeof setTimeout> | undefined;
+  let frameCallbackHandle: number | undefined;
   let onResumeReady: (() => void) | undefined;
+
+  function clearFrameSettle() {
+    clearTimeout(frameSettleTimer);
+    frameSettleTimer = undefined;
+    if (frameCallbackHandle !== undefined) {
+      const rvfcVideo = video as VideoWithFrameCallback;
+      try {
+        rvfcVideo.cancelVideoFrameCallback?.(frameCallbackHandle);
+      } catch {
+        // ignore cancel errors on detached elements
+      }
+      frameCallbackHandle = undefined;
+    }
+  }
 
   function clearResumeWait() {
     clearTimeout(resumeWait);
     resumeWait = undefined;
+    clearFrameSettle();
     if (onResumeReady) {
       video.removeEventListener("canplay", onResumeReady);
       video.removeEventListener("canplaythrough", onResumeReady);
@@ -34,16 +56,50 @@ export function createVideoSeek(
     queued = resume = forceRetried = false;
   }
 
+  function startPlaybackNow() {
+    clearResumeWait();
+    if (!video.paused || video.ended || video.error || video.seeking) return;
+    void video.play().catch(() => {});
+  }
+
+  function scheduleSyncedResume() {
+    if (!video.paused || video.ended || video.error || video.seeking) return;
+    const rvfcVideo = video as VideoWithFrameCallback;
+    // On iOS WKWebView (Safari 15.4+), separate-audio HLS seeked can report readyState >= 3
+    // from audio buffers before the post-seek video keyframe is composited. Waiting for one
+    // decoded video frame (bounded by a 160ms settle timer) keeps AVPlayer's A/V clock aligned.
+    if (holdPlayback && typeof rvfcVideo.requestVideoFrameCallback === "function") {
+      clearFrameSettle();
+      const complete = () => {
+        clearFrameSettle();
+        startPlaybackNow();
+      };
+      try {
+        frameCallbackHandle = rvfcVideo.requestVideoFrameCallback(complete);
+      } catch {
+        frameCallbackHandle = undefined;
+      }
+      frameSettleTimer = setTimeout(complete, 160);
+      return;
+    }
+    startPlaybackNow();
+  }
+
   function resumeWhenReady() {
     if (!video.paused || video.ended || video.error || video.seeking) return;
     if (video.readyState >= 3) {
-      void video.play().catch(() => {});
+      scheduleSyncedResume();
       return;
     }
     const start = () => {
-      clearResumeWait();
-      if (!video.paused || video.ended || video.error || video.seeking) return;
-      void video.play().catch(() => {});
+      clearTimeout(resumeWait);
+      resumeWait = undefined;
+      if (onResumeReady) {
+        video.removeEventListener("canplay", onResumeReady);
+        video.removeEventListener("canplaythrough", onResumeReady);
+        onResumeReady = undefined;
+      }
+      scheduleSyncedResume();
     };
     const onReady = () => {
       if (video.readyState >= 3) start();
@@ -154,7 +210,7 @@ export function createVideoSeek(
       delay = setTimeout(() => {
         delay = undefined;
         flush();
-      }, holdPlayback ? 180 : 120);
+      }, holdPlayback ? 200 : 120);
     } else {
       flush();
     }
@@ -166,7 +222,9 @@ export function createVideoSeek(
   return {
     seek,
     get pending() { return target !== null; },
-    get holding() { return resume || onResumeReady !== undefined; },
+    get holding() {
+      return resume || onResumeReady !== undefined || frameSettleTimer !== undefined;
+    },
     cancelResume() {
       resume = false;
       clearResumeWait();
